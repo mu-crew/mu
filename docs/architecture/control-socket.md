@@ -154,7 +154,7 @@ cursor-agent, muse) is on the `hooks` channel instead
 (`src/channels/hooks.ts`): it clears the input line, makes one bracketed
 paste through `MuxBackend.pasteToPane` and submits it. The paste cannot
 confirm itself; the pane's OSC 7501 record flipping busy, or the Stop
-recorder's settled-turn count rising, within `MU_SEND_ACK_MS` confirms it. Otherwise the send is `unknown` and is
+recorder's settled-turn count rising, within `MU_SEND_ACK_MS` confirms it (neither can tell mu's paste from the user typing in the pane). Otherwise the send is `unknown` and is
 never resent. Its interrupt and abort are the harness's Escape, confirmed by
 its own interrupt event, or recorded by mu as `interrupted` (`idle?`) where
 it has none (claude); its settle is the pane's `turn_stopped`, whose text is

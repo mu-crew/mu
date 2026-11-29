@@ -62,7 +62,13 @@ import {
 } from "../agents/errors.js";
 import type { ObservedAgent } from "../agents/observe.js";
 import { speaksMuCtl } from "../agents/spawn.js";
-import { HARNESS_TABLE, type HarnessRow, harnessOfCli, type ReadyMarks } from "../harnesses.js";
+import {
+  HARNESS_TABLE,
+  type Harness,
+  type HarnessRow,
+  harnessOfCli,
+  type ReadyMarks,
+} from "../harnesses.js";
 import { isJobGone, type JobGone, jobUp } from "../jobs/kinds.js";
 import { paneUp } from "../jobs/pane.js";
 import { rowRef } from "../jobs/view.js";
@@ -160,7 +166,7 @@ async function awaitsFirstPrompt(t: DeliveryTarget, pane: HooksPane | undefined)
   if (harness === undefined || HARNESS_TABLE[harness].startupSessionStart !== "first-prompt") {
     return false;
   }
-  if (t.remote === undefined && !murmurAvailable(harness)) return false;
+  if (t.remote === undefined && !hooksReport(pane, harness)) return false;
   return (await paneUp(t.agent.paneId, t.agent.paneIdentity)) === true;
 }
 
@@ -186,7 +192,7 @@ async function gateAndPaste(
   if (remote !== undefined && !remote.ok && !force) {
     throw new AgentSendGateError(name, workstreamName, "unknown", unread(remote));
   }
-  const before = await readHooksPane(paneId);
+  const before = await readHooksPane(paneId, t.agent.paneIdentity, t.db);
   const gate = sendGate(before, Date.now(), staleMs());
   // A paste into a dialog would answer it with the text: never, --force or not.
   if (!gate.ok && (gate.state === "blocked" || !force)) {
@@ -224,7 +230,18 @@ function beforeFirstPrompt(
   if (harness === undefined || HARNESS_TABLE[harness].startupSessionStart !== "first-prompt") {
     return false;
   }
-  return murmurAvailable(harness);
+  return hooksReport(before, harness);
+}
+
+/**
+ * True when the pane's harness reports without murmur's hook entries. A pane read from the
+ * OSC 7501 record has the record itself as proof (and the busy flip confirms the send even
+ * when no Stop is ever recorded); only the legacy murmur read (`promptCount`) needs murmur
+ * and its hooks installed. activity null there means `noSessionYet` (hooksPaneOf): a
+ * first-prompt harness, record present, no turn row.
+ */
+function hooksReport(pane: HooksPane, harness: Harness): boolean {
+  return pane.promptCount === true ? murmurAvailable(harness) : true;
 }
 
 /** Refuse a write fence: this channel has none, and a send never skips one it was asked for. */
@@ -305,12 +322,12 @@ async function send(
   let acked: HooksPane | undefined;
   let submitRetry = false;
   if (marks === null) {
-    acked = await pollPane(paneId, ms, done);
+    acked = await pollPane(paneId, ms, done, t.agent.paneIdentity, t.db);
   } else {
     // A late ack, with the text still in the input line: its Enter was lost.
     // Press the submit key once more, at most once; never paste again.
     const grace = Math.min(SUBMIT_GRACE_MS, ms);
-    acked = await pollPane(paneId, grace, done);
+    acked = await pollPane(paneId, grace, done, t.agent.paneIdentity, t.db);
     if (
       acked === undefined &&
       (await pasteUnsubmitted(paneId, marks, text, t.agent.paneIdentity))
@@ -323,7 +340,8 @@ async function send(
         // best effort: the paste stands, and the ack poll below says what came of it
       }
     }
-    if (acked === undefined) acked = await pollPane(paneId, ms - grace, done);
+    if (acked === undefined)
+      acked = await pollPane(paneId, ms - grace, done, t.agent.paneIdentity, t.db);
   }
   if (acked === undefined) {
     opts.onUndelivered?.({
@@ -376,7 +394,7 @@ async function stopTurn(
   if (remote !== undefined && !remote.ok) {
     throw new AgentSendGateError(name, workstreamName, "unknown", unread(remote));
   }
-  const before = await readHooksPane(paneId);
+  const before = await readHooksPane(paneId, t.agent.paneIdentity, t.db);
   if (before === undefined || (before.activity !== "running" && before.activity !== "stopped")) {
     const gate = sendGate(before, Date.now(), staleMs());
     throw new AgentSendGateError(name, workstreamName, "unknown", gate.ok ? "" : gate.reason);
@@ -393,12 +411,18 @@ async function stopTurn(
   const reports = row !== undefined && row.events.interrupted.length > 0;
   if (t.remote !== undefined) return remoteStopped(t, t.remote, before, reports);
   if (reports) {
-    const done = await pollPane(paneId, timeoutMs, (now) => stoppedSince(before, now));
+    const done = await pollPane(
+      paneId,
+      timeoutMs,
+      (now) => stoppedSince(before, now),
+      t.agent.paneIdentity,
+      t.db,
+    );
     if (done === undefined) throw new AgentAbortTimeoutError(name, workstreamName, timeoutMs);
     return { wasBusy: true, stopped: "confirmed" };
   }
   // No interrupt event: a Stop that raced the key still confirms it.
-  if (stoppedSince(before, await readHooksPane(paneId))) {
+  if (stoppedSince(before, await readHooksPane(paneId, t.agent.paneIdentity, t.db))) {
     return { wasBusy: true, stopped: "confirmed" };
   }
   const recorded = await writeMuEvent(paneId, {
@@ -427,7 +451,7 @@ async function remoteStopped(
   reports: boolean,
 ): Promise<Stopped> {
   if (reports && (await remote.read()).ok) {
-    const now = await readHooksPane(t.agent.paneId);
+    const now = await readHooksPane(t.agent.paneId, t.agent.paneIdentity, t.db);
     if (stoppedSince(before, now) && now?.confirmed === true) {
       return { wasBusy: true, stopped: "confirmed" };
     }
@@ -439,7 +463,7 @@ async function remoteStopped(
     },
   });
   if (!r.ok) throw new AgentInterruptUnrecordedError(t.agent.name, t.agent.workstreamName);
-  const after = await readHooksPane(t.agent.paneId);
+  const after = await readHooksPane(t.agent.paneId, t.agent.paneIdentity, t.db);
   return {
     wasBusy: true,
     stopped: stoppedSince(before, after) && after?.confirmed === true ? "confirmed" : "unconfirmed",
@@ -510,13 +534,19 @@ async function fresh(t: DeliveryTarget, text: string, opts: DeliveryOptions): Pr
   }
   const ms = sendAckMs();
   if (opts.force === true) {
-    const now = await readHooksPane(paneId);
+    const now = await readHooksPane(paneId, t.agent.paneIdentity, t.db);
     if (now?.activity === "running" && now.blocked === null) await stopTurn(t, ms);
   }
   const before = await gateAndPaste(t, command, opts.force === true);
   let started: HooksPane | undefined;
   if (row.freshSessionStart === "immediate") {
-    started = await pollPane(paneId, ms, (now) => freshStarted(before, now));
+    started = await pollPane(
+      paneId,
+      ms,
+      (now) => freshStarted(before, now),
+      t.agent.paneIdentity,
+      t.db,
+    );
     if (started === undefined) {
       throw new AgentFreshUnconfirmedError(name, workstreamName, command, ms);
     }
@@ -524,8 +554,12 @@ async function fresh(t: DeliveryTarget, text: string, opts: DeliveryOptions): Pr
   // The new session may have no agent row yet (it starts on this prompt):
   // that is not a refusal here. A dialog still is.
   await gateAndPaste(t, text, true);
-  const acked = await pollPane(paneId, ms, (now) =>
-    started !== undefined ? runStarted(started, now) : runInNewSession(before, now),
+  const acked = await pollPane(
+    paneId,
+    ms,
+    (now) => (started !== undefined ? runStarted(started, now) : runInNewSession(before, now)),
+    t.agent.paneIdentity,
+    t.db,
   );
   if (acked === undefined) {
     opts.onUndelivered?.({
@@ -715,9 +749,10 @@ async function watchHooks(
   // agent up. The local pane read before it is what the relayed turns found
   // (ownText's witness); a pane with no row then had seen no session, so a
   // session the read brings in is new to the watch (ownText's new-session rule).
-  const before = remote !== undefined ? await readHooksPane(agent.paneId) : undefined;
+  const before =
+    remote !== undefined ? await readHooksPane(agent.paneId, agent.paneIdentity, t.db) : undefined;
   await remote?.read();
-  const first = await readHooksPane(agent.paneId);
+  const first = await readHooksPane(agent.paneId, agent.paneIdentity, t.db);
   if (first === undefined) return undefined;
   if (settledRuns(first) === undefined) {
     return remote === undefined ? undefined : awaitRow(t, remote, signal, opts);
@@ -764,7 +799,7 @@ function awaitRow(
         await remote.read();
         if (signal.aborted) return lostObservation(agent);
       }
-      const pane = await readHooksPane(agent.paneId);
+      const pane = await readHooksPane(agent.paneId, agent.paneIdentity, t.db);
       if (pane === undefined) {
         misses += 1;
         if (misses >= WATCH_MISSES) return lostObservation(agent, "murmur pane did not answer");
@@ -840,7 +875,7 @@ function follow(
         if (pane.activity === "stopped" && past(pane)) {
           const late =
             row?.textFollowsStop === true
-              ? await lateText(agent.paneId, pane, witness, textSession, remote)
+              ? await lateText(t, pane, witness, textSession, remote)
               : undefined;
           return settledObservation(agent, late ?? pane, witness, textSession);
         }
@@ -864,7 +899,7 @@ function follow(
         await remote.read();
         if (signal.aborted) return lost();
       }
-      pane = await readHooksPane(agent.paneId);
+      pane = await readHooksPane(agent.paneId, agent.paneIdentity, t.db);
     }
   })();
   return { initial, afterRuns, settled };
@@ -880,7 +915,7 @@ function follow(
  * another turn started.
  */
 async function lateText(
-  paneId: string,
+  t: ChannelTarget,
   pane: HooksPane,
   witness: Witness | undefined,
   session: string | null,
@@ -896,7 +931,7 @@ async function lateText(
   // A remote worker's late text is on its node: one more read brings it in.
   await remote?.read();
   return await pollPane(
-    paneId,
+    t.agent.paneId,
     LATE_TEXT_MS,
     (p) =>
       p !== undefined &&
@@ -905,6 +940,8 @@ async function lateText(
       p.activity === "stopped" &&
       p.sessionId === pane.sessionId &&
       p.runCount === pane.runCount,
+    t.agent.paneIdentity,
+    t.db,
   );
 }
 
@@ -1005,7 +1042,7 @@ const hooksImpl: ChannelImpl = {
   // still find the text it replaced (ownText's witness). A remote pane with no
   // row yet has no baseline here; the wait watches it anyway (src/wait-ctl.ts).
   baseline: async (t) => {
-    const pane = await readHooksPane(t.agent.paneId);
+    const pane = await readHooksPane(t.agent.paneId, t.agent.paneIdentity, t.db);
     const runs = pane === undefined ? undefined : settledRuns(pane);
     if (pane === undefined || runs === undefined) return undefined;
     return { runs, ...(pane.sessionId !== null ? { incarnation: pane.sessionId } : {}) };
@@ -1049,7 +1086,7 @@ const hooksImpl: ChannelImpl = {
     if (remote !== undefined && !remote.ok && opts.force !== true) {
       throw new AgentSendGateError(name, workstreamName, "unknown", unread(remote));
     }
-    const before = await readHooksPane(paneId);
+    const before = await readHooksPane(paneId, t.agent.paneIdentity, t.db);
     const blocked = before !== undefined && before.blocked !== null;
     if (!blocked && opts.force !== true) {
       throw new AgentNotBlockedError(name, workstreamName, before?.state ?? "unknown");
@@ -1083,7 +1120,13 @@ const hooksImpl: ChannelImpl = {
     }
     await typeKeys(mux.sendKeys, rowRef(mux, paneId, t.agent.paneIdentity), keys);
     // D4: confirmed by the next event (the dialog closing, or the turn moving on).
-    const next = await pollPane(paneId, sendAckMs(), (now) => eventArrived(before, now));
+    const next = await pollPane(
+      paneId,
+      sendAckMs(),
+      (now) => eventArrived(before, now),
+      t.agent.paneIdentity,
+      t.db,
+    );
     // The vocabulary: `blocked` clears on the next event or on `mu agent answer`.
     // With no harness event yet (a long tool call hooks nothing), mu writes
     // `continued`, so murmur stops reading the answered dialog as pending and

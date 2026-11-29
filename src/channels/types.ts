@@ -19,6 +19,7 @@ import type { RuntimeState, StateAgentRef, StateReading } from "../agent-state.j
 import type { AgentObservation, ObservedAgent, ObservedWatch } from "../agents/observe.js";
 import type { AgentRow } from "../agents.js";
 import type { CtlCommandName, CtlEffort, CtlState } from "../ctl/protocol.js";
+import type { Db } from "../db.js";
 import type { JobGone } from "../jobs/kinds.js";
 import type { JobLiveness, JobRef } from "../jobs/types.js";
 import type { SendOptions } from "../mux.js";
@@ -85,7 +86,7 @@ export interface ChannelTarget {
   stateDir?: string;
   socket?: string;
   /** The DB the target was built from (`channelTarget`): a plugin channel resolves in it alone. */
-  db?: object;
+  db?: Db;
   /**
    * A remote hook harness worker (spec D11): its state lives on its host and
    * reaches the local pane's inbox only through this reader. Set by

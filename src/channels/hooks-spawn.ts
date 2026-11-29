@@ -63,7 +63,7 @@ const REMOTE_READY_POLL_MS = 5000;
  * Bounded by the clock and the read count, so a test's no-op sleep ends it.
  */
 async function awaitRemoteSession(
-  paneId: string,
+  t: DeliveryTarget,
   remote: RemoteReader,
   ms: number,
 ): Promise<HooksPane | undefined> {
@@ -73,7 +73,7 @@ async function awaitRemoteSession(
   for (let i = 0; i < reads; i++) {
     if (i > 0) await sleep(REMOTE_READY_POLL_MS);
     await remote.read();
-    last = (await readHooksPane(paneId)) ?? last;
+    last = (await readHooksPane(t.agent.paneId, t.agent.paneIdentity, t.db)) ?? last;
     if (hasSession(last) || Date.now() >= deadline) break;
   }
   return last;
@@ -94,11 +94,17 @@ export async function awaitHooksSession(
   let last: HooksPane | undefined;
   const pane =
     t.remote !== undefined
-      ? await awaitRemoteSession(t.agent.paneId, t.remote, atStartup ? ms : 0)
-      : ((await pollPane(t.agent.paneId, atStartup ? ms : 0, (p) => {
-          last = p ?? last;
-          return !atStartup || hasSession(p);
-        })) ?? last);
+      ? await awaitRemoteSession(t, t.remote, atStartup ? ms : 0)
+      : ((await pollPane(
+          t.agent.paneId,
+          atStartup ? ms : 0,
+          (p) => {
+            last = p ?? last;
+            return !atStartup || hasSession(p);
+          },
+          t.agent.paneIdentity,
+          t.db,
+        )) ?? last);
   return {
     ready: hasSession(pane),
     sessionId: pane?.sessionId ?? null,
@@ -133,7 +139,7 @@ export async function hooksRunSince(
     const r = await t.remote.read({});
     if (!r.ok) return { state: "unreachable", reason: `its host was not read: ${r.reason}` };
   }
-  const pane = await readHooksPane(t.agent.paneId, t.agent.paneIdentity);
+  const pane = await readHooksPane(t.agent.paneId, t.agent.paneIdentity, t.db);
   if (pane === undefined) return { state: "unreachable", reason: "murmur pane did not answer" };
   if (pane.activity === null || pane.runCount === null || pane.runCount < 1) {
     return { state: "none" };
@@ -168,7 +174,7 @@ export interface HooksTurnFailure {
  * reach it through a wait's reads). Never throws.
  */
 export async function hooksTurnFailure(t: ChannelTarget): Promise<HooksTurnFailure | undefined> {
-  const pane = await readHooksPane(t.agent.paneId, t.agent.paneIdentity);
+  const pane = await readHooksPane(t.agent.paneId, t.agent.paneIdentity, t.db);
   if (pane === undefined || pane.activity !== "stopped" || pane.blocked !== null) return undefined;
   if (pane.error === null || pane.errorAt === null || pane.updatedAt === null) return undefined;
   if (pane.errorAt < pane.updatedAt) return undefined;
@@ -189,7 +195,7 @@ export async function hooksTurnFailure(t: ChannelTarget): Promise<HooksTurnFailu
  */
 export async function acknowledgeTurnFailure(t: ChannelTarget): Promise<boolean> {
   await clearPaneAttention(t.agent.paneId);
-  const pane = await readHooksPane(t.agent.paneId, t.agent.paneIdentity);
+  const pane = await readHooksPane(t.agent.paneId, t.agent.paneIdentity, t.db);
   return (
     pane !== undefined &&
     pane.error === null &&

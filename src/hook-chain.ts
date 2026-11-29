@@ -32,6 +32,7 @@ import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { anchorDir } from "./anchors.js";
+import { execFileCapture } from "./exec-file.js";
 import { HARNESS_TABLE, HARNESSES, type Harness } from "./harnesses.js";
 import { helperPath } from "./helper-path.js";
 
@@ -90,6 +91,38 @@ export function readProcessTable(): Map<number, ProcessRow> | null {
   } catch {
     return null;
   }
+}
+
+const TABLE_TTL_MS = 2000;
+let cached: { at: number; table: Map<number, ProcessRow> | null } | undefined;
+let inflight: Promise<Map<number, ProcessRow> | null> | undefined;
+
+/**
+ * The process table without blocking the event loop (`ps` run asynchronously), shared by every
+ * caller within `TABLE_TTL_MS`: a poll loop pays one `ps` per ~2 s. null when unreadable.
+ * A test reader (`setProcessTableReaderForTests`) answers directly and is never cached.
+ */
+export async function readProcessTableCached(): Promise<Map<number, ProcessRow> | null> {
+  if (tableForTests !== null) return tableForTests();
+  if (cached !== undefined && Date.now() - cached.at < TABLE_TTL_MS) return cached.table;
+  inflight ??= (async () => {
+    try {
+      const r = await execFileCapture(
+        "env",
+        ["LC_ALL=C", "ps", "-A", "-o", "pid=,ppid=,lstart=,args="],
+        { timeoutMs: 3000 },
+      );
+      const table = r.exitCode === 0 ? parseProcessTable(r.stdout) : null;
+      return table !== null && table.size > 0 ? table : null;
+    } catch {
+      return null;
+    } finally {
+      inflight = undefined;
+    }
+  })();
+  const table = await inflight;
+  cached = { at: Date.now(), table };
+  return table;
 }
 
 /** Interpreters whose first non-flag argument is the harness's entry point. */

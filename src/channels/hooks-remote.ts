@@ -64,6 +64,8 @@ export interface RemoteHooksAgent {
   name: string;
   workstreamName: string;
   paneId: string;
+  /** The server the pane lives on (tmux); fences the local pane read. */
+  paneIdentity?: string | null;
   /** The harness, as the relay names it to murmur (the local pane runs none). */
   harness: string;
   host: string;
@@ -481,7 +483,7 @@ export async function readRemoteHooks(
         relayed += 1;
       }
       // What an earlier read lost on the way (applied on the node, never relayed): corrected here.
-      const local = await readHooksPane(agent.paneId);
+      const local = await readHooksPane(agent.paneId, agent.paneIdentity ?? null, db);
       for (const fix of reconcileEvents(local, snapshot)) {
         const payload = relayPayload({ ...fix, harness: snapshot.harness }, agent);
         if (payload === undefined) continue;

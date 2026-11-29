@@ -6,10 +6,10 @@
 // `hook_turns` row (`readTurnRecord`). Nothing here asks murmur. A pane with
 // no OSC record reads `undefined`: unknown, never idle.
 
-import type { Db } from "../db.js";
+import { type Db, defaultDbPath, openDb } from "../db.js";
 import { execFileCapture } from "../exec-file.js";
-import { type Harness, harnessOfCli } from "../harnesses.js";
-import { harnessFromArgs, type ProcessTable, readProcessTable } from "../hook-chain.js";
+import { HARNESS_TABLE, type Harness, harnessOfCli } from "../harnesses.js";
+import { harnessFromArgs, type ProcessTable, readProcessTableCached } from "../hook-chain.js";
 import { readTurnRecord, type TurnRecord } from "../hook-record.js";
 import { viewPid, vtmuxPaneProgram } from "../jobs/view.js";
 import { activeMux } from "../mux/detect.js";
@@ -241,8 +241,6 @@ export function parseHooksPane(stdout: string): HooksPane | undefined {
   };
 }
 
-const SHELLS = new Set(["sh", "bash", "zsh", "fish", "dash", "ksh", "tcsh", "csh", "nu"]);
-
 const children = (table: ProcessTable, pid: number): number[] => {
   const out: number[] = [];
   for (const row of table.values()) if (row.ppid === pid && row.pid !== pid) out.push(row.pid);
@@ -250,18 +248,21 @@ const children = (table: ProcessTable, pid: number): number[] => {
 };
 
 /**
- * Whether the pane's process tree still holds the agent's harness. A vtmux record
- * outlives its writer (only `state=clear` removes it), so a crashed harness leaves a
- * stale `working` or `blocked` record that must not read as one. The pane's first
- * process counts (mu runs the harness as the pane's own command): it is gone, or a
- * shell with no harness below it, when the harness is gone. Unknowable (no `panePid`,
- * a failed probe, no process table) reads alive: the record is trusted.
+ * Whether the agent's harness is still in the pane's process tree, rooted at the pane's first
+ * process, whatever that is (a launcher such as direnv, mise or a script counts as a root, not
+ * as the harness). A vtmux record outlives its writer (only `state=clear` removes it), so a
+ * crashed harness leaves a stale record of any state, and a paste would reach the shell.
+ * Trusts the record (alive) whenever it cannot tell: the agent's harness is unknown (no row,
+ * or a cli this build has no harness row for), no `panePid`, a failed probe, or an unreadable
+ * process table. The table is read asynchronously and shared for ~2 s, so a poll loop does not
+ * pay a `ps` per poll.
  */
 async function harnessAlive(
   paneId: string,
   identity: string | null,
   expected: Harness | undefined,
 ): Promise<boolean> {
+  if (expected === undefined) return true;
   let pid: number | undefined;
   try {
     pid = await viewPid(paneId, await activeMux(), identity);
@@ -269,27 +270,22 @@ async function harnessAlive(
     return true;
   }
   if (pid === undefined) return true;
-  const table = readProcessTable();
+  const table = await readProcessTableCached();
   if (table === null) return true;
-  const root = table.get(pid);
-  if (root === undefined) return false;
   const seen = new Set<number>();
   const queue = [pid];
   for (let next = queue.shift(); next !== undefined; next = queue.shift()) {
     if (seen.has(next)) continue;
     seen.add(next);
     const row = table.get(next);
-    const h = row === undefined ? null : harnessFromArgs(row.args);
-    if (h !== null && (expected === undefined || h === expected)) return true;
+    if (row !== undefined && harnessFromArgs(row.args) === expected) return true;
     queue.push(...children(table, next));
   }
-  const argv0 = root.args.trim().split(/\s+/)[0] ?? "";
-  return !SHELLS.has(argv0.slice(argv0.lastIndexOf("/") + 1).replace(/^-/, ""));
+  return false;
 }
 
 /** The harness the agent row on this pane runs, to match its process tree against. */
-function expectedHarness(db: Db | undefined, paneId: string, identity: string | null) {
-  if (db === undefined) return undefined;
+function expectedHarness(db: Db, paneId: string, identity: string | null): Harness | undefined {
   try {
     const row = db
       .prepare(
@@ -303,36 +299,52 @@ function expectedHarness(db: Db | undefined, paneId: string, identity: string | 
   }
 }
 
+/** What the pane's agent row and turn row add to its OSC record in `hooksPaneOf`. */
+export interface PaneContext {
+  /** The record's harness is gone from the pane (a stale record). */
+  crashed?: boolean;
+  /**
+   * A harness that reports its session only with its first prompt (codex, muse), idle, with no
+   * turn row: it reads as "agent row, no session yet" (`activity` null), which the first-prompt
+   * path (`awaitsFirstPrompt`) accepts for mu's first send and the gate refuses after it.
+   */
+  noSessionYet?: boolean;
+}
+
 /**
  * Join an OSC 7501 record with the turn row into the pane report (D8): `working` is
  * running; a permission dialog is `blocked` (and still running: the turn is open); any
  * other blocked kind reads as idle and sendable, as `needs_input` always did; `done` and
  * `error` are stopped. `crashed`: the record's harness is gone, so it speaks for nothing.
+ *
+ * `updatedAt` is the record's own time in its state (`sinceMs`), not the time of the last
+ * event: a long turn's `working` record ages, a turn row never stands in for it. null when the
+ * multiplexer gives none. `errorAt` is the same time for an `error` record (the instant it
+ * entered `error`), the only error time there is.
  */
 export function hooksPaneOf(
   program: PaneProgram,
   turn: TurnRecord | undefined,
-  crashed = false,
+  ctx: PaneContext = {},
 ): HooksPane {
   const facts = {
     sessionId: turn?.sessionId ?? null,
     runCount: turn?.turns ?? null,
     lastText: turn?.lastText ?? null,
     lastTextRun: turn === undefined ? null : turn.lastTextTurn,
-    updatedAt: program.sinceMs ?? turn?.updatedAt ?? null,
+    updatedAt: program.sinceMs,
     confirmed: true,
   };
   const none = { blocked: null, error: null, errorAt: null };
-  if (crashed) {
+  if (ctx.crashed === true) {
     return { ...facts, ...none, state: "crashed", activity: "stopped", attention: ["crashed"] };
   }
+  const idle = { ...facts, ...none, state: "idle", activity: "stopped", attention: [] };
   switch (program.state) {
     case "working":
       return { ...facts, ...none, state: "working", activity: "running", attention: [] };
     case "blocked":
-      if (program.kind !== "permission") {
-        return { ...facts, ...none, state: "idle", activity: "stopped", attention: [] };
-      }
+      if (program.kind !== "permission") return ctx.noSessionYet === true ? noSession(idle) : idle;
       return {
         ...facts,
         ...none,
@@ -354,21 +366,71 @@ export function hooksPaneOf(
         errorAt: program.sinceMs,
       };
     case "idle":
-      return { ...facts, ...none, state: "idle", activity: "stopped", attention: [] };
+      return ctx.noSessionYet === true ? noSession(idle) : idle;
   }
+}
+
+const noSession = (idle: HooksPane): HooksPane => ({ ...idle, state: null, activity: null });
+
+/** Why the last `readHooksPane` answered `undefined` for a reason beyond "no record"; else undefined. */
+let unreadableWhy: string | undefined;
+
+/** The reason the last read could not be answered (mu's database unreadable), for a refusal's text. */
+export function hooksReadFailure(): string | undefined {
+  return unreadableWhy;
+}
+
+let ownDb: { path: string; db: Db } | undefined;
+
+/**
+ * The DB to read the turn row from: the caller's, else one read-only handle of mu's own,
+ * opened once and reused (a poll never opens or writes). undefined with the reason in `why`.
+ */
+function turnDb(db: Db | undefined): Db | { why: string } {
+  if (db !== undefined) return db;
+  try {
+    const path = defaultDbPath();
+    if (ownDb?.path === path) return ownDb.db;
+    try {
+      ownDb?.db.close();
+    } catch {
+      // best effort
+    }
+    const opened = openDb({ path, readonly: true });
+    ownDb = { path, db: opened };
+    return opened;
+  } catch (e) {
+    ownDb = undefined;
+    return {
+      why: `mu's database could not be opened (${e instanceof Error ? e.message : String(e)})`,
+    };
+  }
+}
+
+/** Close the shared read-only handle (tests that swap `MU_DB_PATH`). */
+export function resetHooksPaneForTests(): void {
+  try {
+    ownDb?.db.close();
+  } catch {
+    // best effort
+  }
+  ownDb = undefined;
+  unreadableWhy = undefined;
 }
 
 /**
  * Read one pane: its OSC 7501 record from the multiplexer (on `identity`'s server),
- * the turn row from `db` (without one, no session, count or text). undefined: no
- * record (no harness has reported, the status is off, or the pane is gone), which
- * reads as unknown. Never throws.
+ * the turn row from `db` (else mu's own read-only handle). undefined: no record (no harness
+ * has reported, the status is off, or the pane is gone), or the turn row could not be read
+ * (`hooksReadFailure` says why): either way unknown, never a known pane with silent nulls.
+ * Never throws.
  */
 export async function readHooksPane(
   paneId: string,
   identity?: string | null,
   db?: Db,
 ): Promise<HooksPane | undefined> {
+  unreadableWhy = undefined;
   if (runnerForTests !== null) {
     let stdout: string | null;
     try {
@@ -379,21 +441,35 @@ export async function readHooksPane(
     if (stdout !== null) return parseHooksPane(stdout);
   }
   const key = identity ?? null;
+  let mux: Awaited<ReturnType<typeof activeMux>>;
   let program: PaneProgram | undefined;
   try {
-    program = await vtmuxPaneProgram(await activeMux(), paneId, key);
+    mux = await activeMux();
+    program = await vtmuxPaneProgram(mux, paneId, key);
   } catch {
     return undefined;
   }
   if (program === undefined) return undefined;
+  const source = turnDb(db);
+  if ("why" in source) {
+    unreadableWhy = source.why;
+    return undefined;
+  }
   let turn: TurnRecord | undefined;
   try {
-    turn = db === undefined ? undefined : readTurnRecord(db, { paneId, identity: key });
-  } catch {
-    turn = undefined;
+    turn = readTurnRecord(source, { paneId, identity: key });
+  } catch (e) {
+    unreadableWhy = `mu's turn record could not be read (${e instanceof Error ? e.message : String(e)})`;
+    return undefined;
   }
-  const alive = await harnessAlive(paneId, key, expectedHarness(db, paneId, key));
-  return hooksPaneOf(program, turn, !alive);
+  const expected = expectedHarness(source, paneId, key);
+  // Rex drops a record whose owner pid is gone (its own filter); vtmux keeps it.
+  const crashed = mux.name === "tmux" && !(await harnessAlive(paneId, key, expected));
+  const noSessionYet =
+    turn === undefined &&
+    expected !== undefined &&
+    HARNESS_TABLE[expected].startupSessionStart === "first-prompt";
+  return hooksPaneOf(program, turn, { crashed, noSessionYet });
 }
 
 /** A non-negative integer env value in ms, else `fallback`. */
@@ -450,7 +526,11 @@ export type SendGate =
  */
 export function sendGate(pane: HooksPane | undefined, now: number, stale: number): SendGate {
   if (pane === undefined) {
-    return { ok: false, state: "unknown", reason: "no OSC 7501 record for the pane" };
+    return {
+      ok: false,
+      state: "unknown",
+      reason: unreadableWhy ?? "no OSC 7501 record for the pane",
+    };
   }
   if (pane.state === null) {
     return { ok: false, state: "unknown", reason: "no row for the pane" };
@@ -570,15 +650,19 @@ export function settledRuns(pane: HooksPane): number | undefined {
 }
 
 /**
- * True when `after` shows a fresh session that `before` did not: a busy flip
- * (the fresh command's own turn), another session id, or the same one started
- * over from run 0. With no baseline nothing confirms.
+ * True when `after` shows a fresh session that `before` did not: another session id, or the
+ * same one started over from run 0. A busy flip counts alone only when the baseline has no
+ * session to compare (the new session's first turn is all there is): a harness that runs the
+ * fresh command as a prompt flips busy in the same session and is not fresh. With no
+ * baseline nothing confirms.
  */
 export function freshStarted(before: HooksPane | undefined, after: HooksPane | undefined): boolean {
   if (before === undefined || after === undefined) return false;
-  if (busyFlip(before, after)) return true;
+  if (before.sessionId === null) {
+    if (busyFlip(before, after)) return true;
+    return after.activity !== null && after.sessionId !== null && after.runCount === 0;
+  }
   if (after.activity === null || after.sessionId === null) return false;
-  if (before.sessionId === null) return after.runCount === 0;
   if (after.sessionId !== before.sessionId) return true;
   return after.runCount === 0 && (before.runCount ?? 0) > 0;
 }

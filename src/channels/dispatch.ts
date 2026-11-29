@@ -124,6 +124,7 @@ function remoteOf(
     name: agent.name,
     workstreamName: agent.workstreamName,
     paneId: agent.paneId,
+    paneIdentity: agent.paneIdentity ?? null,
     harness: harnessOfCli(agent.cli, row.command ?? undefined) ?? agent.cli,
     host: row.host,
     key: row.remote_key,

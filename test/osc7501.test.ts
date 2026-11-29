@@ -1,6 +1,9 @@
 // OSC 7501: tmux/vtmux pane status, @mu_* spawn tags, state precedence,
 // doctor row, and the delegates "waiting" sub-record.
 
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   claimDelegatesStatus,
@@ -21,6 +24,7 @@ import {
   setMurmurPaneRunnerForTests,
 } from "../src/channels/hooks-pane.js";
 import { readAgentStates } from "../src/channels/index.js";
+import { type Db, openDb } from "../src/db.js";
 import { murmurDoctorCheck } from "../src/doctor-summary.js";
 import { setMuxForTests, tmuxBackend } from "../src/mux.js";
 import {
@@ -324,14 +328,24 @@ describe("batched state read on tmux", () => {
 });
 
 describe("hooks channel on vtmux without murmur", () => {
-  afterEach(() => setMurmurPaneRunnerForTests(null));
+  let dir: string;
+  let db: Db;
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), "mu-osc-hooks-"));
+    db = openDb({ path: join(dir, "mu.db") });
+  });
+  afterEach(() => {
+    setMurmurPaneRunnerForTests(null);
+    db.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
   const read = async (fields: string) => {
     setMuxForTests(tmuxBackend);
     setMurmurPaneRunnerForTests(async () => null);
     // A record changed just now: a stale one reads unknown, not working.
     const fresh = fields.replace(/\|1700$/, `|${Math.floor(Date.now() / 1000)}`);
     setTmuxExecutor(async () => ok(`${fresh}\n`));
-    return readHooksPane("%3");
+    return readHooksPane("%3", null, db);
   };
 
   it("reads the native state, so the send gate decides", async () => {

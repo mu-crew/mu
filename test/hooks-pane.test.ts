@@ -12,8 +12,10 @@ import {
   freshStarted,
   type HooksPane,
   hooksPaneOf,
+  hooksReadFailure,
   pollPane,
   readHooksPane,
+  resetHooksPaneForTests,
   runInNewSession,
   runStarted,
   sendGate,
@@ -25,6 +27,7 @@ import { recordStop } from "../src/hook-record.js";
 import type { PaneProgram } from "../src/mux/types.js";
 import { type MuxBackend, setMuxForTests, tmuxBackend } from "../src/mux.js";
 import { setSleepForTests } from "../src/tmux.js";
+import { withEnv } from "./_env.js";
 
 const NOW = 1_800_000_000_000;
 const STALE = 600_000;
@@ -108,7 +111,7 @@ describe("hooksPaneOf: the OSC record and the turn row, as one report", () => {
     expect(sendGate(pane, NOW, STALE)).toEqual({ ok: true });
   });
 
-  it("no turn row: no session, count or text; time falls back to the row", () => {
+  it("no turn row: no session, count or text; updatedAt is the record's time, never the row's", () => {
     expect(hooksPaneOf(program({ state: "idle", sinceMs: null }), undefined)).toMatchObject({
       sessionId: null,
       runCount: null,
@@ -116,7 +119,21 @@ describe("hooksPaneOf: the OSC record and the turn row, as one report", () => {
       lastTextRun: null,
       updatedAt: null,
     });
-    expect(hooksPaneOf(program({ state: "idle", sinceMs: null }), turn()).updatedAt).toBe(NOW - 5);
+    // A turn row never stands in for the record's time: it would age a running pane wrongly.
+    expect(hooksPaneOf(program({ state: "working", sinceMs: null }), turn()).updatedAt).toBeNull();
+  });
+
+  it("an idle first-prompt harness with no turn row is 'agent row, no session yet' (activity null)", () => {
+    const pane = hooksPaneOf(program({ state: "idle" }), undefined, { noSessionYet: true });
+    expect(pane).toMatchObject({ state: null, activity: null, attention: [], blocked: null });
+    expect(settledRuns(pane)).toBeUndefined();
+    // Working, blocked on a permission dialog, or a turn row: a known pane.
+    expect(
+      hooksPaneOf(program({ state: "working" }), undefined, { noSessionYet: true }).activity,
+    ).toBe("running");
+    expect(hooksPaneOf(program({ state: "idle" }), turn(), { noSessionYet: false }).activity).toBe(
+      "stopped",
+    );
   });
 
   it("a turn row at zero turns is a session seen, not a settled turn (D6)", () => {
@@ -129,7 +146,7 @@ describe("hooksPaneOf: the OSC record and the turn row, as one report", () => {
   });
 
   it("a dead harness is crashed whatever its stale record says", () => {
-    const pane = hooksPaneOf(program({ state: "working" }), turn(), true);
+    const pane = hooksPaneOf(program({ state: "working" }), turn(), { crashed: true });
     expect(pane).toMatchObject({ state: "crashed", attention: ["crashed"], blocked: null });
     expect(sendGate(pane, NOW, STALE)).toEqual({
       ok: false,
@@ -208,13 +225,21 @@ describe("acks: a busy flip or a turns rise", () => {
     expect(settledRuns({ ...idle, activity: null, runCount: null })).toBeUndefined();
   });
 
-  it("freshStarted: a busy flip or another session; same session with turns kept is not it", () => {
-    expect(freshStarted(idle, at("working"))).toBe(true);
+  it("freshStarted: another session or a reset; a busy flip in the same session is a prompt, not a fresh one", () => {
     expect(freshStarted(idle, at("idle", { sessionId: "s2", turns: 0 }))).toBe(true);
+    expect(freshStarted(idle, at("idle", { turns: 0 }))).toBe(true);
     expect(freshStarted(idle, at("idle"))).toBe(false);
     expect(freshStarted(idle, undefined)).toBe(false);
+    // `/new` run as a prompt: busy, same session, turns kept.
+    expect(freshStarted(idle, at("working"))).toBe(false);
+  });
+
+  it("freshStarted: with no baseline session a busy flip is the only sign there is", () => {
     const noSession = hooksPaneOf(program({ state: "idle" }), undefined);
+    expect(freshStarted(noSession, at("working", { sessionId: "s2", turns: 0 }))).toBe(true);
     expect(freshStarted(noSession, at("idle", { sessionId: "s2", turns: 0 }))).toBe(true);
+    expect(freshStarted(noSession, at("idle", { sessionId: "s2", turns: 1 }))).toBe(false);
+    expect(freshStarted(noSession, noSession)).toBe(false);
   });
 
   it("runInNewSession: a settled run in another session only; a busy flip alone is the old session's", () => {
@@ -236,6 +261,7 @@ describe("readHooksPane: the multiplexer's record and the recorder's row", () =>
   let current: PaneProgram | undefined;
   let pid: number | undefined;
   let table: Map<number, ProcessRow> | null;
+  let muxName: "tmux" | "rex";
   const proc = (pid: number, ppid: number, args: string): ProcessRow => ({
     pid,
     ppid,
@@ -244,24 +270,29 @@ describe("readHooksPane: the multiplexer's record and the recorder's row", () =>
   });
   const mux = (): MuxBackend => ({
     ...tmuxBackend,
-    name: "tmux",
+    name: muxName,
     paneProgram: async () => current,
     panePid: async () => pid,
   });
+  const agent = (cli: string, command = cli) =>
+    insertAgent(db, { name: "w1", workstream: "ws", paneId: "%3", cli, command });
 
   beforeEach(() => {
     dir = mkdtempSync(join(tmpdir(), "mu-hooks-pane-"));
     db = openDb({ path: join(dir, "mu.db") });
     current = undefined;
     pid = 100;
+    muxName = "tmux";
     table = new Map([[100, proc(100, 1, "/usr/local/bin/claude --dangerously-skip-permissions")]]);
     setProcessTableReaderForTests(() => table);
     setMuxForTests(mux());
     setSleepForTests(async () => {});
+    resetHooksPaneForTests();
   });
   afterEach(() => {
     setMuxForTests(undefined);
     setProcessTableReaderForTests(null);
+    resetHooksPaneForTests();
     db.close();
     rmSync(dir, { recursive: true, force: true });
   });
@@ -279,6 +310,7 @@ describe("readHooksPane: the multiplexer's record and the recorder's row", () =>
   });
 
   it("running: the record's state with the turn row's session, count and text", async () => {
+    agent("claude");
     stop("one");
     stop("two");
     current = program({ state: "working", sinceMs: Date.now() });
@@ -292,17 +324,30 @@ describe("readHooksPane: the multiplexer's record and the recorder's row", () =>
     });
   });
 
-  it("without a database there is a state but no session, count or text", async () => {
+  it("with no db given it reads mu's own, read-only; if that cannot be opened the pane is unknown, and says why", async () => {
+    agent("claude");
+    stop("one");
     current = program({ state: "idle", sinceMs: Date.now() });
-    expect(await readHooksPane("%3")).toMatchObject({
-      state: "idle",
-      sessionId: null,
-      runCount: null,
-      lastText: null,
+    // Under vitest the real default DB is refused: unknown, with the reason, never silent nulls.
+    expect(await readHooksPane("%3")).toBeUndefined();
+    expect(hooksReadFailure()).toContain("could not be opened");
+    expect(sendGate(undefined, Date.now(), STALE)).toMatchObject({
+      state: "unknown",
+      reason: expect.stringContaining("could not be opened"),
+    });
+    // A readable DB (MU_DB_PATH): one handle, the turn row read.
+    await withEnv("MU_DB_PATH", join(dir, "mu.db"), async () => {
+      expect(await readHooksPane("%3")).toMatchObject({
+        state: "idle",
+        runCount: 1,
+        sessionId: "s1",
+      });
+      expect(hooksReadFailure()).toBeUndefined();
     });
   });
 
   it("a fast turn between polls: idle -> idle with the count up still confirms", async () => {
+    agent("claude");
     stop("one");
     current = program({ state: "idle", sinceMs: Date.now() });
     const before = await readHooksPane("%3", null, db);
@@ -311,56 +356,110 @@ describe("readHooksPane: the multiplexer's record and the recorder's row", () =>
     expect(done).toMatchObject({ runCount: 2, lastText: "two" });
   });
 
-  it("stale working record of a dead harness (kill -9) reads crashed", async () => {
-    current = program({ state: "working", sinceMs: Date.now() });
-    table = new Map(); // the pane's first process is gone
-    const pane = await readHooksPane("%3", null, db);
-    expect(pane).toMatchObject({ state: "crashed", attention: ["crashed"] });
-    expect(sendGate(pane, Date.now(), STALE)).toMatchObject({ ok: false, state: "unknown" });
-  });
+  describe("D13: the agent's harness is gone from the pane's process tree", () => {
+    it("stale working record of a dead harness (kill -9) reads crashed", async () => {
+      agent("claude");
+      current = program({ state: "working", sinceMs: Date.now() });
+      table = new Map(); // the pane's first process is gone
+      const pane = await readHooksPane("%3", null, db);
+      expect(pane).toMatchObject({ state: "crashed", attention: ["crashed"] });
+      expect(sendGate(pane, Date.now(), STALE)).toMatchObject({ ok: false, state: "unknown" });
+    });
 
-  it("stale blocked-permission record of a dead harness reads crashed, not blocked", async () => {
-    current = program({ state: "blocked", kind: "permission", msg: "Bash", sinceMs: Date.now() });
-    table = new Map([[100, proc(100, 1, "-zsh")]]); // the pane fell back to its shell
-    const pane = await readHooksPane("%3", null, db);
-    expect(pane).toMatchObject({ state: "crashed", blocked: null });
-    expect(sendGate(pane, Date.now(), STALE)).toMatchObject({
-      ok: false,
-      state: "unknown",
-      reason: "its harness crashed",
+    it("stale blocked-permission record of a dead harness reads crashed, not blocked", async () => {
+      agent("claude");
+      current = program({ state: "blocked", kind: "permission", msg: "Bash", sinceMs: Date.now() });
+      table = new Map([[100, proc(100, 1, "-zsh")]]); // the pane fell back to its shell
+      const pane = await readHooksPane("%3", null, db);
+      expect(pane).toMatchObject({ state: "crashed", blocked: null });
+      expect(sendGate(pane, Date.now(), STALE)).toMatchObject({
+        ok: false,
+        state: "unknown",
+        reason: "its harness crashed",
+      });
+    });
+
+    it("a stale done/idle record is crashed too: a paste would reach the shell", async () => {
+      agent("claude");
+      table = new Map([[100, proc(100, 1, "-zsh")]]);
+      for (const state of ["idle", "done"] as const) {
+        current = program({ state, sinceMs: Date.now() });
+        expect((await readHooksPane("%3", null, db))?.state).toBe("crashed");
+      }
+    });
+
+    it("any root: a launcher with the harness below it is alive, one without is not", async () => {
+      agent("codex");
+      current = program({ state: "idle", sinceMs: Date.now() });
+      table = new Map([
+        [100, proc(100, 1, "direnv exec . /opt/launcher/run-agent")],
+        [101, proc(101, 100, "/opt/codex/bin/codex.real --yolo")],
+      ]);
+      expect((await readHooksPane("%3", null, db))?.state).not.toBe("crashed");
+      table = new Map([[100, proc(100, 1, "mise x -- /opt/launcher/run-agent")]]);
+      expect((await readHooksPane("%3", null, db))?.state).toBe("crashed");
+    });
+
+    it("a different harness in the tree is not the agent's", async () => {
+      agent("codex");
+      current = program({ state: "idle", sinceMs: Date.now() });
+      table = new Map([
+        [100, proc(100, 1, "-bash")],
+        [101, proc(101, 100, "/usr/local/bin/claude")],
+      ]);
+      expect((await readHooksPane("%3", null, db))?.state).toBe("crashed");
+      table.set(102, proc(102, 100, "/opt/codex/bin/codex.real"));
+      expect((await readHooksPane("%3", null, db))?.state).not.toBe("crashed");
+    });
+
+    it("cannot tell: an unrecognised harness, no agent row, no table or no pid trusts the record", async () => {
+      current = program({ state: "working", sinceMs: Date.now() });
+      table = new Map([[100, proc(100, 1, "-zsh")]]);
+      // No agent row on the pane.
+      expect((await readHooksPane("%3", null, db))?.state).toBe("working");
+      // A cli this build has no harness row for.
+      agent("my-private-agent", "my-private-agent --serve");
+      expect((await readHooksPane("%3", null, db))?.state).toBe("working");
+      db.prepare("UPDATE agents SET cli = 'claude', command = 'claude'").run();
+      table = null;
+      expect((await readHooksPane("%3", null, db))?.state).toBe("working");
+      table = new Map();
+      pid = undefined;
+      expect((await readHooksPane("%3", null, db))?.state).toBe("working");
+    });
+
+    it("Rex is not asked: its own owner-pid filter already dropped a dead writer's record", async () => {
+      const blk = "block:00000000-0000-4000-8000-000000000000";
+      insertAgent(db, {
+        name: "w1",
+        workstream: "ws",
+        paneId: blk,
+        cli: "claude",
+        command: "claude",
+      });
+      muxName = "rex";
+      setMuxForTests(mux());
+      current = program({ state: "working", sinceMs: Date.now() });
+      table = new Map(); // would read as crashed on tmux
+      expect((await readHooksPane(blk, null, db))?.state).toBe("working");
     });
   });
 
-  it("a harness below a launcher counts as alive; a launcher with no harness yet is trusted", async () => {
+  it("a first-prompt harness (codex, muse) idle with no turn row reads 'no session yet', claude a stopped pane", async () => {
     current = program({ state: "idle", sinceMs: Date.now() });
-    table = new Map([
-      [100, proc(100, 1, "/opt/launcher/run-agent")],
-      [101, proc(101, 100, "/opt/codex/bin/codex.real --yolo")],
-    ]);
-    expect((await readHooksPane("%3", null, db))?.state).toBe("idle");
-    table = new Map([[100, proc(100, 1, "/opt/launcher/run-agent")]]);
-    expect((await readHooksPane("%3", null, db))?.state).toBe("idle");
-  });
-
-  it("an unreadable process table or pane pid trusts the record", async () => {
-    current = program({ state: "working", sinceMs: Date.now() });
-    table = null;
-    expect((await readHooksPane("%3", null, db))?.state).toBe("working");
-    table = new Map();
-    pid = undefined;
-    expect((await readHooksPane("%3", null, db))?.state).toBe("working");
-  });
-
-  it("the agent row's harness is the one looked for", async () => {
-    current = program({ state: "idle", sinceMs: Date.now() });
-    // A shell with a *different* harness below it is not the agent's harness.
-    insertAgent(db, { name: "w1", workstream: "ws", paneId: "%3", cli: "codex", command: "codex" });
-    table = new Map([
-      [100, proc(100, 1, "-bash")],
-      [101, proc(101, 100, "/usr/local/bin/claude")],
-    ]);
-    expect((await readHooksPane("%3", null, db))?.state).toBe("crashed");
-    table.set(102, proc(102, 100, "/opt/codex/bin/codex.real"));
-    expect((await readHooksPane("%3", null, db))?.state).toBe("idle");
+    agent("codex");
+    table = new Map([[100, proc(100, 1, "/opt/codex/bin/codex.real")]]);
+    expect(await readHooksPane("%3", null, db)).toMatchObject({ state: null, activity: null });
+    db.prepare("UPDATE agents SET cli = 'claude', command = 'claude'").run();
+    table = new Map([[100, proc(100, 1, "/usr/local/bin/claude")]]);
+    expect(await readHooksPane("%3", null, db)).toMatchObject({
+      state: "idle",
+      activity: "stopped",
+    });
+    // Once the first turn is recorded, codex is a known pane too.
+    db.prepare("UPDATE agents SET cli = 'codex', command = 'codex'").run();
+    table = new Map([[100, proc(100, 1, "/opt/codex/bin/codex.real")]]);
+    stop("done");
+    expect(await readHooksPane("%3", null, db)).toMatchObject({ activity: "stopped", runCount: 1 });
   });
 });
