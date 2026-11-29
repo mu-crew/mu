@@ -861,6 +861,8 @@ export {
   workstreamRevision,
 } from "./workstream.js";
 export {
+  type ClosedAgent,
+  type CloseRecord,
   createWorktree,
   forgetWorktree,
   getWorktreeAt,
@@ -869,6 +871,7 @@ export {
   listWorktrees,
   type ReleasedWorktree,
   readCloseLanding,
+  readCloseRecord,
   reclaimWorktreePath,
   registerWorktree,
   releaseWorktree,

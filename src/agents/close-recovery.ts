@@ -103,6 +103,7 @@ export async function closeRecovery(
         `agent close ${rec.name} (recovery ${rec.agentId}, worktree gone: host ${rec.host} is lost)`,
         rec.name,
         landing,
+        { workstream: rec.workstream, agentId: rec.agentId },
       ),
       await resolveActorIdentity(),
     );
@@ -165,7 +166,10 @@ export async function closeRecovery(
     db,
     rec.workstream,
     "agent.close",
-    closePayload(`agent close ${rec.name} (${bits.join(", ")})`, rec.name, worktree.landing),
+    closePayload(`agent close ${rec.name} (${bits.join(", ")})`, rec.name, worktree.landing, {
+      workstream: rec.workstream,
+      agentId: rec.agentId,
+    }),
     await resolveActorIdentity(),
   );
   return {

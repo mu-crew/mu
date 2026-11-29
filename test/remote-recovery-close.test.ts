@@ -42,7 +42,7 @@ import {
 } from "../src/remote-recovery.js";
 import { agentRevision, RevisionMismatchError } from "../src/revision.js";
 import { reinitWorkstream, teardownWorkstream, workstreamRevision } from "../src/workstream.js";
-import { readCloseLanding } from "../src/worktree.js";
+import { readCloseLanding, readCloseRecord } from "../src/worktree.js";
 import { rmFixtureDir } from "./_fs.js";
 import { installMux, type MuxHarness } from "./_mux.js";
 import { runCliJson } from "./_runCli.js";
@@ -230,7 +230,7 @@ describe("apply", () => {
   });
 
   it("the agent.close op records the landing the record knows", async () => {
-    orphaned();
+    const id = orphaned();
     answer(`MU_STATE clean ${OTHER}`);
     await close({ keepBranch: true });
     const row = listLogs(db, { workstream: "auth", intent: "agent.close" }).at(-1);
@@ -240,6 +240,11 @@ describe("apply", () => {
       baseSha: BASE,
       headSha: OTHER,
       preservedRef: `mu/auth/worker-1-${OTHER.slice(0, 12)}`,
+    });
+    // mural ask §17: the recovery close names the ORIGINAL incarnation and its workstream.
+    expect(row === undefined ? undefined : readCloseRecord(row)).toMatchObject({
+      workstream: "auth",
+      agentId: id,
     });
   });
 

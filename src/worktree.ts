@@ -374,16 +374,30 @@ export interface Landing {
   preservedRef: string | null;
 }
 
+/** Which agent a close closed: its workstream and registry incarnation (`agents.id`). */
+export interface ClosedAgent {
+  workstream: string;
+  /** The incarnation, matching `tasks.owner_id`; null when the close had no row's id (an orphan tree). */
+  agentId: number | null;
+}
+
 /**
  * The `agent.close` op payload of a local close: the prose line (`text`, what
  * `mu log` prints) plus the landing, snake_case, null for a close that handled
- * no local tree (a non-worktree agent, a remote one).
+ * no local tree (a non-worktree agent, a remote one). `who` names the closed
+ * agent's workstream and incarnation, so a namesake close elsewhere is told apart.
  */
-export function closePayload(text: string, name: string, landing: Landing | undefined): string {
+export function closePayload(
+  text: string,
+  name: string,
+  landing: Landing | undefined,
+  who?: ClosedAgent,
+): string {
   const l = landing ?? null;
   return JSON.stringify({
     text,
     name,
+    ...(who === undefined ? {} : { workstream: who.workstream, agent_id: who.agentId }),
     landing:
       l === null
         ? null
@@ -397,12 +411,22 @@ export function closePayload(text: string, name: string, landing: Landing | unde
   });
 }
 
+/** What an `agent.close` op recorded; null fields: not recorded (payloads from before them). */
+export interface CloseRecord {
+  name: string | null;
+  workstream: string | null;
+  agentId: number | null;
+  landing: Landing | null;
+}
+
 /**
- * The landing an `agent.close` op recorded (a `listLogs` row), or null: not an
- * agent.close, or one that handled no local tree (prose payloads, from before
- * the field or from lease and host closes, included).
+ * The JSON record of an `agent.close` op (a `listLogs` row), or null: not an
+ * agent.close, or a prose payload (from before the JSON form, or a lease or host close).
  */
-export function readCloseLanding(row: { intent: string | null; payload: string }): Landing | null {
+export function readCloseRecord(row: {
+  intent: string | null;
+  payload: string;
+}): CloseRecord | null {
   if (row.intent !== "agent.close" || !row.payload.startsWith("{")) return null;
   let bag: unknown;
   try {
@@ -411,7 +435,18 @@ export function readCloseLanding(row: { intent: string | null; payload: string }
     return null;
   }
   if (bag === null || typeof bag !== "object" || Array.isArray(bag)) return null;
-  const l = (bag as { landing?: unknown }).landing;
+  const b = bag as Record<string, unknown>;
+  const str = (v: unknown): string | null => (typeof v === "string" ? v : null);
+  const id = b.agent_id;
+  return {
+    name: str(b.name),
+    workstream: str(b.workstream),
+    agentId: typeof id === "number" && Number.isInteger(id) ? id : null,
+    landing: readLanding(b.landing),
+  };
+}
+
+function readLanding(l: unknown): Landing | null {
   if (l === null || typeof l !== "object" || Array.isArray(l)) return null;
   const f = (k: string): string | null => {
     const v = (l as Record<string, unknown>)[k];
@@ -424,6 +459,15 @@ export function readCloseLanding(row: { intent: string | null; payload: string }
     headSha: f("head_sha"),
     preservedRef: f("preserved_ref"),
   };
+}
+
+/**
+ * The landing an `agent.close` op recorded (a `listLogs` row), or null: not an
+ * agent.close, or one that handled no local tree (prose payloads, from before
+ * the field or from lease and host closes, included).
+ */
+export function readCloseLanding(row: { intent: string | null; payload: string }): Landing | null {
+  return readCloseRecord(row)?.landing ?? null;
 }
 
 /**

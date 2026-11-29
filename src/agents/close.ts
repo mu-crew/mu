@@ -753,7 +753,10 @@ async function closeLocked(
     db,
     agent.workstreamName,
     "agent.close",
-    closePayload(closeLine(name, agent.paneId, worktree, closes), name, worktree?.landing),
+    closePayload(closeLine(name, agent.paneId, worktree, closes), name, worktree?.landing, {
+      workstream: agent.workstreamName,
+      agentId: agent.incarnation,
+    }),
     await resolveActorIdentity(),
   );
   return {
@@ -816,7 +819,10 @@ async function closeTreeWithoutRow(
     db,
     opts.workstream,
     "agent.close",
-    closePayload(closeLine(name, undefined, worktree), name, worktree.landing),
+    closePayload(closeLine(name, undefined, worktree), name, worktree.landing, {
+      workstream: opts.workstream,
+      agentId: null,
+    }),
     await resolveActorIdentity(),
   );
   return { result: { ...nothing, worktree } };
