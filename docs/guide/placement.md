@@ -117,7 +117,8 @@ job. It runs on every backend.
 
 ## Remote workspace
 
-Install the mule workspace extension in local pi. Use a static
+Install mule (`npm i -g @mu-crew/mule`) and its workspace extension in local
+pi (`pi install npm:@mu-crew/mule`). Use a static
 [`--plugin mule` profile](#use-the-mule-plugin) whose name and
 mule configuration match the extension's. Then, from your checkout:
 
@@ -195,6 +196,7 @@ whose pane is a bound tmux view with a file handle. The plugin has no
 `fetch`: the profile keeps your `--fetch` template.
 
 ```bash
+npm i -g @mu-crew/mule     # once; puts `mule` on PATH
 mule init                  # seeds mule's config, prints each master command,
                            # registers the plugin if mu is on PATH
 mu plugin list             # mule is listed

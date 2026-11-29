@@ -14,7 +14,8 @@ OSC 7501 (program status) records that pi, Claude Code and Codex emit natively,
 and mu reads them directly through `paneStatus()`, as it does on Rex. No murmur
 hooks are needed for state and the send gate; confirmed `hooks`-channel sends,
 `--fresh`, `mu wait` turn settles and `CLOSE:` blocks for non-pi harnesses
-still need `murmur init`.
+still need murmur 2.x's hook entries (`murmur init`): murmur 3.x installs none
+and has no `murmur pane`.
 
 On **vanilla tmux 3.8**, which drops both sequences, pi workers still work
 fully via the `ctl` socket (only the `mu/delegates` window-tab glyph is

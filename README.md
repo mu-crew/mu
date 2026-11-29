@@ -50,13 +50,14 @@ or older? Read [How to upgrade mu](docs/guide/upgrade.md) before you install.
 ```bash
 npm i -g @mu-crew/mu
 pi install npm:@mu-crew/mu   # pi: extension (control socket, mu_delegate), the mu skill, recipe prompts
-murmur init                  # Claude Code, Codex, cursor-agent, Muse Code: their hook state
+npm i -g @mu-crew/murmur@2 && murmur init   # optional, murmur 2.x only: hook entries for Claude Code, Codex, cursor-agent, Muse Code (3.x writes none)
 mu init                      # Claude Code, Codex, cursor-agent: mu's Stop hook entry, skill (prompt skills: not Codex)
 mu doctor
 ```
 
-Install only what your harnesses need: the pi package for pi, `murmur init`
-([murmur](https://github.com/mu-crew/murmur)) and `mu init` for the others.
+Install only what your harnesses need: the pi package for pi, `mu init` for
+the others, plus (for hook-confirmed sends) `murmur init` from
+[murmur](https://github.com/mu-crew/murmur) 2.x (`@mu-crew/murmur@2`).
 Each `init` touches only entries it wrote. Read
 [Run mu with other agent CLIs](docs/guide/other-agent-clis.md) before the
 first non-pi crew: it covers each harness's setup, pinning which `mu` it runs,
@@ -80,7 +81,8 @@ natively (`paneStatus()`): Claude Code and Codex send one, pi too, and
 Cursor is bridged by a small hook. That gives pane state and the send gate
 without murmur hooks; confirmed sends, `--fresh`, `mu wait` turn settles and
 `CLOSE:` blocks for claude, codex, cursor-agent and muse still need
-`murmur init`. On Rex it is the same report.
+murmur 2.x's hook entries (`murmur init`; murmur 3.x installs none and has no
+`murmur pane`). On Rex it is the same report.
 
 **Vanilla tmux 3.8** drops OSC 7501 and OSC 7577. pi workers still work fully
 through pi's `ctl` socket (only the `mu/delegates` window-tab glyph is absent).

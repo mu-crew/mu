@@ -18,7 +18,8 @@ on remote hosts. Each worker's harness and channel are on its agents row
 On **vtmux >= 3.8-rc3** (`set -s vtmux-program-status on`) mu reads the
 harness's own OSC 7501 report natively, so state and the send gate need no
 `murmur init` hook entries there. Confirmed sends, `--fresh`, `mu wait` turn
-settles and `CLOSE:` blocks still need them. On **vanilla tmux 3.8**, which drops OSC 7501, they are
+settles and `CLOSE:` blocks still need murmur 2.x's hook entries (murmur 3.x
+installs none and has no `murmur pane`). On **vanilla tmux 3.8**, which drops OSC 7501, they are
 needed for everything: use murmur 2.x (branch `release/2.x`), or switch to vtmux or Rex. Without
 either, non-pi harnesses are `state: unknown`.
 
@@ -30,7 +31,7 @@ the orchestrator.
 Run these once per machine, and again after upgrading:
 
 ```bash
-murmur init   # this node's identity, and `murmur hook <harness>` entries: hook state
+npm i -g @mu-crew/murmur@2 && murmur init   # optional, murmur 2.x only: its `murmur hook <harness>` entries (hook state); 3.x writes none
 mu init       # mu's Stop hook entry, skill and prompt skills
 muzzle init   # optional: queue heavy shell calls (muzzle's own hook entries)
 mu doctor
@@ -162,7 +163,7 @@ own. codex gets none: it has no verified way to keep a skill from its model.
 
 ### Muse Code
 
-- `murmur init` writes Muse-format entries under the `hooks` key of
+- murmur 2.x's `murmur init` writes Muse-format entries under the `hooks` key of
   `~/.config/muse/settings.json`, the only form that receives Muse's
   `Interrupt` event. A Claude-format plugin also works, behind
   `MUSE_EXPERIMENTAL_PLUGINS`, without `Interrupt`.
@@ -284,7 +285,7 @@ inside an agent, because every pane would inherit that agent's sandbox.
 
 If a pi build cannot load murmur's store or a native module, spawn it with
 `MU_PI_CHANNEL=hooks` set (local, on tmux). Its row records `hooks`, so mu
-drives it like the harnesses above, and murmur's pi extension writes inbox
+drives it like the harnesses above, and murmur 2.x's pi extension writes inbox
 events instead of opening its store. mu's pi extension still serves ctl for
 the spawn handshake, delegates and `mu doctor`. It does not help a build that
 loads no extensions. Unset, pi stays on ctl.
@@ -295,7 +296,7 @@ brief file and a pasted pointer.
 ## On a remote host
 
 A remote claude, codex, cursor-agent or muse worker is on `hooks` too, with a
-remote key: run `murmur init` on the host, and see
+remote key: run murmur 2.x's `murmur init` on the host, and see
 [Run a worker on another machine](remote.md#a-claude-codex-cursor-agent-or-muse-worker).
 
 ## With no multiplexer

@@ -23,7 +23,7 @@ covers the remote loop and the shared profile grammar.
 
 1. On the host, install the harnesses its workers run. For pi, add the mu
    package: `pi install npm:@mu-crew/mu`. For claude, codex, cursor-agent or
-   muse, add murmur and its hook entries (`murmur init`). Log each harness in
+   muse, add murmur 2.x and its hook entries (`murmur init`). Log each harness in
    there yourself. The host needs no mu DB: a remote worker
    cannot run `mu task` verbs. Ask it to end with a `CLOSE:` block. For
    `ctl` and `hooks` workers, `mu wait` applies it on settle; `mu agent wait`
@@ -171,7 +171,7 @@ as agent records with `host`, `cwd`, `base` and `collected_head`.
 ## A claude, codex, cursor-agent or muse worker
 
 With a session template on tmux, `--cli claude` (or `codex`, `cursor-agent`,
-`muse`) uses `hooks`. Install the hooks on the host (`murmur init` there),
+`muse`) uses `hooks`. Install the hooks on the host (murmur 2.x's `murmur init` there),
 and put `murmur` on the PATH the profile's `--exec` sees.
 
 - The worker gets its row's auto-approve preset in its remote command, as
@@ -234,7 +234,7 @@ the likely cause. Start that shell by its absolute path in the template
 (`/usr/bin/zsh -ilc`).
 
 - The `harnesses` step lists what it found; it fails only when it found none.
-  The `hooks` step needs murmur's `murmur hook <harness>` entries in each found
+  The `hooks` step needs murmur 2.x's `murmur hook <harness>` entries in each found
   hook harness's own config (`murmur init` on the host); a missing
   `mu hook stop` entry is a warning (it never acts for a remote worker).
   For codex it warns when its `config.toml` records no hook trust at all

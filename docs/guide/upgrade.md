@@ -8,6 +8,7 @@ Coming from 3.x? Read [Upgrade from 3.x](#upgrade-from-3x) first:
 ```bash
 npm i -g @mu-crew/mu@latest
 pi update --extensions    # only if the package is already registered in pi
+mu init                   # only if you run Claude Code, Codex or cursor-agent: refreshes mu's hook entry and skill
 mu doctor
 ```
 
@@ -63,7 +64,7 @@ socket, so a send to it fails with `ctl missing`. Restart it.
   `MU_MUX=herdr` fails with a retirement message. Rows a herdr pane left
   (pane id `w1:p1`) are kept as a retired backend: never reaped, and verbs
   on them refuse; drop one with `mu agent close <name> --force`.
-- **The DB's capture revision moves to 8** the first time mu 6 opens it
+- **The DB's capture revision moves to 9** the first time mu 6 opens it
   writable. mu 5.7 can still read it read-only but refuses to open it
   writable ("Upgrade mu"), so upgrade every mu that shares the state
   directory together, and don't run a mu 5 CLI against it afterwards.

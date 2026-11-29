@@ -162,7 +162,7 @@ Runtime state is read on demand and never persisted.
 | pi (`expectsCtl`) | its control socket, probed in parallel for all pi agents |
 | other CLI on Rex | `paneStatus()`: the terminal's OSC 7501 records (`program_status`), only those whose `owner.pid` is the block's own program (a tool the agent runs reports into the same terminal). A blocked record wins (`kind=permission` → `needs_permission`, else `needs_input`), then the root record (`working` → `busy`, at rest → `needs_input`) |
 | other CLI on vtmux | `paneStatus()`: the pane's native OSC 7501 records, as on Rex (no murmur hooks; they carry no session or run count) |
-| other CLI on vanilla tmux | murmur: one `list-panes -a` reads `@murmur_pane_state` / `@murmur_pane_since`; agents without a local option fall back to `murmur status --json` (10 s timeout), cached 10s |
+| other CLI on vanilla tmux | murmur 2.x (3.x publishes no per-pane options): one `list-panes -a` reads `@murmur_pane_state` / `@murmur_pane_since`; agents without a local option fall back to `murmur status --json` (10 s timeout), cached 10s |
 
 - ctl `idle` maps to `needs_input`. murmur maps `working` → `busy`,
   `blocked` → `needs_permission`, and `idle` / `done` / `crashed` →
