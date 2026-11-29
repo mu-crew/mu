@@ -39,7 +39,7 @@
 // (fails closed); the per-session lock stays inside spawnAgent.
 
 import type { ActionContext } from "../action-context.js";
-import { withActionContext } from "../action-receipts.js";
+import { type ActionReceipt, withActionContext } from "../action-receipts.js";
 import { type AgentRow, getAgentForCleanup, isPendingPaneId } from "../agents.js";
 import { getCarrierJobByName } from "../carrier-jobs.js";
 import {
@@ -109,6 +109,7 @@ import {
   transitionReceipt,
 } from "./receipts.js";
 import {
+  creationFence,
   isCommandGate,
   prepareAgentSpawn,
   rollbackSpawn,
@@ -132,6 +133,9 @@ export interface TaskSpawnRequest {
   /** `text` is mu's generated one-line fallback, not an authored brief: pinned under
    *  `GENERATED_BRIEF_AUTHOR` so a later `--host` spawn can tell it from a real brief. */
   generated?: boolean;
+  /** The action journal's mirror (src/agents/action-spawn.ts): called with the receipt after
+   *  its identity and claim writes, and inside the `sending` write's own transaction. */
+  onReceipt?: (rec: SpawnReceipt) => void;
 }
 
 /** The author of a pinned generated fallback brief (the structural marker: no text matching). */
@@ -155,7 +159,16 @@ export interface TaskSpawnOutcome {
   checked?: "accepted" | "not-accepted" | "unreachable";
   /** Whether the brief note was written, found, or could not be (reconciled on replay). */
   brief: "recorded" | "kept" | "pending";
+  /** A tagged spawn's action receipt (`spawn.actionContext`). */
+  actionReceipt?: ActionReceipt;
 }
+
+/** A receipt's detail when its attempt's pane may survive: never reset or respawned while so. */
+const NOT_PROVEN_GONE = "pane not proven gone: ";
+
+/** A reserved attempt whose spawn may have made a pane it has no identity for. */
+export const attemptNotProvenGone = (rec: SpawnReceipt): boolean =>
+  rec.state === "reserved" && rec.detail?.startsWith(NOT_PROVEN_GONE) === true;
 
 const manualKey = (req: TaskSpawnRequest): string => `manual:${req.attempt ?? req.task}`;
 
@@ -310,8 +323,10 @@ export function savedIdentity(
  */
 export async function spawnForTask(db: Db, req: TaskSpawnRequest): Promise<TaskSpawnOutcome> {
   // A tagged attempt runs only under its action's lock and journal (spawnTagged).
+  // Loaded at call time: action-spawn.ts builds on this module.
   if (req.spawn.actionContext !== undefined) {
-    throw new Error("a tagged task spawn runs through spawnTagged (src/agents/action-spawn.ts)");
+    const { spawnForTaskTagged } = await import("./action-spawn.js");
+    return spawnForTaskTagged(db, req);
   }
   return taskAttempt(db, req, manualKey(req));
 }
@@ -327,6 +342,54 @@ export async function spawnForTaskAction(
   req: TaskSpawnRequest & { spawn: { actionContext: ActionContext } },
 ): Promise<TaskSpawnOutcome> {
   return taskAttempt(db, req, actionAttemptKey(req.spawn.actionContext.actionId));
+}
+
+/**
+ * A tagged attempt that may have written (`sending`/`unknown`): reconciled on its saved msgId
+ * once, never respawned or resent. Undefined when it is in no such state.
+ */
+export async function reconcileTaskAction(
+  db: Db,
+  req: TaskSpawnRequest & { spawn: { actionContext: ActionContext } },
+): Promise<TaskSpawnOutcome | undefined> {
+  const taskId = taskIdFor(db, req.task, req.spawn.workstream);
+  if (taskId === null) return undefined;
+  const key = actionAttemptKey(req.spawn.actionContext.actionId);
+  return withSpawnAttemptLock(
+    db,
+    taskId,
+    key,
+    async () => {
+      const saved = getReceipt(db, taskId, key);
+      if (saved?.state !== "sending" && saved?.state !== "unknown") return undefined;
+      return reconcile(db, req, saved, savedIdentity(db, saved));
+    },
+    () => {
+      throw new SpawnAttemptBusyError(req.task, key);
+    },
+  );
+}
+
+/** A finished tagged attempt as its saved receipt answers it (a `done` action's replay). */
+export async function replayedAttempt(
+  db: Db,
+  req: TaskSpawnRequest & { spawn: { actionContext: ActionContext } },
+): Promise<TaskSpawnOutcome | undefined> {
+  const taskId = taskIdFor(db, req.task, req.spawn.workstream);
+  const rec =
+    taskId === null
+      ? undefined
+      : getReceipt(db, taskId, actionAttemptKey(req.spawn.actionContext.actionId));
+  if (rec === undefined) return undefined;
+  const id = savedIdentity(db, rec);
+  return {
+    state: rec.state === "sent" ? "sent" : "unknown",
+    replay: true,
+    receipt: rec,
+    ...(id.agent !== undefined ? { agent: id.agent } : {}),
+    ...(id.stale !== undefined ? { stale: id.stale } : {}),
+    brief: rec.state === "sent" ? await tryPinBrief(db, req) : "pending",
+  };
 }
 
 async function taskAttempt(db: Db, req: TaskSpawnRequest, key: string): Promise<TaskSpawnOutcome> {
@@ -440,6 +503,12 @@ async function run(
 
   if (saved.state === "sending" || saved.state === "unknown") return reconcile(db, req, saved, id);
 
+  // Its spawn may have made a pane it has no identity for: never a second spawn.
+  if (attemptNotProvenGone(saved)) {
+    const why = saved.detail ?? NOT_PROVEN_GONE;
+    if (auto) return failedAttempt(why);
+    throw new SpawnAttemptFailedError(req.task, key, why);
+  }
   if (saved.state === "reserved" && auto) {
     // Nothing happened yet (the executor spawns `nextFree`, so a taken name is skipped).
     return drive(db, req, taskId, key, saved, await prepareAgentSpawn(db, req.spawn), guard, keep);
@@ -537,8 +606,12 @@ async function drive(
   // hooks (spec D17): the pane as read before the pointer, and the pointer itself.
   let ready: HooksReadiness | undefined;
   let hooksText: string | undefined;
+  // What the spawn's own rollback proved about its pane (spawnThrew).
+  const fence = creationFence();
 
   const unsent = async (err: unknown): Promise<never> => {
+    // A failed spawn's own rollback, else none asked for (a resumed or kept agent).
+    let gone = fence.proven();
     // `keep`: a live worker's in-place retry. Its claim and pane are the worker's, not this attempt's.
     if (agent !== undefined && !spawnThrew && !keep) {
       const owned = agent.incarnation;
@@ -551,7 +624,7 @@ async function drive(
         // best-effort: a held task is left for `mu task release`
       }
       try {
-        await rollbackSpawn(
+        const rolled = await rollbackSpawn(
           db,
           agent.name,
           agent.paneId,
@@ -564,9 +637,25 @@ async function drive(
           false,
           req.spawn.actionContext,
         );
+        gone = rolled.gone;
       } catch {
-        // best-effort, as in spawnAgent's own rollback
+        gone = false; // best-effort, as in spawnAgent's own rollback: not proven
       }
+    }
+    // Not `failed` while the pane may live: a retry would spawn a second worker. From
+    // `sending` it is unknown (frozen); before it, the receipt stays where it is: a retry resumes
+    // on its kept identity, and one with none refuses (attemptNotProvenGone).
+    if (!gone) {
+      const why = `${NOT_PROVEN_GONE}${err instanceof Error ? err.message : String(err)}; once it is: mu agent close ${agent?.name ?? req.spawn.name} -w ${ws}`;
+      try {
+        const now = getReceipt(db, taskId, key);
+        transitionReceipt(db, taskId, key, now?.state === "sending" ? "unknown" : "note", {
+          detail: why,
+        });
+      } catch {
+        // the original error matters more
+      }
+      throw err;
     }
     // Atomically mark the receipt unsent AND release the retry's error mark so a crash
     // between the two writes can never leave the original failure permanently acknowledged.
@@ -596,6 +685,7 @@ async function drive(
     });
     claimed = true;
     rec = transitionReceipt(db, taskId, key, "claim");
+    req.onReceipt?.(rec);
   };
   // One immediate transaction right before the write (no await inside):
   // the delivery targets the SAVED registry id + pane, never whatever holds
@@ -635,6 +725,8 @@ async function drive(
           transport,
           ...(ready !== undefined ? { incarnation: ready.sessionId, runs: ready.runCount } : {}),
         });
+        // The action's own `sending` and msgId commit with it, before the write.
+        req.onReceipt?.(journaled);
         return { row: now, rec: journaled };
       })
       .immediate();
@@ -682,6 +774,7 @@ async function drive(
         ...delegateSession(db, req.task, ws),
         firstPrompt: req.text,
         firstTurn,
+        ...fence.hooks,
         onIdentity: (r) => {
           // Monotone (plugins spec D8): a view finalized after `sending` only repoints the pane.
           rec = transitionReceipt(db, taskId, key, rec.state === "reserved" ? "pane" : "repoint", {
@@ -689,6 +782,7 @@ async function drive(
             agentId: r.incarnation,
             paneId: r.paneId,
           });
+          req.onReceipt?.(rec);
           staged = stagedFor(r);
           agent = r;
         },
@@ -948,6 +1042,30 @@ async function reconcile(
   });
   const brief = await tryPinBrief(db, req);
   return { state: "sent", replay: true, receipt: rec, agent: id.agent, checked: "accepted", brief };
+}
+
+/**
+ * Whether `msgId` to `agent` is proven accepted, asked as a replay asks (never a resend): an
+ * at-start kind's job.start (the carrier's job.lookup), an unresolved plugin delivery (its rule
+ * table), else the channel's exact receipt. A tagged taskless spawn's recovery (action-spawn.ts).
+ */
+export async function deliveryAccepted(
+  db: Db,
+  agent: AgentRow,
+  msgId: string,
+  transport: string | null,
+): Promise<boolean> {
+  const unreachable = { state: "unreachable" as const };
+  const first = await resolveFirstTurn(db, agent, msgId).catch(() => unreachable);
+  if (first !== undefined) return first.state === "accepted";
+  const resolved = await checkDelivery(db, agent.incarnation, msgId).catch(() => unreachable);
+  if (resolved !== undefined) return resolved.state === "accepted";
+  if (channelNamed(transport, db)?.caps.receipt !== "exact") return false;
+  const t = channelTarget(db, agent);
+  const check = await agentChannel(t)
+    .receipt(t, msgId)
+    .catch(() => unreachable);
+  return check.state === "accepted";
 }
 
 /** A replay while the at-start spawn that created the job still runs: unknown, nothing written. */

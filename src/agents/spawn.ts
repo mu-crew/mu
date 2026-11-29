@@ -12,7 +12,7 @@
 import { existsSync, mkdirSync, statSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import type { ActionContext } from "../action-context.js";
-import { withActionContext } from "../action-receipts.js";
+import { type ActionReceipt, withActionContext } from "../action-receipts.js";
 import {
   type AgentRow,
   deleteAgent,
@@ -328,6 +328,14 @@ export interface SpawnAgentOptions {
    * pane): a throw rolls the spawn back like a failed finalize.
    */
   onIdentity?: (agent: AgentRow) => void;
+  /**
+   * A journal's creation fence ({@link creationFence}): `onPaneCreate` right before the mux is
+   * asked for the pane (from then on a pane may exist, whatever the call answers), and
+   * `onRollback` with the rollback's verdict once a failed spawn has undone itself (`gone`: the
+   * pane is proven gone, or none was made).
+   */
+  onPaneCreate?: () => void;
+  onRollback?: (gone: boolean) => void;
   /** Where a local pi agent keeps its session (`PI_CODING_AGENT_SESSION_DIR`
    *  in the pane env) instead of pi's per-cwd default. Set for delegates, so
    *  their sessions stay out of the caller's `/resume` list. */
@@ -413,6 +421,10 @@ export type SpawnedAgent = AgentRow & {
   tagWarning?: string;
   /** An at-start plugin kind's first prompt, delivered by its job.start (plugins spec D8). */
   firstSend?: SendResult;
+  /** A tagged spawn's (`actionContext`) action receipt. */
+  actionReceipt?: ActionReceipt;
+  /** A tagged spawn a saved receipt answered: nothing new was spawned. */
+  replayed?: boolean;
 };
 
 export { speaksMuCtl };
@@ -436,7 +448,37 @@ export { speaksMuCtl };
  * pane + row + worktree. The caller-visible error is preserved.
  */
 export async function spawnAgent(db: Db, opts: SpawnAgentOptions): Promise<SpawnedAgent> {
+  // A tagged spawn is journaled as its action (src/agents/action-spawn.ts): a same-id retry replays.
+  // Loaded at call time: action-spawn.ts builds on this module.
+  if (opts.actionContext !== undefined) {
+    const { spawnAgentTagged } = await import("./action-spawn.js");
+    return spawnAgentTagged(db, opts);
+  }
   return (await prepareAgentSpawn(db, opts))();
+}
+
+/**
+ * What a failed spawn proved about its pane, for a journal that must never let a retry make a
+ * second one: pass `hooks` to the spawn; `proven()` is true when no pane was asked for, or every
+ * one asked for was rolled back and proven gone.
+ */
+export function creationFence(): {
+  hooks: Required<Pick<SpawnAgentOptions, "onPaneCreate" | "onRollback">>;
+  proven: () => boolean;
+} {
+  // "kept" is sticky: a --next-free retry under another name never clears an earlier pane.
+  let state: "none" | "asked" | "gone" | "kept" = "none";
+  return {
+    hooks: {
+      onPaneCreate: () => {
+        if (state !== "kept") state = "asked";
+      },
+      onRollback: (gone) => {
+        if (state === "asked") state = gone ? "gone" : "kept";
+      },
+    },
+    proven: () => state === "none" || state === "gone",
+  };
 }
 
 /** Check before any effects, including a task spawn's receipt. The prepared spawn
@@ -454,7 +496,10 @@ export async function prepareAgentSpawn(db: Db, opts: SpawnAgentOptions) {
         );
   if (opts.host !== undefined) await refuseRemoteSpawnMux(db, opts);
   return async (
-    journal?: Pick<SpawnAgentOptions, "firstPrompt" | "firstTurn" | "onIdentity" | "piSessionDir">,
+    journal?: Pick<
+      SpawnAgentOptions,
+      "firstPrompt" | "firstTurn" | "onIdentity" | "onPaneCreate" | "onRollback" | "piSessionDir"
+    >,
   ): Promise<SpawnedAgent> => {
     // A --worktree spawn that died before its pane (SIGKILL) frees its name here.
     await reclaimDeadStagings(db, opts.workstream);
@@ -512,7 +557,17 @@ async function spawnPreparedAgent(
   const pluginHost = opts.host === undefined ? undefined : resolveHost(db, opts.host);
   const pluginKind = pluginHost === undefined ? undefined : pluginKindOf(pluginHost);
   if (pluginHost !== undefined && pluginKind !== undefined) {
-    return spawnPluginAgent(db, opts, pluginHost, pluginKind, spawnerFromEnv());
+    opts.onPaneCreate?.();
+    try {
+      return await spawnPluginAgent(db, opts, pluginHost, pluginKind, spawnerFromEnv());
+    } catch (err) {
+      // Its own rollback ran: gone only when it left no row and no job record of the name.
+      opts.onRollback?.(
+        getAgent(db, opts.name, opts.workstream) === undefined &&
+          getCarrierJobByName(db, opts.workstream, opts.name) === undefined,
+      );
+      throw err;
+    }
   }
   // A remote command runs on the host: the local PATH and local
   // $MU_<CLI>_COMMAND knobs say nothing about it.
@@ -870,6 +925,7 @@ async function spawnPreparedAgent(
         // From the next call on a carrier may run, even if the call rejects (tmux can start
         // the command and still fail: a hook's exit, extra output): written FIRST, so a
         // rollback never mistakes a launched carrier for none.
+        opts.onPaneCreate?.();
         if (carrier && !markCarrierLaunch(db, carrier.token)) {
           throw new Error(`carrier_jobs: reservation of ${opts.workstream}/${opts.name} is gone`);
         }
@@ -1133,6 +1189,7 @@ async function spawnPreparedAgent(
         }
       }
     }
+    opts.onRollback?.(rolled.gone);
     // An owner found at the insert (it landed while the pane opened): name that pane.
     if (err instanceof RemotePathOwnedError && err.pane === undefined && paneId !== undefined) {
       const mux = await activeMux().catch(() => undefined);

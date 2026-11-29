@@ -20,7 +20,7 @@
 
 import { createHash } from "node:crypto";
 import { realpathSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import {
   type ActionContext,
   type ActionOrigin,
@@ -503,20 +503,28 @@ export function withActionContext<T>(
 
 // ─── the action lock ────────────────────────────────────────────────
 
-/** The DB file as one canonical path (symlinks resolved), so two spellings share one lock. */
+/**
+ * The DB file as one canonical path (symlinks resolved), so two spellings share one lock:
+ * the file's real path, or (not created yet) its directory's real path and its name.
+ */
 function canonicalDbPath(db: Db): string {
   if (db.memory || db.name === "") return ":memory:";
   try {
     return realpathSync(db.name);
   } catch {
-    return db.name;
+    try {
+      return join(realpathSync(dirname(db.name)), basename(db.name));
+    } catch {
+      return db.name;
+    }
   }
 }
 
-/** `<db dir>/locks/action-<16 hex>.lock`, keyed by the canonical DB and the action id. */
+/** `<canonical db dir>/locks/action-<16 hex>.lock`, keyed by the canonical DB and the action id. */
 export function actionLockPath(db: Db, actionId: string): string {
-  const base = db.memory || db.name === "" ? locksDir() : join(dirname(db.name), "locks");
-  const key = sha256(`${canonicalDbPath(db)}\n${actionId.toLowerCase()}`).slice(0, 16);
+  const canonical = canonicalDbPath(db);
+  const base = canonical === ":memory:" ? locksDir() : join(dirname(canonical), "locks");
+  const key = sha256(`${canonical}\n${actionId.toLowerCase()}`).slice(0, 16);
   return join(base, `action-${key}.lock`);
 }
 

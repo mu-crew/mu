@@ -4,7 +4,7 @@
 // sub-phase recovery. A real unix-socket server stands in for the mu pi
 // extension; the mux is the fake tmux harness.
 
-import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -22,11 +22,14 @@ import {
   updateActionReceipt,
 } from "../src/action-receipts.js";
 import { spawnTagged } from "../src/agents/action-spawn.js";
+import { getReceipt } from "../src/agents/receipts.js";
+import { spawnForTask } from "../src/agents/task-spawn.js";
 import {
   getAgent,
   insertAgent,
   resetCommandResolverForTests,
   setCommandResolverForTests,
+  spawnAgent,
 } from "../src/agents.js";
 import { ctlSocketPath } from "../src/ctl/path.js";
 import { encode, LineDecoder } from "../src/ctl/protocol.js";
@@ -34,7 +37,7 @@ import { type Db, openDb } from "../src/db.js";
 import { getDelegateCall, registerDelegateCall } from "../src/delegates.js";
 import { listLogs } from "../src/logs.js";
 import { addNote, addTask, deleteTask } from "../src/tasks/edit.js";
-import { getTask, selectTaskNotes } from "../src/tasks.js";
+import { getTask, selectTaskNotes, taskIdFor } from "../src/tasks.js";
 import { resetSleep, setSleepForTests } from "../src/tmux.js";
 import { ensureWorkstream } from "../src/workstream.js";
 import { helloReply, withHello } from "./_ctl-ext.js";
@@ -62,6 +65,10 @@ let requests: Record<string, unknown>[];
 let accepted: Set<string>;
 let onSend: (req: Record<string, unknown>) => Record<string, unknown> | "close";
 let saved: Record<string, string | undefined>;
+/** tmux creates the pane but its birth line carries extra output (a hook's): no usable identity. */
+let birthNoise: boolean;
+/** kill-pane fails: a rollback cannot prove the pane gone. */
+let killFails: boolean;
 
 const IDLE = { v: 1, ok: true, state: "idle", since: 1, runs: 7, pending: false };
 const sends = () => requests.filter((r) => r.op === "send");
@@ -84,15 +91,19 @@ beforeEach(() => {
   requests = [];
   accepted = new Set();
   onSend = () => IDLE;
+  birthNoise = false;
+  killFails = false;
   ensureWorkstream(db, "auth");
   addTask(db, { localId: "t1", workstream: "auth", title: "T", impact: 50, effortDays: 1 });
   state = freshMockState();
   const fake = mockTmux(state).executor;
   mux = installMux("tmux", async (args) => {
+    if (killFails && args[0] === "kill-pane") return { stdout: "", stderr: "boom", exitCode: 1 };
     const res = await fake(args);
     if (args[0] === "new-session" || args[0] === "new-window" || args[0] === "split-window") {
       const name = /MU_AGENT_NAME=(\S+)/.exec(args.join(" "))?.[1];
       if (name !== undefined) await serveExtension(ctlSocketPath("auth", name, dir));
+      if (birthNoise) return { ...res, stdout: `${res.stdout}hook noise\n` };
     }
     return res;
   });
@@ -420,6 +431,61 @@ describe("tagged taskless spawn", () => {
     await expect(spawn()).rejects.toBeInstanceOf(ActionPendingError);
     expect(panes()).toBe(1);
   });
+
+  it("a pane made with an unusable birth line: unknown, never failed; a retry makes no second pane", async () => {
+    birthNoise = true;
+    await expect(spawn({ nextFree: true })).rejects.toThrow(/creation is uncertain/);
+    expect(panes()).toBe(1);
+    expect(readActionReceiptRow(db, id)?.state).toBe("unknown");
+    birthNoise = false;
+    const again = await spawn({ nextFree: true });
+    expect(again).toMatchObject({ replayed: true, actionReceipt: { state: "unknown" } });
+    expect(panes()).toBe(1);
+  });
+
+  it("a refusal before any pane is asked for: failed, and a retry runs", async () => {
+    insertAgent(db, { name: "worker-1", workstream: "auth", paneId: "%99" });
+    await expect(spawn()).rejects.toThrow();
+    expect(readActionReceiptRow(db, id)?.state).toBe("failed");
+    db.prepare("DELETE FROM agents").run();
+    expect((await spawn()).actionReceipt.state).toBe("done");
+  });
+
+  it("an unsent prompt whose pane survives the rollback: pending, a retry sends nothing new", async () => {
+    onSend = () => ({ v: 1, ok: false, error: "busy", busy: true, state: "running" });
+    killFails = true;
+    await expect(spawn({ text: "go", nextFree: true })).rejects.toBeInstanceOf(ActionPendingError);
+    expect(readActionReceiptRow(db, id)?.state).toBe("pending");
+    onSend = () => IDLE;
+    await expect(spawn({ text: "go", nextFree: true })).rejects.toBeInstanceOf(ActionPendingError);
+    expect(panes()).toBe(1);
+  });
+});
+
+describe("the public SDK honours actionContext", () => {
+  it("spawnAgent journals the action: a same-id retry replays, one pane", async () => {
+    const opts = { name: "worker-1", workstream: "auth", nextFree: true, actionContext: ctx() };
+    const first = await spawnAgent(db, opts);
+    expect(first).toMatchObject({ name: "worker-1", actionReceipt: { state: "done" } });
+    const again = await spawnAgent(db, opts);
+    expect(again).toMatchObject({ name: "worker-1", replayed: true });
+    expect(again.incarnation).toBe(first.incarnation);
+    expect(panes()).toBe(1);
+    expect(readActionReceipt(db, id)?.verb).toBe("agent.spawn");
+  });
+
+  it("spawnForTask runs as the tagged task-bound spawn: once, then a replay", async () => {
+    const req = {
+      task: "t1",
+      text: "do it",
+      spawn: { name: "worker-1", workstream: "auth", nextFree: true, actionContext: ctx() },
+    };
+    const first = await spawnForTask(db, req);
+    expect(first).toMatchObject({ state: "sent", actionReceipt: { state: "done" } });
+    const again = await spawnForTask(db, req);
+    expect(again).toMatchObject({ state: "sent", replay: true, actionReceipt: { state: "done" } });
+    expect({ panes: panes(), sends: sends().length }).toEqual({ panes: 1, sends: 1 });
+  });
 });
 
 describe("the action lock", () => {
@@ -438,6 +504,24 @@ describe("the action lock", () => {
       spawn: { name: "worker-1", workstream: "auth", actionContext: ctx() },
     });
     expect(out.actionReceipt.state).toBe("done");
+  });
+
+  it("a symlink to the DB file (or its directory) contends on the same lock", () => {
+    const other = mkdtempSync(join(tmpdir(), "mu-action-link-"));
+    try {
+      symlinkSync(dbPath, join(other, "linked.db"));
+      symlinkSync(dir, join(other, "dir"));
+      const via = (name: string) => ({ name, memory: false }) as unknown as Db;
+      const lock = actionLockPath(db, id);
+      expect(actionLockPath(via(join(other, "linked.db")), id)).toBe(lock);
+      expect(actionLockPath(via(join(other, "dir", "mu.db")), id)).toBe(lock);
+      // A DB file not created yet: its directory is canonical.
+      expect(actionLockPath(via(join(other, "dir", "new.db")), id)).toBe(
+        actionLockPath(via(join(dir, "new.db")), id),
+      );
+    } finally {
+      rmSync(other, { recursive: true, force: true });
+    }
   });
 
   it("a live holder is never evicted: busy, no effects", async () => {
@@ -500,6 +584,77 @@ describe("tagged task-bound spawn", () => {
     await expect(spawn("other")).rejects.toBeInstanceOf(ActionConflictError);
   });
 
+  const attempt = () => getReceipt(db, taskIdFor(db, "t1", "auth") ?? -1, `action:${id}`);
+
+  it("journals sending and the msgId on the action receipt before the write", async () => {
+    let during: { phase: string | null; msgId: string | null } | undefined;
+    onSend = (req) => {
+      const row = readActionReceiptRow(db, id);
+      during = { phase: row?.phase ?? null, msgId: row?.msgId ?? null };
+      return during.msgId === req.msgId ? IDLE : { v: 1, ok: false, error: "not journaled" };
+    };
+    await spawn();
+    expect(during).toEqual({ phase: "sending", msgId: attempt()?.msgId });
+  });
+
+  it("an unsent prompt whose pane survives the rollback is never failed; a retry spawns no second worker", async () => {
+    onSend = () => ({ v: 1, ok: false, error: "busy", busy: true, state: "running" });
+    killFails = true;
+    const tagged = () =>
+      spawnTagged(db, {
+        task: "t1",
+        text: "do the thing",
+        spawn: { name: "worker-1", workstream: "auth", nextFree: true, actionContext: ctx() },
+      });
+    await tagged().catch(() => undefined);
+    expect(readActionReceipt(db, id)?.state).not.toBe("failed");
+    expect(attempt()?.state).not.toBe("failed");
+    expect(panes()).toBe(1);
+    onSend = () => IDLE;
+    killFails = false;
+    await tagged().catch(() => undefined);
+    expect(panes()).toBe(1);
+    expect(getAgent(db, "worker-2", "auth")).toBeUndefined();
+  });
+
+  it("a pane made with an unusable birth line: never failed; a retry spawns no second worker", async () => {
+    birthNoise = true;
+    const tagged = () =>
+      spawnTagged(db, {
+        task: "t1",
+        text: "do the thing",
+        spawn: { name: "worker-1", workstream: "auth", nextFree: true, actionContext: ctx() },
+      });
+    await expect(tagged()).rejects.toThrow(/creation is uncertain/);
+    expect(readActionReceipt(db, id)?.state).toBe("unknown");
+    expect(panes()).toBe(1);
+    birthNoise = false;
+    expect((await tagged()).actionReceipt.state).toBe("unknown");
+    expect(panes()).toBe(1);
+    // The manual namespace's own fence: the attempt is never reused while its pane may exist.
+    expect(attempt()?.state).not.toBe("failed");
+  });
+
+  it("a recovery reconciles an accepted msgId before it compares the implicit brief", async () => {
+    let brief = "brief one";
+    const tagged = () =>
+      spawnTagged(db, {
+        task: "t1",
+        brief: () => ({ text: brief, generated: false }),
+        spawn: { name: "worker-1", workstream: "auth", actionContext: ctx() },
+      });
+    await tagged();
+    // Rewind to a crash after the write: the extension remembers the id.
+    updateActionReceipt(db, id, { state: "pending", phase: "sending", result: null });
+    db.prepare("UPDATE spawn_receipts SET state = 'sending' WHERE attempt_key = ?").run(
+      `action:${id}`,
+    );
+    brief = "brief two";
+    const again = await tagged();
+    expect(again.actionReceipt).toMatchObject({ state: "done", result: { delivery: "sent" } });
+    expect(sends()).toHaveLength(1);
+  });
+
   it("failed (unsent, rolled back) retries under the same id; unknown never resends", async () => {
     onSend = () => ({ v: 1, ok: false, error: "busy", busy: true, state: "running" });
     await expect(spawn()).rejects.toThrow();
@@ -542,6 +697,38 @@ describe("CLI", () => {
       dbPath,
     );
     expect(b.exitCode).toBe(2);
+    db = openDb({ path: dbPath });
+  });
+
+  it("tagged task note: a ref/-w conflict is a usage error, nothing written", async () => {
+    ensureWorkstream(db, "beta");
+    db.close();
+    const r = await runCliWire(
+      ["task", "note", "auth/t1", "x", "-w", "beta", "--action-id", ID, "--initiator", "user:u1"],
+      dbPath,
+    );
+    expect(r.exitCode).toBe(2);
+    db = openDb({ path: dbPath });
+    expect(readActionReceipt(db, id)).toBeUndefined();
+    expect(selectTaskNotes(db, "t1", { workstream: "auth" }).notes).toHaveLength(0);
+  });
+
+  it("tagged task note: an omitted --kind and --kind note are different requests", async () => {
+    db.close();
+    const args = [
+      "task",
+      "note",
+      "t1",
+      "x",
+      "-w",
+      "auth",
+      "--action-id",
+      ID,
+      "--initiator",
+      "user:u1",
+    ];
+    expect((await runCliWire(args, dbPath)).exitCode).toBeNull();
+    expect((await runCliWire([...args, "--kind", "note"], dbPath)).exitCode).toBe(4);
     db = openDb({ path: dbPath });
   });
 

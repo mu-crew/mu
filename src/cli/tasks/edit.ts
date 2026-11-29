@@ -19,6 +19,7 @@ import type { ActionFlags } from "../../action-receipts.js";
 import { getAgentById } from "../../agents.js";
 import { agentChannel, channelTarget } from "../../channels/index.js";
 import {
+  applyQualifiedRef,
   assertTaskInWorkstream,
   emitJson,
   parseCsvFlag,
@@ -50,7 +51,6 @@ import {
   type UpdateTaskOptions,
   updateTask,
 } from "../../tasks.js";
-import { qualifiedRefProblem } from "../../workstream-scope.js";
 import { actionContextOf, runTagged } from "../action-flags.js";
 import { noteRecord, planNotes, type ShownNote, stubAuthor, stubPreview } from "../format.js";
 import { CliExitError } from "../handle.js";
@@ -531,17 +531,22 @@ async function taggedNote(
   },
   actionContext: ActionContext,
 ): Promise<void> {
-  const slash = rawId.indexOf("/");
-  const problem = qualifiedRefProblem(rawId);
-  if (problem !== undefined) throw new UsageError(problem, { showHelp: false });
-  const ws = slash >= 0 ? rawId.slice(0, slash) : await resolveWorkstream(opts.workstream);
-  const localId = slash >= 0 ? rawId.slice(slash + 1) : rawId;
+  // The usual ref rules: a qualified ref and a disagreeing -w are a usage error (exit 2).
+  const scope = opts.workstream !== undefined ? { workstream: opts.workstream } : {};
+  const localId = applyQualifiedRef(rawId, scope);
+  const ws = await resolveWorkstream(scope.workstream);
   const author = opts.author ?? (await resolveActorIdentity());
   const text = content === STDIN_ARG ? await readStdinText("note text") : unescapeNoteText(content);
-  const kind: NoteKind =
-    opts.report === true ? "report" : opts.review === true ? "review" : (opts.kind ?? "note");
+  // An omitted kind is hashed as omitted (never as an explicit `--kind note`); it writes `note`.
+  const kind: NoteKind | undefined =
+    opts.report === true ? "report" : opts.review === true ? "review" : opts.kind;
   const out = await runTagged(db, actionContext, () =>
-    addNote(db, localId, text, { author, workstream: ws, kind, actionContext }),
+    addNote(db, localId, text, {
+      author,
+      workstream: ws,
+      ...(kind !== undefined ? { kind } : {}),
+      actionContext,
+    }),
   );
   if (opts.json) {
     emitJson({ taskName: localId, ...out });

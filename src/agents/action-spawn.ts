@@ -11,17 +11,23 @@
 //                     retry cleans up only THIS identity (rollbackSpawn's
 //                     incarnation and pane-birth fences) and resets once the
 //                     pane is proven gone. No identity reported: pending with
-//                     recovery detail (a missing callback is no proof).
+//                     recovery detail (a missing callback is no proof). A
+//                     failed spawn whose pane may exist with no identity to
+//                     clean it up by (an unusable birth line) is `unknown`.
 //   pending/sending   target, transport and msgId before the first write. A
 //                     retry probes the saved msgId once: accepted finishes
 //                     it; anything else is `unknown`. Never resent, never a
 //                     replacement spawn.
-//   failed            proved unsent and rolled back: a same-hash retry resets.
+//   failed            proved unsent and rolled back: no pane was asked for, or
+//                     the rollback proved it gone. A same-hash retry resets.
 //   done              returned as saved, without looking at any live row.
 //
 // Task-bound. The same spawn, claim, rollback and first-delivery primitives
 // as `--task` (task-spawn.ts), as the attempt `action:<id>` that only this
-// action reaches; the action receipt mirrors its phase and outcome.
+// action reaches; the action receipt mirrors its phase and outcome, its
+// `sending` and msgId in the attempt's own `sending` transaction. An attempt
+// that may have written is only ever reconciled (never respawned or resent),
+// before the implicit brief is looked at.
 
 import type { ActionContext } from "../action-context.js";
 import {
@@ -40,14 +46,16 @@ import {
   withActionLock,
 } from "../action-receipts.js";
 import { type AgentRow, getAgentForCleanup, sendToAgent } from "../agents.js";
-import { agentChannel, channelNamed, channelTarget, newMsgId } from "../channels/index.js";
+import { agentChannel, channelTarget, newMsgId } from "../channels/index.js";
 import type { SendResult } from "../channels/types.js";
 import type { Db } from "../db.js";
 import { remoteLoopHost } from "../hosts.js";
+import { TaskNotFoundError } from "../tasks/errors.js";
 import { taskIdFor } from "../tasks.js";
-import { AgentCtlUnreachableError, SpawnTrustDialogError } from "./errors.js";
+import { AgentCtlUnreachableError, AgentNotFoundError, SpawnTrustDialogError } from "./errors.js";
 import { getReceipt, type SpawnReceipt } from "./receipts.js";
 import {
+  creationFence,
   prepareAgentSpawn,
   rollbackSpawn,
   type SpawnAgentOptions,
@@ -56,15 +64,23 @@ import {
 import { FirstPromptUnknownError } from "./spawn-plugin.js";
 import {
   actionAttemptKey,
+  attemptNotProvenGone,
   definitelyUnsent,
+  deliveryAccepted,
+  reconcileTaskAction,
+  replayedAttempt,
   spawnForTaskAction,
   stagedOf,
   type TaskSpawnOutcome,
+  type TaskSpawnRequest,
 } from "./task-spawn.js";
 
+/** The spawn hooks a tagged spawn's journal owns: never the caller's. */
+type JournalHooks = "onIdentity" | "firstPrompt" | "firstTurn" | "onPaneCreate" | "onRollback";
+
 export interface TaggedSpawnRequest {
-  /** The spawn, tagged. `onIdentity`, `firstPrompt` and `firstTurn` are this module's. */
-  spawn: Omit<SpawnAgentOptions, "onIdentity" | "firstPrompt" | "firstTurn"> & {
+  /** The spawn, tagged. Its journal hooks ({@link JournalHooks}) are this module's. */
+  spawn: Omit<SpawnAgentOptions, JournalHooks> & {
     actionContext: ActionContext;
   };
   /** Bind the spawn to this task (its local id, in `spawn.workstream`). */
@@ -123,7 +139,9 @@ function requestOf(req: TaggedSpawnRequest): unknown {
  * outcomes; throws `ActionConflictError` (another request under the id),
  * `ActionBusyError` (another live caller), `ActionPendingError` (an outcome not
  * yet established; nothing done) or, after a proved-unsent failure that is
- * rolled back (`failed`), the original error.
+ * rolled back (`failed`), the original error. A failed spawn whose pane may
+ * survive with no identity to clean it up by is journaled `unknown`, then its
+ * error is thrown.
  */
 export async function spawnTagged(db: Db, req: TaggedSpawnRequest): Promise<TaggedSpawnOutcome> {
   const context = normalizeActionContext(req.spawn.actionContext);
@@ -194,11 +212,12 @@ class Journal {
     state: "done" | "unknown",
     agent: { key: string; id: number } | null,
     delivery: "not-requested" | "sent" | "unknown",
+    errorCode: string | null = null,
   ): ActionReceiptRow {
     return this.patch({
       state,
       phase: state === "done" ? null : "sending",
-      errorCode: null,
+      errorCode,
       result:
         agent === null
           ? null
@@ -261,23 +280,23 @@ async function taskless(
   return freshTaskless(db, req, j);
 }
 
-/** `sending` or `unknown`: ask the saved msgId once; accepted finishes it, else unknown. Never resent. */
+/**
+ * `sending` or `unknown`: ask about the saved msgId once (the evidence a task replay asks,
+ * carrier job.lookup included); accepted finishes it, anything else is unknown. Never resent.
+ */
 async function probe(db: Db, j: Journal, saved: ActionReceiptRow): Promise<TaggedSpawnOutcome> {
   const agent = savedAgent(db, saved);
   const ident =
     saved.agentKey !== null && saved.agentId !== null
       ? { key: saved.agentKey, id: saved.agentId }
       : null;
-  if (agent !== undefined && saved.msgId !== null && ident !== null) {
-    if (channelNamed(saved.transport, db)?.caps.receipt === "exact") {
-      const t = channelTarget(db, agent);
-      const check = await agentChannel(t)
-        .receipt(t, saved.msgId)
-        .catch(() => ({ state: "unreachable" as const }));
-      if (check.state === "accepted") {
-        return { actionReceipt: publicReceipt(j.finish("done", ident, "sent")), replayed: true };
-      }
-    }
+  if (
+    agent !== undefined &&
+    saved.msgId !== null &&
+    ident !== null &&
+    (await deliveryAccepted(db, agent, saved.msgId, saved.transport))
+  ) {
+    return { actionReceipt: publicReceipt(j.finish("done", ident, "sent")), replayed: true };
   }
   return { actionReceipt: publicReceipt(j.finish("unknown", ident, "unknown")), replayed: true };
 }
@@ -342,13 +361,19 @@ async function freshTaskless(
   let delivered = false;
   const ident = (): { key: string; id: number } | null =>
     agent === undefined ? null : { key: `${ws}/${agent.name}`, id: agent.incarnation };
+  // The identity too: an at-start kind's placeholder reaches `sending` before any onIdentity.
   const journalSending = (row: AgentRow): void => {
     rec = j.patch({
       phase: "sending",
+      agentKey: `${ws}/${row.name}`,
+      agentId: row.incarnation,
+      paneId: row.paneId,
+      paneIdentity: row.paneIdentity ?? null,
       transport: agentChannel(channelTarget(db, row)).name,
     });
     sending = true;
   };
+  const fence = creationFence();
   const msgId = rec.msgId ?? newMsgId();
   let spawned: SpawnedAgent;
   try {
@@ -369,6 +394,7 @@ async function freshTaskless(
             },
           }
         : {}),
+      ...fence.hooks,
       onIdentity: (row) => {
         agent = row;
         rec = j.patch({
@@ -396,6 +422,20 @@ async function freshTaskless(
     if (savedAgent(db, rec) !== undefined) {
       j.patch({ errorCode: errName(err) });
       j.pending(`the spawn failed (${errName(err)}) and its pane was kept`, "spawned");
+    }
+    // A pane was asked for and not proven gone: never `failed`, whose retry would make another.
+    if (!fence.proven()) {
+      if (rec.agentId !== null) {
+        // Its identity is journaled: a retry re-runs the fenced cleanup, resetting once it is gone.
+        j.patch({ errorCode: errName(err) });
+        j.pending(
+          `the spawn failed (${errName(err)}) and its pane ${rec.paneId ?? "?"} is not proven gone`,
+          "spawned",
+        );
+      }
+      // No identity to clean up by: frozen.
+      j.finish("unknown", null, "unknown", errName(err));
+      throw err;
     }
     j.failed(err);
     throw err;
@@ -552,6 +592,21 @@ async function taskBound(
     generated = b.generated;
   }
   if (text === undefined) throw new Error("a tagged task spawn needs its text or a brief");
+  const attemptReq = {
+    task,
+    text,
+    ...(generated ? { generated } : {}),
+    spawn: { ...req.spawn, actionContext: j.context },
+    onReceipt: (rec: SpawnReceipt) => syncPhase(j, rec),
+  };
+  // It may have written: reconciled on its saved msgId first, never respawned or resent, so
+  // the brief (only a new send's) is not compared.
+  if (saved !== undefined && (before?.state === "sending" || before?.state === "unknown")) {
+    const out = await attempt(j, inner, () => reconcileTaskAction(db, attemptReq));
+    if (out !== undefined) return finishTask(j, saved, out);
+  }
+  // Frozen with no attempt to reconcile (its pane may exist): answered as saved.
+  if (saved?.state === "unknown") return { actionReceipt: publicReceipt(saved), replayed: true };
   const briefSha = req.text === undefined ? sha256(text) : undefined;
   if (saved === undefined) {
     j.insert(null, {
@@ -566,14 +621,18 @@ async function taskBound(
       publicReceipt(saved),
     );
   }
-  let out: TaskSpawnOutcome;
+  const out = await attempt(j, inner, () => spawnForTaskAction(db, attemptReq));
+  return finishTask(j, saved, out);
+}
+
+/** Run the attempt; a throw leaves the action receipt where the attempt's journal says. */
+async function attempt<T>(
+  j: Journal,
+  inner: () => SpawnReceipt | undefined,
+  run: () => Promise<T>,
+): Promise<T> {
   try {
-    out = await spawnForTaskAction(db, {
-      task,
-      text,
-      ...(generated ? { generated } : {}),
-      spawn: { ...req.spawn, actionContext: j.context },
-    });
+    return await run();
   } catch (err) {
     const now = inner();
     // Refused before any effect, or proved unsent and rolled back by the attempt.
@@ -582,12 +641,24 @@ async function taskBound(
       throw err;
     }
     syncPhase(j, now);
+    // It may have landed, or its pane may exist with no identity: frozen.
+    if (now.state === "unknown" || attemptNotProvenGone(now)) {
+      const ident =
+        now.agentId === null ? null : { key: `${now.workstream}/${now.name}`, id: now.agentId };
+      j.finish("unknown", ident, "unknown", errName(err));
+      throw err;
+    }
     j.patch({ errorCode: errName(err) });
     throw err;
   }
-  const replayed = saved !== undefined && out.replay;
-  const rec = out.receipt;
-  const done = mirror(j, rec, replayed);
+}
+
+function finishTask(
+  j: Journal,
+  saved: ActionReceiptRow | undefined,
+  out: TaskSpawnOutcome,
+): TaggedSpawnOutcome {
+  const done = mirror(j, out.receipt, saved !== undefined && out.replay);
   return {
     ...done,
     ...(out.agent !== undefined ? { agent: out.agent } : {}),
@@ -622,4 +693,78 @@ function mirror(j: Journal, rec: SpawnReceipt, replayed: boolean): TaggedSpawnOu
   const row =
     rec.state === "sent" ? j.finish("done", ident, "sent") : j.finish("unknown", ident, "unknown");
   return { actionReceipt: publicReceipt(row), replayed };
+}
+
+// ─── the public SDK, tagged ─────────────────────────────────────────
+
+/** What a tagged `spawnAgent` / `spawnForTask` adds: the action's receipt. */
+export interface TaggedFields {
+  actionReceipt: ActionReceipt;
+  /** A saved receipt answered: nothing new was spawned or sent. */
+  replayed: boolean;
+}
+
+function refuseJournalHooks(opts: Partial<Pick<SpawnAgentOptions, JournalHooks>>): void {
+  const given = (
+    ["onIdentity", "firstPrompt", "firstTurn", "onPaneCreate", "onRollback"] as const
+  ).filter((k) => opts[k] !== undefined);
+  if (given.length > 0) {
+    throw new TypeError(
+      `a tagged spawn journals itself: ${given.join(", ")} are its own (a prompt is spawnTagged's \`text\`)`,
+    );
+  }
+}
+
+/**
+ * `spawnAgent` with an `actionContext`: the taskless tagged spawn, no prompt. A replay returns
+ * the action's agent while it is still that incarnation (`ctl: "skipped"`: no handshake ran);
+ * one that is gone is AgentNotFoundError.
+ */
+export async function spawnAgentTagged(
+  db: Db,
+  opts: SpawnAgentOptions,
+): Promise<SpawnedAgent & TaggedFields> {
+  const { actionContext, onIdentity, firstPrompt, firstTurn, onPaneCreate, onRollback, ...spawn } =
+    opts;
+  if (actionContext === undefined) throw new TypeError("spawnAgentTagged needs an actionContext");
+  refuseJournalHooks({ onIdentity, firstPrompt, firstTurn, onPaneCreate, onRollback });
+  const out = await spawnTagged(db, { spawn: { ...spawn, actionContext } });
+  const tagged = { actionReceipt: out.actionReceipt, replayed: out.replayed };
+  if (out.agent !== undefined && "ctl" in out.agent) return { ...out.agent, ...tagged };
+  const r = out.actionReceipt.result;
+  const key = r?.kind === "spawn" ? splitKey(r.agent) : { ws: opts.workstream, name: opts.name };
+  const cur = getAgentForCleanup(db, key.name, key.ws);
+  if (r?.kind === "spawn" && cur !== undefined && cur.incarnation === r.agentId) {
+    return { ...cur, ctl: "skipped", ctlSocket: "", ...tagged };
+  }
+  throw new AgentNotFoundError(key.name, key.ws);
+}
+
+/**
+ * `spawnForTask` with an `actionContext`: the task-bound tagged spawn (`attempt` is the
+ * action's own, never given). A replay answers from the attempt's saved receipt.
+ */
+export async function spawnForTaskTagged(
+  db: Db,
+  req: TaskSpawnRequest,
+): Promise<TaskSpawnOutcome & { actionReceipt: ActionReceipt }> {
+  const actionContext = req.spawn.actionContext;
+  if (actionContext === undefined) throw new TypeError("spawnForTaskTagged needs an actionContext");
+  if (req.attempt !== undefined) {
+    throw new TypeError("a tagged task spawn's attempt is its action id: drop `attempt`");
+  }
+  const { firstPrompt, firstTurn, onPaneCreate, onRollback, ...spawn } = req.spawn;
+  refuseJournalHooks({ firstPrompt, firstTurn, onPaneCreate, onRollback });
+  const text = req.text;
+  const out = await spawnTagged(db, {
+    task: req.task,
+    spawn: { ...spawn, actionContext },
+    // A generated brief is the implicit one: hashed as omitted, its digest checked.
+    ...(req.generated === true ? { brief: () => ({ text, generated: true }) } : { text }),
+  });
+  if (out.task !== undefined) return { ...out.task, actionReceipt: out.actionReceipt };
+  const ws = req.spawn.workstream;
+  const saved = await replayedAttempt(db, { ...req, spawn: { ...req.spawn, actionContext } });
+  if (saved === undefined) throw new TaskNotFoundError(req.task, ws);
+  return { ...saved, actionReceipt: out.actionReceipt };
 }
