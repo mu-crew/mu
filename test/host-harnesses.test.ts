@@ -390,6 +390,40 @@ describe("the probe's record", () => {
     expect(elsewhere?.harnesses.codex).toMatchObject({ murmurHooks: true, muHooks: false });
   });
 
+  it.each([
+    ["foomu hook stop cursor-agent", "mu hook record cursor-agent", false, false],
+    ["mu hook stop cursor-agent", "foomu hook record cursor-agent", false, false],
+    ["mu hook stop cursor-agent", "mu hook record cursor-agent", false, true],
+    ["/opt/bin/mu hook stop cursor-agent", "mu hook record cursor-agent", true, true],
+  ])(
+    "probes cursor commands %s and %s with nested handler arrays=%s",
+    (stop, record, nested, expected) => {
+      mkdirSync(join(home, ".cursor"), { recursive: true });
+      const earlier = nested
+        ? [{ command: "other-hook", args: ['literal ] and "quotes"', ["nested"]] }]
+        : [];
+      writeFileSync(
+        join(home, ".cursor/hooks.json"),
+        JSON.stringify(
+          {
+            version: 1,
+            hooks: {
+              stop: [...earlier, { command: stop }],
+              afterAgentResponse: [...earlier, { command: record }],
+            },
+          },
+          null,
+          2,
+        ),
+      );
+      const out = execFileSync("/bin/sh", ["-c", harnessProbeScript()], {
+        env: { HOME: home, PATH: "/usr/bin:/bin" },
+        encoding: "utf8",
+      });
+      expect(parseHarnessProbe(out, "sh")?.harnesses["cursor-agent"].muHooks).toBe(expected);
+    },
+  );
+
   it("the script never exits 3 (that is a hand-back)", () => {
     expect(harnessProbeScript()).not.toMatch(/exit 3/);
   });
