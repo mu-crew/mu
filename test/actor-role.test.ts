@@ -4,7 +4,7 @@
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, expectTypeOf, it, vi } from "vitest";
 import { deleteAgent, insertAgent } from "../src/agents.js";
 import { openDb } from "../src/db.js";
 import { markDelegate, registerDelegateCall } from "../src/delegates.js";
@@ -567,6 +567,16 @@ describe("actor_role", () => {
           r.role,
         ]),
       ).toEqual([["pi:orch", "orchestrator"]]);
+
+      // A non-literal flag may be true: the type must admit role null.
+      const flag: boolean = Math.random() < 2;
+      const dyn = listSessionRoles(db, { includeUnrecorded: flag });
+      expectTypeOf(dyn).toEqualTypeOf<sdk.SessionRoleOrUnrecorded[]>();
+      expect(dyn.map((r) => r.role)).toContain(null);
+      expectTypeOf(listSessionRoles(db)).toEqualTypeOf<sdk.SessionRole[]>();
+      expectTypeOf(listSessionRoles(db, { includeUnrecorded: false })).toEqualTypeOf<
+        sdk.SessionRole[]
+      >();
     } finally {
       db.close();
     }

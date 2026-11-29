@@ -482,7 +482,12 @@ export function listSessionRoles(
   db: Db,
   opts: ListSessionRolesOptions & { includeUnrecorded: true },
 ): SessionRoleOrUnrecorded[];
-export function listSessionRoles(db: Db, opts?: ListSessionRolesOptions): SessionRole[];
+export function listSessionRoles(
+  db: Db,
+  opts?: ListSessionRolesOptions & { includeUnrecorded?: false },
+): SessionRole[];
+// A non-literal `boolean` may be true: it gets the wide row type.
+export function listSessionRoles(db: Db, opts?: ListSessionRolesOptions): SessionRoleOrUnrecorded[];
 export function listSessionRoles(
   db: Db,
   opts: ListSessionRolesOptions = {},

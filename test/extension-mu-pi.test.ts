@@ -30,6 +30,7 @@ import {
 import muPi, {
   commandName,
   FRESH_COMMAND,
+  FRESH_TIMEOUT_MS,
   isUiBlocked,
   LAST_TEXT_MAX_BYTES,
   LAST_TEXT_TRUNCATED,
@@ -1287,6 +1288,47 @@ describe("mu pi extension", () => {
       const w = wirePi({ startRun: false });
       expect(await ctlRequest(sock, { op: "fresh", text: "z" })).toMatchObject({ ok: true });
       expect(w.prompts).toEqual(["z"]);
+    });
+
+    it("a fresh that times out inside newSession never sends its prompt", async () => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      try {
+        await fake.emit("session_start");
+        const prompts: string[] = [];
+        let release: (() => void) | undefined;
+        fake.sendUserMessage.mockImplementation(async (text: string) => {
+          if (text !== `/${FRESH_COMMAND}`) return;
+          const cctx = {
+            ...fake.ctx,
+            reload: async () => {},
+            compact: () => {},
+            newSession: async (o) => {
+              await new Promise<void>((r) => {
+                release = r;
+              });
+              await o?.withSession?.({
+                ...fake.ctx,
+                sendUserMessage: async (t: string) => {
+                  prompts.push(t);
+                },
+              });
+              return { cancelled: false };
+            },
+          } as MuPiCommandContext;
+          void fake.commands.get(FRESH_COMMAND)?.handler("", cctx);
+        });
+        const reply = ctlRequest(sock, { op: "fresh", text: "late" });
+        for (let i = 0; i < 200 && !release; i++) await new Promise((r) => setImmediate(r));
+        await vi.advanceTimersByTimeAsync(FRESH_TIMEOUT_MS);
+        const r = await reply;
+        expect(r).toMatchObject({ ok: false });
+        expect(r.ok ? "" : r.error).toMatch(/^fresh timed out/);
+        release?.();
+        for (let i = 0; i < 20; i++) await new Promise((r) => setImmediate(r));
+        expect(prompts).toEqual([]);
+      } finally {
+        vi.useRealTimers();
+      }
     });
 
     it("the command typed by hand with nothing queued is a no-op", async () => {

@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import muPi, {
+  COMMAND_TIMEOUT_MS,
   type MuPiCommandContext,
   type MuPiContext,
   NAVIGATE_COMMAND,
@@ -17,9 +18,23 @@ import { CTL_OPS, INCARNATION_MISMATCH } from "../src/ctl/protocol.js";
 type Handler = (event: unknown, ctx: MuPiContext) => unknown;
 type Command = { handler: (a: string, c: MuPiCommandContext) => Promise<void> };
 
-const ENTRIES = new Set(["u1", "a1", "u2", "a2"]);
+type Entry = { id: string; parentId: string | null; type: string; message?: { role: string } };
 
-function fakePi(opts: { rejectSend?: boolean } = {}) {
+/** u1 -> a1 -> u2 -> a2, the leaf on a2: a two-turn session. */
+function chain(): Entry[] {
+  const e = (id: string, parentId: string | null): Entry => ({
+    id,
+    parentId,
+    type: "message",
+    message: { role: id.startsWith("u") ? "user" : "assistant" },
+  });
+  return [e("u1", null), e("a1", "u1"), e("u2", "a1"), e("a2", "u2")];
+}
+
+function fakePi(opts: { rejectSend?: boolean; entries?: Entry[]; leaf?: string | null } = {}) {
+  const entries = opts.entries ?? chain();
+  const byId = new Map(entries.map((e) => [e.id, e]));
+  const tree = { leaf: opts.leaf === undefined ? (entries.at(-1)?.id ?? null) : opts.leaf };
   const handlers = new Map<string, Handler[]>();
   const commands = new Map<string, Command>();
   const calls: string[] = [];
@@ -31,7 +46,9 @@ function fakePi(opts: { rejectSend?: boolean } = {}) {
     abort: vi.fn(),
     sessionManager: {
       getSessionFile: () => "/tmp/s.jsonl",
-      getEntry: (id: string) => (ENTRIES.has(id) ? { id } : undefined),
+      getEntry: (id: string) => byId.get(id),
+      getEntries: () => entries,
+      getLeafId: () => tree.leaf,
     },
     ui: {
       notify: vi.fn(),
@@ -41,11 +58,19 @@ function fakePi(opts: { rejectSend?: boolean } = {}) {
       },
     },
   };
+  /** pi 1.6.1's AgentSession.navigateTree: a no-op on the raw leaf, else a
+   *  user/custom_message target lands on its parent (null: resetLeaf). */
+  const before = (e: Entry) =>
+    e.type === "custom_message" || (e.type === "message" && e.message?.role === "user");
   const navigateTree = vi.fn(
     async (id: string, _o?: { summarize?: boolean }): Promise<{ cancelled: boolean }> => {
       calls.push(`navigate ${id}`);
+      if (id === tree.leaf) return { cancelled: false };
+      const e = byId.get(id);
+      if (!e) throw new Error(`Entry ${id} not found`);
+      tree.leaf = before(e) ? e.parentId : id;
       // pi restores a user message's text into an empty editor.
-      if (id.startsWith("u") && editor.text === "") editor.text = `prompt of ${id}`;
+      if (before(e) && editor.text === "") editor.text = `prompt of ${id}`;
       return { cancelled: false };
     },
   );
@@ -84,14 +109,14 @@ function fakePi(opts: { rejectSend?: boolean } = {}) {
     sendMessage: vi.fn(),
     events: { emit: vi.fn() },
   };
-  return { pi, ctx, emit, calls, editor, navigateTree, commands, sendUserMessage };
+  return { pi, ctx, emit, calls, editor, navigateTree, commands, sendUserMessage, tree };
 }
 
 let dir: string;
 let sock: string;
 let fake: ReturnType<typeof fakePi>;
 
-async function start(opts: { rejectSend?: boolean } = {}) {
+async function start(opts: Parameters<typeof fakePi>[0] = {}) {
   fake = fakePi(opts);
   muPi(fake.pi as never);
   await fake.emit("session_start");
@@ -238,5 +263,141 @@ describe("navigate op", () => {
     const navigateTree = vi.fn();
     await cmd?.handler("", { ...fake.ctx, navigateTree } as unknown as MuPiCommandContext);
     expect(navigateTree).not.toHaveBeenCalled();
+  });
+
+  describe("pi 1.6.1 ignores a navigate to its raw leaf", () => {
+    it("an unanswered prompt on the leaf: detours to its parent, then lands before it", async () => {
+      const entries = chain().slice(0, 3); // u1 a1 u2, leaf u2 (no answer yet)
+      await start({ entries });
+      const r = await ctlRequest(sock, { op: "navigate", entryId: "u2", text: "retry" });
+      expect(r).toMatchObject({ ok: true });
+      expect(fake.tree.leaf).toBe("a1");
+      expect(fake.calls).toEqual(["navigate a1", "navigate u2", "prompt retry"]);
+    });
+
+    it("a parent that is itself a prompt still ends on the target's parent", async () => {
+      const entries: Entry[] = [
+        ...chain().slice(0, 2),
+        { id: "u2", parentId: "a1", type: "message", message: { role: "user" } },
+        { id: "c3", parentId: "u2", type: "custom_message" },
+      ];
+      await start({ entries });
+      expect(await ctlRequest(sock, { op: "navigate", entryId: "c3" })).toMatchObject({ ok: true });
+      expect(fake.tree.leaf).toBe("u2");
+    });
+
+    it("the first prompt on the leaf: detours to another entry, then pi resets the leaf", async () => {
+      const entries: Entry[] = [
+        { id: "u1", parentId: null, type: "message", message: { role: "user" } },
+        { id: "m0", parentId: null, type: "model_change" },
+      ];
+      await start({ entries, leaf: "u1" });
+      expect(await ctlRequest(sock, { op: "navigate", entryId: "u1" })).toMatchObject({ ok: true });
+      expect(fake.tree.leaf).toBe(null);
+    });
+
+    it("refuses honestly when the leaf prompt is the session's only way back", async () => {
+      const entries: Entry[] = [
+        { id: "u1", parentId: null, type: "message", message: { role: "user" } },
+      ];
+      await start({ entries });
+      const r = await ctlRequest(sock, { op: "navigate", entryId: "u1", text: "x" });
+      expect(r).toMatchObject({ ok: false });
+      expect(r.ok ? "" : r.error).toMatch(/cannot move before entry u1/);
+      expect(fake.tree.leaf).toBe("u1");
+      expect(fake.calls).toEqual([]);
+    });
+
+    it("an assistant entry on the leaf is already there: no detour", async () => {
+      await start();
+      expect(await ctlRequest(sock, { op: "navigate", entryId: "a2" })).toMatchObject({ ok: true });
+      expect(fake.calls).toEqual(["navigate a2"]);
+    });
+  });
+
+  describe("a timed-out navigate never moves or sends late", () => {
+    beforeEach(() => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    });
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    const until = async (cond: () => boolean) => {
+      for (let i = 0; i < 200 && !cond(); i++) await new Promise((r) => setImmediate(r));
+      expect(cond()).toBe(true);
+    };
+
+    it("a command that runs after the deadline does not move the tree", async () => {
+      await start();
+      let run: (() => void) | undefined;
+      const real = fake.sendUserMessage.getMockImplementation();
+      fake.sendUserMessage.mockImplementationOnce(async (text: string, o?: unknown) => {
+        // pi dispatches the command late (e.g. behind another command).
+        run = () => void real?.(text, o);
+      });
+      const reply = ctlRequest(sock, { op: "navigate", entryId: "a1", text: "late" });
+      await until(() => run !== undefined);
+      await vi.advanceTimersByTimeAsync(COMMAND_TIMEOUT_MS);
+      expect(await reply).toMatchObject({ ok: false, error: "navigate timed out" });
+      run?.();
+      await until(() => true);
+      expect(fake.navigateTree).not.toHaveBeenCalled();
+      expect(fake.tree.leaf).toBe("a2");
+      expect(fake.calls).toEqual([]);
+    });
+
+    it("a slow session_before_tree past the deadline: the text is never dispatched", async () => {
+      await start();
+      let release: (() => void) | undefined;
+      const real = fake.navigateTree.getMockImplementation();
+      fake.navigateTree.mockImplementationOnce(async (id, o) => {
+        await new Promise<void>((r) => {
+          release = r;
+        });
+        return (await real?.(id, o)) ?? { cancelled: false };
+      });
+      const reply = ctlRequest(sock, { op: "navigate", entryId: "a1", text: "late" });
+      await until(() => release !== undefined);
+      await vi.advanceTimersByTimeAsync(COMMAND_TIMEOUT_MS);
+      const r = await reply;
+      expect(r).toMatchObject({ ok: false });
+      expect(r.ok ? "" : r.error).toMatch(/^navigate timed out; pi may still move to entry a1/);
+      release?.();
+      await until(() => fake.calls.includes("navigate a1"));
+      await until(() => true);
+      expect(fake.calls).toEqual(["navigate a1"]); // no "prompt late"
+      expect(fake.editor.text).toBe("");
+    });
+
+    it("a stale handler never settles the next navigate", async () => {
+      await start();
+      let release: (() => void) | undefined;
+      const real = fake.navigateTree.getMockImplementation();
+      fake.navigateTree.mockImplementationOnce(async () => {
+        await new Promise<void>((r) => {
+          release = r;
+        });
+        throw new Error("stale failure");
+      });
+      const first = ctlRequest(sock, { op: "navigate", entryId: "a1" });
+      await until(() => release !== undefined);
+      await vi.advanceTimersByTimeAsync(COMMAND_TIMEOUT_MS);
+      await first;
+      // The next navigate is in flight (its command not yet run) when the stale one fails.
+      let run: (() => void) | undefined;
+      const send = fake.sendUserMessage.getMockImplementation();
+      fake.sendUserMessage.mockImplementationOnce(async (text: string, o?: unknown) => {
+        run = () => void send?.(text, o);
+      });
+      fake.navigateTree.mockImplementation(real ?? (async () => ({ cancelled: false })));
+      const second = ctlRequest(sock, { op: "navigate", entryId: "u2", text: "go" });
+      await until(() => run !== undefined);
+      release?.();
+      await until(() => true);
+      run?.();
+      expect(await second).toMatchObject({ ok: true });
+      expect(fake.calls).toEqual(["navigate u2", "prompt go"]);
+    });
   });
 });

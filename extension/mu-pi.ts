@@ -69,6 +69,8 @@ export interface MuPiContext extends DelegateCtx {
     getSessionFile(): string | undefined;
     getSessionId?(): string;
     getEntry?(id: string): unknown;
+    getEntries?(): unknown[];
+    getLeafId?(): string | null;
   };
   isIdle(): boolean;
   hasPendingMessages(): boolean;
@@ -221,6 +223,38 @@ function num(o: Record<string, unknown>, k: string): number | undefined {
   return typeof x === "number" && Number.isFinite(x) ? x : undefined;
 }
 
+/** pi lands a navigate to a user or custom message on that entry's parent. */
+function landsOnParent(e: unknown): e is { id: string; parentId: string | null } {
+  if (typeof e !== "object" || e === null) return false;
+  const { type, message } = e as { type?: unknown; message?: { role?: unknown } };
+  return type === "custom_message" || (type === "message" && message?.role === "user");
+}
+
+/**
+ * pi 1.6.1's navigateTree returns ok WITHOUT moving when the target is its
+ * raw leaf, so a prompt on the leaf (unanswered, or a custom message) cannot
+ * be navigated before directly. Leave the leaf first: via the target's
+ * parent (pi lands there or one higher), else, at a root, via any entry pi
+ * would not land back on the target from. undefined: no detour needed.
+ */
+function rawLeafDetour(
+  sm: MuPiContext["sessionManager"],
+  entryId: string,
+): { via: string } | { refuse: string } | undefined {
+  const target = sm?.getEntry?.(entryId);
+  if (!landsOnParent(target) || sm?.getLeafId?.() !== entryId) return undefined;
+  if (target.parentId !== null) return { via: target.parentId };
+  for (const e of sm.getEntries?.() ?? []) {
+    const id = (e as { id?: unknown } | null)?.id;
+    if (typeof id !== "string" || id === entryId) continue;
+    const landing = landsOnParent(e) ? e.parentId : id;
+    if (landing !== entryId) return { via: id };
+  }
+  return {
+    refuse: `pi cannot move before entry ${entryId}: it is the session's parentless leaf with no other entry to step out to (pi ignores a navigate to its own leaf)`,
+  };
+}
+
 /** A `fresh` op in flight: its prompt and the reply it is waiting to send. */
 type PendingFresh = {
   text: string;
@@ -235,6 +269,8 @@ type PendingNavigate = {
   text?: string;
   /** Set once the move is done and `text` is being sent, so agent_start is its run. */
   armed: boolean;
+  /** Set while pi's navigateTree runs: a timeout then cannot stop the move. */
+  moving?: boolean;
   settle: (r: Reply) => void;
 };
 
@@ -618,16 +654,19 @@ function serveCtl(pi: MuPiApi): () => boolean {
     for (const w of [...g.waiters]) w("blocked");
   });
 
-  const settleFresh = (r: Reply) => {
+  // Each settle takes the op it answers when a handler that may outlive its
+  // op (a timeout, then a late resume) calls it: a stale handler must never
+  // answer the op queued after its own.
+  const settleFresh = (r: Reply, mine?: PendingFresh) => {
     const f = g.fresh;
-    if (!f) return;
+    if (!f || (mine && f !== mine)) return;
     g.fresh = undefined;
     f.settle(r);
   };
 
-  const settleNavigate = (r: Reply) => {
+  const settleNavigate = (r: Reply, mine?: PendingNavigate) => {
     const n = g.navigate;
-    if (!n) return;
+    if (!n || (mine && n !== mine)) return;
     g.navigate = undefined;
     n.settle(r);
   };
@@ -638,9 +677,9 @@ function serveCtl(pi: MuPiApi): () => boolean {
       ? fail("a fresh send, command or navigate is already in progress")
       : undefined;
 
-  const settleCommand = (r: Reply) => {
+  const settleCommand = (r: Reply, mine?: PendingCommand) => {
     const c = g.command;
-    if (!c) return;
+    if (!c || (mine && c !== mine)) return;
     g.command = undefined;
     c.settle(r);
   };
@@ -718,21 +757,24 @@ function serveCtl(pi: MuPiApi): () => boolean {
     description: "mu internal: new session + the prompt mu queued (run by mu agent send --fresh)",
     handler: async (_args, ctx) => {
       const f = g.fresh;
-      if (!f) return; // typed by hand: nothing queued
+      if (!f) return; // typed by hand, or timed out: nothing queued
       try {
         const r = await ctx.newSession({
           withSession: async (c) => {
             g.ctx = c;
+            // Timed out while the session was being replaced: its reply
+            // is gone, so the prompt must not land.
+            if (g.fresh !== f) return;
             f.armed = true;
             await c.sendUserMessage(f.text);
           },
         });
-        if (r.cancelled) settleFresh(fail("new session was cancelled"));
+        if (r.cancelled) settleFresh(fail("new session was cancelled"), f);
       } catch (e) {
-        settleFresh(fail(e instanceof Error ? e.message : String(e)));
+        settleFresh(fail(e instanceof Error ? e.message : String(e)), f);
       }
       // The run finished without an agent_start we saw: still landed.
-      settleFresh({ v: V, ok: true, ...status() });
+      settleFresh({ v: V, ok: true, ...status() }, f);
     },
   });
 
@@ -741,22 +783,43 @@ function serveCtl(pi: MuPiApi): () => boolean {
       "mu internal: move to the session entry mu queued, then its prompt (run by mu agent navigate)",
     handler: async (_args, ctx) => {
       const n = g.navigate;
-      if (!n) return; // typed by hand: nothing queued
-      if (!ctx.navigateTree) {
-        settleNavigate(fail("this pi cannot navigate the session tree from an extension"));
+      if (!n) return; // typed by hand, or timed out: nothing queued
+      // The timer may fire while pi runs navigateTree (a slow
+      // session_before_tree hook): past it, the op is not ours to finish.
+      const live = () => g.navigate === n;
+      const navigateTree = ctx.navigateTree?.bind(ctx);
+      if (!navigateTree) {
+        settleNavigate(fail("this pi cannot navigate the session tree from an extension"), n);
         return;
       }
       // pi puts a user message's text into an EMPTY editor; a navigate that
       // sends its own text clears that, never what the human typed.
       const draft = ctx.ui?.getEditorText?.() ?? "";
+      let detoured: string | undefined;
+      const move = async (id: string): Promise<boolean> => {
+        n.moving = true;
+        try {
+          const r = await navigateTree(id, { summarize: false });
+          if (!live()) return false;
+          if (r.cancelled) settleNavigate(fail("navigation was cancelled"), n);
+          return !r.cancelled;
+        } finally {
+          n.moving = false;
+        }
+      };
       try {
-        const r = await ctx.navigateTree(n.entryId, { summarize: false });
-        if (r.cancelled) {
-          settleNavigate(fail("navigation was cancelled"));
+        const detour = rawLeafDetour(ctx.sessionManager, n.entryId);
+        if (detour && "refuse" in detour) {
+          settleNavigate(fail(detour.refuse), n);
           return;
         }
+        if (detour) {
+          if (!(await move(detour.via))) return;
+          detoured = detour.via;
+        }
+        if (!(await move(n.entryId))) return;
         if (n.text === undefined) {
-          settleNavigate({ v: V, ok: true, ...status() });
+          settleNavigate({ v: V, ok: true, ...status() }, n);
           return;
         }
         if (draft === "") ctx.ui?.setEditorText?.("");
@@ -768,10 +831,12 @@ function serveCtl(pi: MuPiApi): () => boolean {
             fail(
               `moved to entry ${n.entryId}, but the text was not sent: ${e instanceof Error ? e.message : String(e)}`,
             ),
+            n,
           ),
         );
       } catch (e) {
-        settleNavigate(fail(e instanceof Error ? e.message : String(e)));
+        const msg = e instanceof Error ? e.message : String(e);
+        settleNavigate(fail(detoured ? `moved to entry ${detoured}, then: ${msg}` : msg), n);
       }
     },
   });
@@ -787,19 +852,19 @@ function serveCtl(pi: MuPiApi): () => boolean {
   async function runCommand(name: CtlCommandName, ctx: MuPiCommandContext): Promise<void> {
     const c = g.command;
     if (c?.name !== name) return; // typed by hand: nothing queued
-    const ok = () => settleCommand({ v: V, ok: true, ...status() });
+    const ok = () => settleCommand({ v: V, ok: true, ...status() }, c);
     const failWith = (e: unknown) =>
-      settleCommand(fail(e instanceof Error ? e.message : String(e)));
+      settleCommand(fail(e instanceof Error ? e.message : String(e)), c);
     try {
       if (name === "new") {
         const r = await ctx.newSession();
-        if (r.cancelled) settleCommand(fail("new session was cancelled"));
+        if (r.cancelled) failWith("new session was cancelled");
         else ok();
       } else if (name === "reload") {
         await ctx.reload();
         // pi's reload returns quietly when it refuses (streaming, compacting).
         if (c.reloaded) ok();
-        else settleCommand(fail("pi did not reload (busy or compacting)"));
+        else failWith("pi did not reload (busy or compacting)");
       } else {
         ctx.compact({
           ...(c.instructions !== undefined ? { customInstructions: c.instructions } : {}),
@@ -886,7 +951,17 @@ function serveCtl(pi: MuPiApi): () => boolean {
     const busy = !(g.ctx?.isIdle() ?? g.state === "idle");
     if (busy && req.force !== true) return fail("busy");
     return new Promise<Reply>((resolve) => {
-      const timer = setTimeout(() => settleFresh(fail("fresh timed out")), FRESH_TIMEOUT_MS);
+      const timer = setTimeout(
+        () =>
+          settleFresh(
+            fail(
+              g.fresh?.armed
+                ? "fresh timed out: the new session's run did not start in time"
+                : "fresh timed out (a new session may still open; the text will not be sent)",
+            ),
+          ),
+        FRESH_TIMEOUT_MS,
+      );
       g.fresh = {
         text,
         armed: false,
@@ -935,7 +1010,9 @@ function serveCtl(pi: MuPiApi): () => boolean {
             fail(
               g.navigate?.armed
                 ? `moved to entry ${entryId}, but the text's run did not start in time`
-                : "navigate timed out",
+                : g.navigate?.moving
+                  ? `navigate timed out; pi may still move to entry ${entryId}${text === undefined ? "" : ", but will not send the text"}`
+                  : "navigate timed out",
             ),
           ),
         COMMAND_TIMEOUT_MS,
