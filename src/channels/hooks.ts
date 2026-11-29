@@ -772,7 +772,7 @@ function follow(
         if (opts.inc !== undefined && pane.sessionId !== null && pane.sessionId !== opts.inc) {
           throw restarted(pane.sessionId);
         }
-        if (pane.attention.includes("crashed")) {
+        if (pane.attention.includes("crashed") && !past(pane)) {
           return lost("its harness crashed");
         }
         if (pane.blocked !== null && pane.activity === "running") {

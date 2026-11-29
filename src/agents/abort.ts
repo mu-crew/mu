@@ -92,6 +92,7 @@ export async function interruptAgent(
   // Refuse before the abort: an empty prompt would kill the running turn
   // and then send nothing. Here, not only in the CLI, so SDK callers get it.
   if (text === "") throw new AgentEmptySendError(name, opts.workstream);
+  const at = new Date().toISOString();
   const r = await agentChannel(target).interrupt(target, text, {
     timeoutMs: opts.timeoutMs ?? DEFAULT_ABORT_TIMEOUT_MS,
     ...(opts.expectIncarnation !== undefined ? { expectIncarnation: opts.expectIncarnation } : {}),
@@ -107,7 +108,7 @@ export async function interruptAgent(
       ...(r.stopped !== undefined ? { stopped: r.stopped } : {}),
       ...(r.ack !== undefined ? { ack: r.ack } : {}),
       ...(r.runs !== undefined ? { runs: r.runs } : {}),
-      ...(r.ack === "confirmed" ? { at: new Date().toISOString() } : {}),
+      ...(r.ack === "confirmed" ? { at } : {}),
     },
     await resolveActorIdentity(),
   );

@@ -96,6 +96,30 @@ describe("hook turn recorder", () => {
       turns: 1,
       lastText: "active answer",
     });
+    // Yet a genuine /new-chat text-before-Stop on the same pane preserves the new session's answer.
+    recordText(db, key, { session_id: "new-chat", generation_id: "g2", text: "new chat answer" });
+    expect(readTurnRecord(db, key)).toMatchObject({
+      sessionId: "active",
+      turns: 1,
+      lastText: "active answer",
+    });
+    recordStop(db, key, { session_id: "new-chat", generation_id: "g2" });
+    expect(readTurnRecord(db, key)).toMatchObject({
+      sessionId: "new-chat",
+      turns: 1,
+      lastText: "new chat answer",
+      lastTextTurn: 1,
+    });
+    // A delayed cross-session response must not overwrite an already-staged answer for the active session.
+    recordText(db, key, { session_id: "new-chat", generation_id: "g3", text: "b next answer" });
+    recordText(db, key, { session_id: "active", generation_id: "g-old", text: "a delayed" });
+    recordStop(db, key, { session_id: "new-chat", generation_id: "g3" });
+    expect(readTurnRecord(db, key)).toMatchObject({
+      sessionId: "new-chat",
+      turns: 2,
+      lastText: "b next answer",
+      lastTextTurn: 2,
+    });
     // A brand-new pane with no settled turns can still stage text before its first Stop.
     const fresh = { paneId: "%99", identity: "server-a" };
     recordText(db, fresh, { session_id: "new", generation_id: "g", text: "first answer" });

@@ -741,7 +741,7 @@ async function spawnPreparedAgent(
         cli: harness,
         orchestrator,
         remote_key: null,
-        ...(db.name && db.name !== ":memory:" ? { db_path: db.name } : {}),
+        ...(db.name && db.name !== ":memory:" ? { db_path: resolve(db.name) } : {}),
       });
     };
     // A hook harness worker on a host (spec D11): the key is its identity in its anchor and

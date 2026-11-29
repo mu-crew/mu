@@ -52,7 +52,9 @@ export function isMuWrittenHook(command: unknown, h: Harness): boolean {
 function runsMuHook(command: unknown, verb: "stop" | "record", h: Harness): boolean {
   if (typeof command !== "string") return false;
   const name = h.replace(RE_SPECIAL, "\\$&");
-  return new RegExp(`(^|[\\s/;&|(])mu\\s+hook\\s+${verb}\\s+${name}(\\s|$)`).test(command);
+  return new RegExp(
+    `(^|[\\s/;&|(])mu[ \\t]+hook[ \\t]+${verb}(?:[ \\t]+(?:--timeout(?:=|[ \\t]+)\\d+|--json))*[ \\t]+${name}(?:[\\s;&|)]|$)`,
+  ).test(command);
 }
 
 /** How a config file nests its handlers: Claude Code's `hooks.<Event>[].hooks[]` (codex too), or cursor's flat `hooks.<event>[]`. */

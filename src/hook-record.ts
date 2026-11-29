@@ -62,6 +62,41 @@ function text(value: unknown): string | null {
   return typeof value === "string" && value !== "" ? value : null;
 }
 
+type PendingEntry = [sessionId: string, generationId: string, text: string];
+const MAX_PENDING = 8;
+
+function parsePending(
+  raw: string | null,
+  fallbackSession: string,
+  fallbackText: string | null,
+): PendingEntry[] {
+  if (raw === null) return [];
+  if (raw.startsWith("[")) {
+    try {
+      const parsed = JSON.parse(raw) as unknown;
+      if (Array.isArray(parsed)) {
+        return parsed.filter(
+          (e): e is PendingEntry =>
+            Array.isArray(e) &&
+            e.length === 3 &&
+            typeof e[0] === "string" &&
+            typeof e[1] === "string" &&
+            typeof e[2] === "string",
+        );
+      }
+    } catch {
+      /* fall through */
+    }
+  }
+  return fallbackText !== null ? [[fallbackSession, raw, fallbackText]] : [];
+}
+
+function serializePending(entries: PendingEntry[]): { raw: string | null; latest: string | null } {
+  if (entries.length === 0) return { raw: null, latest: null };
+  const bounded = entries.slice(-MAX_PENDING);
+  return { raw: JSON.stringify(bounded), latest: bounded[bounded.length - 1]?.[2] ?? null };
+}
+
 export interface RecordedTurn {
   sessionId: string;
   turns: number;
@@ -84,8 +119,24 @@ function update(
   return db
     .transaction((): RecordedTurn | undefined => {
       const old = read(db, key);
-      // A late afterAgentResponse from an older/other session must never reset an active session.
-      if (!stop && old !== undefined && old.sessionId !== sessionId && old.turns > 0) {
+      const pendingList = parsePending(
+        old?.pendingGenerationId ?? null,
+        old?.sessionId ?? sessionId,
+        old?.pendingText ?? null,
+      );
+      // recordText never switches or resets an existing row's active session; it attaches
+      // directly if matching the active session's last Stop generation, else stages into the
+      // bounded (session_id, generation_id) map so concurrent/delayed sessions never clobber.
+      if (!stop && old !== undefined && old.sessionId !== sessionId) {
+        if (generation !== null && typeof p.text === "string") {
+          const next = pendingList.filter(([s, g]) => !(s === sessionId && g === generation));
+          next.push([sessionId, generation, p.text]);
+          const { raw, latest } = serializePending(next);
+          db.prepare(
+            `UPDATE hook_turns SET pending_generation_id = ?, pending_text = ?, updated_at = ?
+             WHERE rowid = ?`,
+          ).run(raw, latest, Date.now(), old.rowId);
+        }
         return undefined;
       }
       const row: StoredRecord =
@@ -111,23 +162,34 @@ function update(
         row.generationSettled = settled ? 1 : 0;
         const direct =
           typeof p.last_assistant_message === "string" ? p.last_assistant_message : null;
-        const pending =
-          generation !== null && row.pendingGenerationId === generation ? row.pendingText : null;
+        let pending: string | null = null;
+        let remaining = pendingList;
+        if (generation !== null) {
+          const idx = pendingList.findIndex(([s, g]) => s === sessionId && g === generation);
+          if (idx >= 0) {
+            pending = pendingList[idx]?.[2] ?? null;
+            remaining = [...pendingList.slice(0, idx), ...pendingList.slice(idx + 1)];
+          }
+        }
+        // Keep remaining pending entries across sessions (bounded by MAX_PENDING) so an
+        // intervening Stop for session A never discards a staged answer for session B.
+        const { raw, latest } = serializePending(remaining);
+        row.pendingGenerationId = raw;
+        row.pendingText = latest;
         if (direct !== null || pending !== null) {
           row.lastText = direct ?? pending;
           row.lastTextTurn = settled ? row.turns : null;
-        }
-        if (pending !== null) {
-          row.pendingText = null;
-          row.pendingGenerationId = null;
         }
       } else if (generation !== null && typeof p.text === "string") {
         if (generation === row.generationId) {
           row.lastText = p.text;
           row.lastTextTurn = row.generationSettled ? row.turns : null;
         } else {
-          row.pendingGenerationId = generation;
-          row.pendingText = p.text;
+          const next = pendingList.filter(([s, g]) => !(s === sessionId && g === generation));
+          next.push([sessionId, generation, p.text]);
+          const { raw, latest } = serializePending(next);
+          row.pendingGenerationId = raw;
+          row.pendingText = latest;
         }
       }
       row.updatedAt = Date.now();

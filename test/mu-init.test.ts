@@ -763,5 +763,30 @@ describe("mu init: CLAUDE_CONFIG_DIR and CODEX_HOME", () => {
     const cmds = grouped(JSON.parse(read(".config", "muse", "settings.json")), "Stop");
     expect(cmds).toContain("/opt/bin/mu hook stop muse");
     expect(cmds).toContain(muHookCommand("muse"));
+    // Shell separators and flags before the harness are still recognised as valid foreign hooks.
+    write(
+      [".claude", "settings.json"],
+      JSON.stringify({
+        hooks: {
+          Stop: [{ hooks: [{ type: "command", command: "/opt/bin/mu hook stop claude; exit 0" }] }],
+        },
+      }),
+    );
+    write(
+      [".codex", "hooks.json"],
+      JSON.stringify({
+        hooks: {
+          Stop: [
+            { hooks: [{ type: "command", command: "mu hook stop --timeout 600 codex || true" }] },
+          ],
+        },
+      }),
+    );
+    const r3 = runInit({ home, packageRoot: root });
+    expect(state(r3, "hooks").claude).toBe("kept");
+    expect(state(r3, "hooks").codex).toBe("kept");
+    expect(grouped(JSON.parse(read(".claude", "settings.json")), "Stop")).toEqual([
+      "/opt/bin/mu hook stop claude; exit 0",
+    ]);
   });
 });
