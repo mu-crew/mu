@@ -270,7 +270,6 @@ export {
   type DecisionSet,
   type DecisionSetSummary,
   listDecisionSets,
-  type OpHlc,
   type RecordCapabilities,
   type RecordDecisionOptions,
   type RecordDecisionResult,
