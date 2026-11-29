@@ -19,6 +19,7 @@ import {
   AgentEmptySendError,
   AgentExtensionOutdatedError,
   AgentModelRefusedError,
+  AgentNavigateRefusedError,
   AgentPaneDeadError,
   AgentReplacedError,
   AgentRestartedError,
@@ -62,6 +63,7 @@ import type {
   InterruptResult,
   MessageCheck,
   ModelResult,
+  NavigateResult,
   SendResult,
   SessionCommand,
 } from "./types.js";
@@ -639,12 +641,68 @@ async function ctlModel(
   };
 }
 
+/**
+ * Move pi's session leaf through the ctl `navigate` op (fenced to the hello's
+ * incarnation); with `text`, a receipted send on the new branch. An extension
+ * that predates the op answers "unknown op" without acting.
+ */
+async function ctlNavigate(
+  target: DeliveryTarget,
+  entryId: string,
+  opts: { text?: string },
+): Promise<NavigateResult> {
+  const { agent } = target;
+  const name = agent.name;
+  const ws = agent.workstreamName;
+  const sock = targetSocket(target);
+  const { inc, bound } = await fencedHello(agent, sock, {});
+  const host = workspaceHost(agent);
+  if (host !== undefined) await requireMuleMaster([host]);
+  const req = { op: "navigate" as const, entryId, ...bound };
+  let reply: Extract<CtlReply, { ok: true }> | { ok: false; error: string } | undefined;
+  let msgId: string | undefined;
+  let confirmed: Extract<MessageCheck, { state: "accepted" }> | undefined;
+  if (opts.text === undefined) {
+    reply = await ctlRequestFor(agent, sock, req);
+  } else {
+    ({ reply, msgId, confirmed } = await ctlSendWithReceipt(
+      agent,
+      sock,
+      { ...req, text: opts.text },
+      inc,
+    ));
+  }
+  if (reply !== undefined && !reply.ok) {
+    if (reply.error === INCARNATION_MISMATCH) throw new AgentReplacedError(name, ws, "sent to");
+    if (reply.error === "busy") throw new AgentBusyError(name, ws, "navigate");
+    throw new AgentNavigateRefusedError(name, entryId, reply.error);
+  }
+  if (reply === undefined) {
+    // No reply, but status {msgId} says the text landed (so the move did too).
+    return {
+      transport: "ctl",
+      ...(msgId !== undefined ? { msgId } : {}),
+      ...(confirmed?.runs !== undefined ? { runs: confirmed.runs } : {}),
+      ...(confirmed?.incarnation !== undefined ? { incarnation: confirmed.incarnation } : {}),
+    };
+  }
+  return {
+    transport: "ctl",
+    ...(msgId !== undefined ? { msgId } : {}),
+    ...(reply.state !== undefined ? { state: reply.state } : {}),
+    ...(reply.runs !== undefined ? { runs: reply.runs } : {}),
+    ...((reply.incarnation ?? inc) !== undefined ? { incarnation: reply.incarnation ?? inc } : {}),
+    ...(reply.sessionFile !== undefined ? { sessionFile: reply.sessionFile } : {}),
+  };
+}
+
 /** The ctl channel's delivery verbs. */
 export const ctlDelivery: ChannelDelivery = {
   send: ctlSend,
   fresh: ctlFresh,
   command: ctlCommand,
   model: ctlModel,
+  navigate: ctlNavigate,
   interrupt: ctlInterrupt,
   abort: ctlAbort,
   // pi's dialogs are its own UI, with no ctl op to answer them: the human answers in the pane.

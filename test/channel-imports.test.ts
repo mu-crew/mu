@@ -18,6 +18,7 @@ const CHANNEL_CALL_SITES = [
   "src/agent-state.ts",
   "src/agents/abort.ts",
   "src/agents/model.ts",
+  "src/agents/navigate.ts",
   "src/agents/observe.ts",
   "src/agents/task-spawn.ts",
   "src/agents/transport.ts",
@@ -60,6 +61,7 @@ const DELIVERY_CALL_SITES = [
   "src/agents.ts",
   "src/agents/abort.ts",
   "src/agents/model.ts",
+  "src/agents/navigate.ts",
   "src/agents/task-spawn.ts",
   "src/agents/transport.ts",
   "src/cli/agents.ts",
@@ -69,7 +71,16 @@ const DELIVERY_CALL_SITES = [
 const DELIVERY_ENTRY_POINTS = ["agentChannel", "deliver"];
 
 /** The delivery verbs of `AgentChannel` (answer since U8), and the raw ctl ops they replace. */
-const DELIVERY_VERBS = ["send", "fresh", "command", "interrupt", "abort", "answer", "model"];
+const DELIVERY_VERBS = [
+  "send",
+  "fresh",
+  "command",
+  "interrupt",
+  "abort",
+  "answer",
+  "model",
+  "navigate",
+];
 const CTL_DELIVERY_NAMES = [
   "ctlFailure",
   "ctlRequestFor",

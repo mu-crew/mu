@@ -484,6 +484,19 @@ export interface ModelResult {
   state?: CtlState;
 }
 
+/** Where `navigate` left the agent: the text's receipt and run baseline when it sent one. */
+export interface NavigateResult {
+  transport: ChannelName;
+  /** Present when text was sent: its receipt (`mu agent check`). */
+  msgId?: string;
+  /** busy once the text's run started; idle after a bare move. */
+  state?: CtlState;
+  /** Settled runs before the text's run: the baseline for `mu agent wait`. */
+  runs?: number;
+  incarnation?: string;
+  sessionFile?: string;
+}
+
 /** A pi session command: `/new`, `/reload`, or `/compact` with optional instructions. */
 export interface SessionCommand {
   name: CtlCommandName;
@@ -604,4 +617,14 @@ export interface ChannelDelivery {
    * thinking level. Optional: a channel without it cannot (only ctl can).
    */
   model?(target: DeliveryTarget, model: string, opts: { effort?: CtlEffort }): Promise<ModelResult>;
+  /**
+   * Move the session's leaf to `entryId` in the same session (pi's /tree, no
+   * summary), then send `text` as a new run when given. Optional: only ctl
+   * can (pi's navigateTree through the mu pi extension).
+   */
+  navigate?(
+    target: DeliveryTarget,
+    entryId: string,
+    opts: { text?: string },
+  ): Promise<NavigateResult>;
 }

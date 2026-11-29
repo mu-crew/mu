@@ -68,6 +68,7 @@ import { wireAnswerCommand } from "./agent-answer.js";
 import { wireCloseCommand } from "./agent-close.js";
 import { wireCollectCommand } from "./agent-collect.js";
 import { wireModelCommand } from "./agent-model.js";
+import { wireNavigateCommand } from "./agent-navigate.js";
 import { wireReattachCommand } from "./agent-reattach.js";
 import { wireRetagCommand } from "./agent-retag.js";
 import { cmdSend } from "./agent-send.js";
@@ -1385,6 +1386,7 @@ export function wireAgentCommands(program: Command): void {
   wireCollectCommand(agent);
   wireAnswerCommand(agent);
   wireModelCommand(agent);
+  wireNavigateCommand(agent);
   wireRetagCommand(agent);
   wireReattachCommand(agent);
 

@@ -74,6 +74,7 @@ export {
   type InterruptResult,
   type MessageCheck,
   type ModelResult,
+  type NavigateResult,
   type RunBaseline,
   type SendResult,
   type SentFacts,

@@ -64,8 +64,12 @@ const EXT_VERSION = typeof __MU_VERSION__ === "string" ? __MU_VERSION__ : undefi
 
 /** The slice of pi's ExtensionContext this extension uses. */
 export interface MuPiContext extends DelegateCtx {
-  /** pi's session manager: the session file, and the id the settle wait runs as. */
-  sessionManager?: { getSessionFile(): string | undefined; getSessionId?(): string };
+  /** pi's session manager: the session file, the id the settle wait runs as, a navigate's entry. */
+  sessionManager?: {
+    getSessionFile(): string | undefined;
+    getSessionId?(): string;
+    getEntry?(id: string): unknown;
+  };
   isIdle(): boolean;
   hasPendingMessages(): boolean;
   abort(): void;
@@ -88,6 +92,16 @@ export interface MuPiCommandContext extends MuPiContext {
     withSession?: (ctx: MuPiReplacedContext) => Promise<void>;
   }): Promise<{ cancelled: boolean }>;
   reload(): Promise<void>;
+  /** pi's UI, with the editor a navigate may clear. */
+  ui?: NonNullable<MuPiContext["ui"]> & {
+    getEditorText?(): string;
+    setEditorText?(text: string): void;
+  };
+  /** Move the leaf within the session (pi's /tree); absent on a pi too old to have it. */
+  navigateTree?(
+    targetId: string,
+    options?: { summarize?: boolean },
+  ): Promise<{ cancelled: boolean }>;
   compact(options?: {
     customInstructions?: string;
     onComplete?: (result: unknown) => void;
@@ -135,6 +149,8 @@ export interface MuPiApi extends MuDelegateApi {
 export const FRESH_COMMAND = "mu-fresh";
 /** The extension's own bound on a fresh op that never reaches agent_start. */
 export const FRESH_TIMEOUT_MS = 30_000;
+/** Internal command behind the `navigate` op: navigateTree (+ prompt), inside pi. */
+export const NAVIGATE_COMMAND = "mu-navigate";
 /** Internal command behind the `command` op, per session command: `mu-new`, ... */
 export function commandName(name: CtlCommandName): string {
   return `mu-${name}`;
@@ -213,6 +229,15 @@ type PendingFresh = {
   settle: (r: Reply) => void;
 };
 
+/** A `navigate` op in flight: its target, the prompt to send after, and its reply. */
+type PendingNavigate = {
+  entryId: string;
+  text?: string;
+  /** Set once the move is done and `text` is being sent, so agent_start is its run. */
+  armed: boolean;
+  settle: (r: Reply) => void;
+};
+
 /** A `command` op in flight: the session command and its pending reply. */
 type PendingCommand = {
   name: CtlCommandName;
@@ -263,6 +288,7 @@ type Shared = {
   handle: (req: Record<string, unknown>, conn: Socket) => Promise<Reply>;
   fresh?: PendingFresh;
   command?: PendingCommand;
+  navigate?: PendingNavigate;
 };
 
 const SHARED = Symbol.for("mu.pi.ctl");
@@ -599,6 +625,19 @@ function serveCtl(pi: MuPiApi): () => boolean {
     f.settle(r);
   };
 
+  const settleNavigate = (r: Reply) => {
+    const n = g.navigate;
+    if (!n) return;
+    g.navigate = undefined;
+    n.settle(r);
+  };
+
+  /** One session-changing op at a time: a fresh, a command or a navigate. */
+  const inFlight = (): Reply | undefined =>
+    g.fresh || g.command || g.navigate
+      ? fail("a fresh send, command or navigate is already in progress")
+      : undefined;
+
   const settleCommand = (r: Reply) => {
     const c = g.command;
     if (!c) return;
@@ -612,6 +651,7 @@ function serveCtl(pi: MuPiApi): () => boolean {
     g.since = Date.now();
     // The new session's run started: the fresh prompt landed.
     if (g.fresh?.armed) settleFresh({ v: V, ok: true, ...status() });
+    if (g.navigate?.armed) settleNavigate({ v: V, ok: true, ...status() });
   });
 
   // A settled run can span several low-level runs (retry, follow-up):
@@ -696,6 +736,46 @@ function serveCtl(pi: MuPiApi): () => boolean {
     },
   });
 
+  pi.registerCommand(NAVIGATE_COMMAND, {
+    description:
+      "mu internal: move to the session entry mu queued, then its prompt (run by mu agent navigate)",
+    handler: async (_args, ctx) => {
+      const n = g.navigate;
+      if (!n) return; // typed by hand: nothing queued
+      if (!ctx.navigateTree) {
+        settleNavigate(fail("this pi cannot navigate the session tree from an extension"));
+        return;
+      }
+      // pi puts a user message's text into an EMPTY editor; a navigate that
+      // sends its own text clears that, never what the human typed.
+      const draft = ctx.ui?.getEditorText?.() ?? "";
+      try {
+        const r = await ctx.navigateTree(n.entryId, { summarize: false });
+        if (r.cancelled) {
+          settleNavigate(fail("navigation was cancelled"));
+          return;
+        }
+        if (n.text === undefined) {
+          settleNavigate({ v: V, ok: true, ...status() });
+          return;
+        }
+        if (draft === "") ctx.ui?.setEditorText?.("");
+        n.armed = true;
+        // pi's sendUserMessage is fire-and-forget (the command ctx has no
+        // awaitable one): the text's agent_start settles the op, else the timer.
+        Promise.resolve(g.pi.sendUserMessage(n.text)).catch((e: unknown) =>
+          settleNavigate(
+            fail(
+              `moved to entry ${n.entryId}, but the text was not sent: ${e instanceof Error ? e.message : String(e)}`,
+            ),
+          ),
+        );
+      } catch (e) {
+        settleNavigate(fail(e instanceof Error ? e.message : String(e)));
+      }
+    },
+  });
+
   // A compaction we asked for has started: reply now, not after the
   // summary call. Errors before this point (e.g. "Nothing to compact")
   // reach the reply through compact's onError.
@@ -746,7 +826,8 @@ function serveCtl(pi: MuPiApi): () => boolean {
     if (name === undefined) {
       return fail(`command must be one of ${CTL_COMMANDS.join(", ")}`);
     }
-    if (g.fresh || g.command) return fail("a fresh send or command is already in progress");
+    const clash = inFlight();
+    if (clash) return clash;
     const busy = !(g.ctx?.isIdle() ?? g.state === "idle");
     if (busy && req.force !== true) return fail("busy");
     const instructions = str(req, "instructions");
@@ -800,7 +881,8 @@ function serveCtl(pi: MuPiApi): () => boolean {
     if (text === undefined) return fail("fresh needs a string text");
     const id = msgIdOf(req);
     if (id.error) return fail(id.error);
-    if (g.fresh || g.command) return fail("a fresh send or command is already in progress");
+    const clash = inFlight();
+    if (clash) return clash;
     const busy = !(g.ctx?.isIdle() ?? g.state === "idle");
     if (busy && req.force !== true) return fail("busy");
     return new Promise<Reply>((resolve) => {
@@ -819,6 +901,58 @@ function serveCtl(pi: MuPiApi): () => boolean {
       Promise.resolve(
         g.pi.sendUserMessage(`/${FRESH_COMMAND}`, { expandPromptTemplates: true }),
       ).catch((e: unknown) => settleFresh(fail(e instanceof Error ? e.message : String(e))));
+    });
+  }
+
+  /** Move the leaf (navigateTree, no summary), then send `text` if given. */
+  function navigate(req: Record<string, unknown>): Promise<Reply> | Reply {
+    const stale = incarnationRefusal(req, "expectIncarnation");
+    if (stale) return stale;
+    const entryId = str(req, "entryId");
+    if (entryId === undefined || entryId === "") {
+      // pi has no null target: the first prompt's entry lands on the root.
+      return fail(
+        "navigate needs a non-empty string entryId (to restart before the first prompt, name its user message)",
+      );
+    }
+    if ("summarize" in req && req.summarize !== false) return fail("navigate does not summarize");
+    if ("text" in req && typeof req.text !== "string")
+      return fail("navigate text must be a string");
+    const text = str(req, "text");
+    const id = msgIdOf(req);
+    if (id.error) return fail(id.error);
+    const clash = inFlight();
+    if (clash) return clash;
+    if (!(g.ctx?.isIdle() ?? g.state === "idle")) return fail("busy");
+    const sm = g.ctx?.sessionManager;
+    if (sm?.getEntry && sm.getEntry(entryId) === undefined) {
+      return fail(`entry ${entryId} not found`);
+    }
+    return new Promise<Reply>((resolve) => {
+      const timer = setTimeout(
+        () =>
+          settleNavigate(
+            fail(
+              g.navigate?.armed
+                ? `moved to entry ${entryId}, but the text's run did not start in time`
+                : "navigate timed out",
+            ),
+          ),
+        COMMAND_TIMEOUT_MS,
+      );
+      g.navigate = {
+        entryId,
+        ...(text !== undefined ? { text } : {}),
+        armed: false,
+        settle: (r) => {
+          clearTimeout(timer);
+          if (r.ok && text !== undefined) remember(id.id, r.runs ?? g.runs);
+          resolve(r);
+        },
+      };
+      Promise.resolve(
+        g.pi.sendUserMessage(`/${NAVIGATE_COMMAND}`, { expandPromptTemplates: true }),
+      ).catch((e: unknown) => settleNavigate(fail(e instanceof Error ? e.message : String(e))));
     });
   }
 
@@ -887,6 +1021,8 @@ function serveCtl(pi: MuPiApi): () => boolean {
         return fresh(req);
       case "command":
         return command(req);
+      case "navigate":
+        return navigate(req);
       case "model":
         return model(req);
       case "wait":
@@ -1117,6 +1253,7 @@ function serveCtl(pi: MuPiApi): () => boolean {
     g.waiters.clear();
     settleFresh(fail("pi is shutting down"));
     settleCommand(fail("pi is shutting down"));
+    settleNavigate(fail("pi is shutting down"));
     for (const c of g.conns) c.destroy();
     await new Promise<void>((resolve) => s.close(() => resolve()));
     // Unlink only the file this process bound: another pi may own the path now.

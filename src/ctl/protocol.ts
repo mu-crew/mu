@@ -95,6 +95,26 @@ export type CtlRequest =
       effort?: CtlEffort;
       /** As on `send`: another incarnation is refused before the switch. */
       expectIncarnation?: string;
+    }
+  /**
+   * Move the session's leaf to `entryId` in the same session file (pi's
+   * `/tree`, through ctx.navigateTree with no branch summary). As in pi, a
+   * user message's entry lands on its parent ("before" that prompt; the first
+   * prompt's parent is the root) and any other entry lands on itself ("at").
+   * With `text`, sends it as a new run on that branch once the move is done.
+   * Refused with error "busy" while pi runs (pi's navigateTree rejects then),
+   * and with "entry <id> not found" for an entry the session lacks.
+   */
+  | {
+      op: "navigate";
+      entryId: string;
+      text?: string;
+      /** Only `false` (or absent): a summary would need a model call. */
+      summarize?: false;
+      /** Receipt for the `text` send, as on `send`. */
+      msgId?: string;
+      /** As on `send`: another incarnation is refused before the move. */
+      expectIncarnation?: string;
     };
 
 /** Session commands the `command` op runs: `/new`, `/reload`, `/compact`. */
@@ -130,6 +150,7 @@ export const CTL_OPS = [
   "fresh",
   "command",
   "model",
+  "navigate",
 ] as const satisfies readonly CtlRequest["op"][];
 
 /**

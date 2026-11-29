@@ -485,6 +485,39 @@ export class AgentModelNeedsCtlError extends Error {
   }
 }
 
+/**
+ * `mu agent navigate` on an agent whose channel cannot move pi's session
+ * leaf (only pi's control socket can). The CLI maps it to exit 2.
+ */
+export class AgentNavigateNeedsCtlError extends Error {
+  override readonly name = "AgentNavigateNeedsCtlError";
+  constructor(
+    public readonly agentName: string,
+    public readonly workstream: string,
+    public readonly channel: string,
+  ) {
+    super(
+      `agent ${agentName} is on the ${channel} channel: navigating its session needs pi's control socket (the ctl channel)`,
+    );
+  }
+}
+
+/**
+ * pi answered the `navigate` op with `ok: false`. Before the move (no such
+ * entry, navigateTree rejected) nothing changed; a reason starting "moved to
+ * entry" says the move happened but the text did not run.
+ */
+export class AgentNavigateRefusedError extends Error {
+  override readonly name = "AgentNavigateRefusedError";
+  constructor(
+    public readonly agentName: string,
+    public readonly entryId: string,
+    public readonly reason: string,
+  ) {
+    super(`pi refused to navigate agent ${agentName} to entry ${entryId}: ${reason}`);
+  }
+}
+
 /** pi answered the `model` op with `ok: false` (unknown model, no auth): nothing changed. */
 export class AgentModelRefusedError extends Error {
   override readonly name = "AgentModelRefusedError";
