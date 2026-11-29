@@ -773,9 +773,13 @@ function serveCtl(pi: MuPiApi): () => boolean {
             await c.sendUserMessage(f.text);
           },
         });
-        if (r.cancelled) settleFresh(fail("new session was cancelled"), f);
+        if (r.cancelled) {
+          settleFresh(fail("new session was cancelled"), f);
+          return;
+        }
       } catch (e) {
         settleFresh(fail(e instanceof Error ? e.message : String(e)), f);
+        return;
       }
       // The run finished without an agent_start we saw: still landed.
       g.staleBranch = undefined;

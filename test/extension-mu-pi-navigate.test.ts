@@ -8,6 +8,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import muPi, {
   COMMAND_TIMEOUT_MS,
+  FRESH_COMMAND,
   type MuPiCommandContext,
   type MuPiContext,
   NAVIGATE_COMMAND,
@@ -78,13 +79,15 @@ function fakePi(opts: { rejectSend?: boolean; entries?: Entry[]; leaf?: string |
     for (const h of handlers.get(event) ?? []) await h({ type: event, ...extra }, ctx);
   };
   const sendUserMessage = vi.fn(async (text: string, _o?: unknown) => {
-    if (text === `/${NAVIGATE_COMMAND}`) {
-      const cmd = commands.get(NAVIGATE_COMMAND);
+    if (text === `/${NAVIGATE_COMMAND}` || text === `/${FRESH_COMMAND}`) {
+      const cmd = commands.get(text.slice(1));
       if (!cmd) throw new Error("command not registered");
+      const ns = (ctx as unknown as { newSession?: () => Promise<{ cancelled: boolean }> })
+        .newSession;
       const cctx = {
         ...ctx,
         navigateTree,
-        newSession: async () => ({ cancelled: false }),
+        newSession: ns ?? (async () => ({ cancelled: false })),
         reload: async () => {},
         compact: () => {},
       } as MuPiCommandContext;
@@ -373,8 +376,20 @@ describe("navigate op", () => {
       await until(() => true);
       expect(fake.calls).toEqual(["navigate a1"]); // no "prompt late"
       expect(fake.editor.text).toBe("");
-      // After the late move lands, ordinary send is refused until an explicit navigate clears it.
+      // After the late move lands, ordinary send is refused until an explicit navigate or successful fresh clears it.
       expect(await ctlRequest(sock, { op: "send", text: "after" })).toMatchObject({
+        ok: false,
+        error: expect.stringMatching(/branch moved to a1 after a timed-out navigate/),
+      });
+      // A cancelled fresh must NOT clear staleBranch.
+      (fake.ctx as unknown as { newSession?: unknown }).newSession = vi.fn(async () => ({
+        cancelled: true,
+      }));
+      expect(await ctlRequest(sock, { op: "fresh", text: "nope" })).toMatchObject({
+        ok: false,
+        error: "new session was cancelled",
+      });
+      expect(await ctlRequest(sock, { op: "send", text: "still blocked" })).toMatchObject({
         ok: false,
         error: expect.stringMatching(/branch moved to a1 after a timed-out navigate/),
       });
