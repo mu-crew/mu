@@ -34,6 +34,7 @@
 // its own group passes `group: "new"`.
 
 import { randomUUID } from "node:crypto";
+import { type ActionContext, actionContextJson } from "./action-context.js";
 import { type Db, prepareCached } from "./db.js";
 import {
   type ActorRole,
@@ -70,6 +71,14 @@ export interface OpContext {
   actorAnchor?: string | undefined;
   /** Capacity the session acts in. Unset: inherited or resolved via `resolveActorRole()`. */
   actorRole?: ActorRole | null | undefined;
+  /**
+   * Declared **action context** (src/action-context.ts) stamped onto every op
+   * the scope writes (`ops.action_context`). Unset: inherited, also by a scope
+   * that mints a new group (the action id correlates groups; it is not one).
+   * `null` clears it. Capture suppression clears it too. Never carried across
+   * an await: pass it explicitly to each synchronous scope.
+   */
+  actionContext?: ActionContext | null | undefined;
   /** Target workstream of the op (used to resolve `actorRole`). Unset: inherited from outer scope. */
   workstream?: string | null | undefined;
   /**
@@ -88,6 +97,7 @@ interface CtxRow {
   actor_session: string | null;
   actor_anchor: string | null;
   actor_role: string | null;
+  action_context: string | null;
   applying: number;
 }
 
@@ -100,6 +110,7 @@ const DEFAULT_CTX: CtxRow = {
   actor_session: null,
   actor_anchor: null,
   actor_role: null,
+  action_context: null,
   applying: 0,
 };
 
@@ -111,6 +122,7 @@ export function currentOpContext(db: Db): {
   actorSession: string | null;
   actorAnchor: string | null;
   actorRole: string | null;
+  actionContext: string | null;
   applying: boolean;
 } {
   const row = readCtx(db) ?? DEFAULT_CTX;
@@ -121,6 +133,7 @@ export function currentOpContext(db: Db): {
     actorSession: row.actor_session,
     actorAnchor: row.actor_anchor,
     actorRole: row.actor_role,
+    actionContext: row.action_context,
     applying: row.applying !== 0,
   };
 }
@@ -128,17 +141,20 @@ export function currentOpContext(db: Db): {
 function writeCtx(db: Db, row: CtxRow): void {
   prepareCached(
     db,
-    `INSERT INTO op_ctx (id, group_id, actor, intent, actor_session, actor_anchor, actor_role, applying)
-     VALUES (1, @group_id, @actor, @intent, @actor_session, @actor_anchor, @actor_role, @applying)
+    `INSERT INTO op_ctx (id, group_id, actor, intent, actor_session, actor_anchor, actor_role,
+                         action_context, applying)
+     VALUES (1, @group_id, @actor, @intent, @actor_session, @actor_anchor, @actor_role,
+             @action_context, @applying)
      ON CONFLICT (id) DO UPDATE SET group_id = excluded.group_id, actor = excluded.actor,
                                     intent = excluded.intent, applying = excluded.applying,
                                     actor_session = excluded.actor_session,
                                     actor_anchor = excluded.actor_anchor,
-                                    actor_role = excluded.actor_role`,
+                                    actor_role = excluded.actor_role,
+                                    action_context = excluded.action_context`,
   ).run(row);
 }
 
-const OP_CTX_PROV_COLS = ["actor_session", "actor_anchor", "actor_role"] as const;
+const OP_CTX_PROV_COLS = ["actor_session", "actor_anchor", "actor_role", "action_context"] as const;
 const opCtxColsCache = new WeakMap<Db, Set<string>>();
 
 function opCtxColumns(db: Db): Set<string> {
@@ -273,6 +289,7 @@ const sameCtx = (a: CtxRow, b: CtxRow): boolean =>
   a.actor_session === b.actor_session &&
   a.actor_anchor === b.actor_anchor &&
   a.actor_role === b.actor_role &&
+  a.action_context === b.action_context &&
   a.applying === b.applying;
 
 interface ActiveRoleScope {
@@ -355,6 +372,13 @@ export function withOpContext<T>(db: Db, ctx: OpContext, fn: () => T): T {
         }
         stack.push({ workstream, actor, actorSession, intent, role });
         pushed = true;
+        // Suppressed capture writes no op, so it carries no context either.
+        const actionContext =
+          ctx.actionContext !== undefined
+            ? ctx.actionContext === null
+              ? null
+              : actionContextJson(ctx.actionContext)
+            : previous.action_context;
         return {
           group_id: groupId,
           actor_session: actorSession,
@@ -362,6 +386,7 @@ export function withOpContext<T>(db: Db, ctx: OpContext, fn: () => T): T {
           actor,
           intent,
           actor_role: role,
+          action_context: previous.applying ? null : actionContext,
           applying: previous.applying,
         };
       },
@@ -391,5 +416,5 @@ export function withOpContext<T>(db: Db, ctx: OpContext, fn: () => T): T {
  * worst failure mode: silently dropping every later local change.
  */
 export function withCaptureSuppressed<T>(db: Db, fn: () => T): T {
-  return withCtxRow(db, (previous) => ({ ...previous, applying: 1 }), fn);
+  return withCtxRow(db, (previous) => ({ ...previous, action_context: null, applying: 1 }), fn);
 }

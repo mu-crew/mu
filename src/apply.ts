@@ -729,6 +729,11 @@ export function applyOp(db: Db, op: Op): ApplyResult {
             return applyNote(db, log, op);
           case "check":
             return applyCheck(db, log, op);
+          // Typed records: recorded in ops by the caller; their projection
+          // into decision_sets / landing_receipts lands with sync v3 (M4).
+          case "decision":
+          case "landing":
+            return { changed: false, appliedFields: [] };
           default:
             return applyEdge(db, log, op);
         }

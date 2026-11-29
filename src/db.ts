@@ -4,10 +4,11 @@
 // enables WAL + foreign keys, applies the schema idempotently, and
 // exposes the live Database handle.
 //
-// Schema (v14; the DDL and EXPECTED_TABLES, the exact list of 34 tables, are
+// Schema (v15; the DDL and EXPECTED_TABLES, the exact list of 37 tables, are
 // in src/db-schema.ts, re-exported here), by group:
 //   - entity (portable: they sync): workstreams, tasks, task_edges, task_notes,
-//     checks (src/db-checks.ts).
+//     checks (src/db-checks.ts), decision_sets, landing_receipts
+//     (src/db-decisions.ts).
 //     tasks carries substate (status qualifier; a composite FK
 //     (status, substate) -> task_substates, DEFERRABLE INITIALLY DEFERRED,
 //     checked at COMMIT so apply's one-field-at-a-time UPDATEs pass), kind,
@@ -16,7 +17,8 @@
 //     collected_head), worktrees, task_auto, delegate_calls, human_needs,
 //     wait_cursors, wait_registrations, wait_resumes, wait_action_receipts,
 //     agent_settles, spawn_receipts, host_profiles, host_channels,
-//     remote_recovery, carrier_jobs, keep_driving, hook_turns, hook_acks
+//     remote_recovery, carrier_jobs, keep_driving, hook_turns, hook_acks,
+//     action_receipts
 //   - ops log:  ops (the single append-only record of every change:
 //               VISION.md § 2b)
 //   - sync:     sync_peers (per-peer watermarks),
@@ -34,9 +36,9 @@
 // (<scope_id>, <name>). `ops` is the exception: `ops.key` holds the NATURAL
 // key (`ws/local_id`), never a surrogate id, so keys don't collide across machines.
 //
-// IMPORTANT: there is no migration chain. openDb accepts only
-// CURRENT_SCHEMA_VERSION (14) and completes a v14 file that lacks later
-// additions in ONE transaction (upgradeSchema: columns, tables, triggers
+// IMPORTANT: there is no migration chain. openDb accepts
+// MIN_ACCEPTED_SCHEMA_VERSION (14) through CURRENT_SCHEMA_VERSION (15) and
+// brings the file to 15 (14 -> 15 is additive) in ONE transaction (upgradeSchema: columns, tables, triggers
 // and both stamps together). Every older DB is rejected with
 // SchemaTooOldError (exit 4), and a DB newer than this build with
 // SchemaTooNewError (exit 4); a mu 4 (v13) file only via src/state-import.ts.

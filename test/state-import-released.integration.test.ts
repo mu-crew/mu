@@ -1,6 +1,6 @@
-// Released builds refuse schema 14 (spec D5, unit P6a). Not a model of the
-// rule: the RELEASED source itself, `git archive v4.5.0 src`, imported and
-// run against a v14 file this build wrote. Its check is refuseUnusableStamps
+// Released builds refuse mu 5's schema (spec D5, unit P6a; 15 since sync v3). Not a model of
+// the rule: the RELEASED source itself, `git archive v4.5.0 src`, imported and
+// run against a file this build wrote. Its check is refuseUnusableStamps
 // (src/db.ts at v4.5.0): a stored version above its CURRENT_SCHEMA_VERSION
 // (13) throws SchemaTooNewError before any write, which its handle() maps to
 // exit 4 (conflict).
@@ -49,14 +49,14 @@ afterAll(() => {
   } catch {}
 });
 
-describe(`mu ${RELEASE.slice(1)} (schema 13) and a v14 DB`, () => {
+describe(`mu ${RELEASE.slice(1)} (schema 13) and a v15 DB`, () => {
   it("refuses it with SchemaTooNewError, exit 4, and leaves the file byte-for-byte untouched", async () => {
     const path = join(tmp, "v14", "mu.db");
     mkdirSync(join(tmp, "v14"));
     const mine = openDb({ path });
     addTask(mine, { localId: "t1", title: "written by mu 5", workstream: "w" });
     mine.close();
-    expect(CURRENT_SCHEMA_VERSION).toBe(14);
+    expect(CURRENT_SCHEMA_VERSION).toBe(15);
 
     const db = (await import(pathToFileURL(join(released, "src", "db.ts")).href)) as ReleasedDb;
     const handle = (await import(
@@ -72,7 +72,7 @@ describe(`mu ${RELEASE.slice(1)} (schema 13) and a v14 DB`, () => {
       thrown = err;
     }
     expect(thrown).toBeInstanceOf(db.SchemaTooNewError);
-    expect(thrown).toMatchObject({ detectedVersion: 14, supportedVersion: 13, stamp: "schema" });
+    expect(thrown).toMatchObject({ detectedVersion: 15, supportedVersion: 13, stamp: "schema" });
     expect(handle.classifyError(thrown)).toEqual({ label: "conflict", exitCode: 4 });
     expect(readFileSync(path).equals(before)).toBe(true);
   });

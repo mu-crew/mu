@@ -1,4 +1,4 @@
-// Task fields on the v14 schema (introduced at v12): the new columns, task_auto, the blockers
+// Task fields on the v15 schema (introduced at v12): the new columns, task_auto, the blockers
 // view, the ready order, the note-kind guard, capture/apply of the new fields, the
 // torn-down filter, and the rule that new fields only ride v2 segment lines.
 
@@ -100,9 +100,9 @@ const taskRow = (ws: string, id: string) =>
     .get(ws, id) as Record<string, unknown> | undefined;
 
 describe("v12 shape", () => {
-  it("stamps v14 and refuses a v11 DB untouched (v12 too: see loop-storage.test.ts)", () => {
-    expect(CURRENT_SCHEMA_VERSION).toBe(14);
-    expect(db.prepare("SELECT version FROM schema_version").get()).toEqual({ version: 14 });
+  it("stamps v15 and refuses a v11 DB untouched (v12 too: see loop-storage.test.ts)", () => {
+    expect(CURRENT_SCHEMA_VERSION).toBe(15);
+    expect(db.prepare("SELECT version FROM schema_version").get()).toEqual({ version: 15 });
     const p = join(tempDir, "v11.db");
     const raw = new Database(p);
     raw.exec(
@@ -144,7 +144,7 @@ describe("v12 shape", () => {
 
   it("task_auto is a machine-local table with its defaults", () => {
     expect(EXPECTED_TABLES).toContain("task_auto");
-    expect(EXPECTED_TABLES).toHaveLength(34);
+    expect(EXPECTED_TABLES).toHaveLength(37);
     expect(MACHINE_LOCAL_TABLES).toContain("task_auto");
     const c = cols("task_auto");
     expect([...c.keys()]).toEqual([

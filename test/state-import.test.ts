@@ -21,6 +21,7 @@ import { join } from "node:path";
 import { gunzipSync } from "node:zlib";
 import Database from "better-sqlite3";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { CAPTURE_VERSION } from "../src/capture.js";
 import {
   CURRENT_SCHEMA_VERSION,
   openDb,
@@ -121,7 +122,7 @@ describe("a successful import", () => {
       expect(db.prepare("SELECT version FROM schema_version").get()).toEqual({
         version: CURRENT_SCHEMA_VERSION,
       });
-      expect(CURRENT_SCHEMA_VERSION).toBe(14);
+      expect(CURRENT_SCHEMA_VERSION).toBe(15);
       expect(db.prepare("SELECT machine_id FROM machine_identity").get()).toEqual({
         machine_id: result.machineId,
       });
@@ -156,6 +157,25 @@ describe("a successful import", () => {
     expect(seen.upgrade).toBeDefined();
     expect(seen.upgrade).not.toBe(FIXTURE_MACHINE);
     expect(seen.check).toBe(seen.upgrade);
+  });
+
+  it("takes 13 -> 14, then 14 -> current, before the copy is linked (published)", async () => {
+    const seen: Partial<Record<ImportStep, unknown>> = {};
+    await importState(source, target, {
+      syncDir: null,
+      onStep: (step, path) => {
+        if (step === "upgrade-current" || step === "link") {
+          seen[step] = raw(path, (r) =>
+            r.prepare("SELECT version, capture_version FROM schema_version").get(),
+          );
+        }
+      },
+    });
+    expect(seen["upgrade-current"]).toEqual({ version: 14, capture_version: CAPTURE_VERSION });
+    expect(seen.link).toEqual({
+      version: CURRENT_SCHEMA_VERSION,
+      capture_version: CAPTURE_VERSION,
+    });
   });
 
   it("importStateIfDue imports the state home's mu-next once, and only without MU_STATE_DIR or MU_DB_PATH", async () => {
@@ -310,7 +330,7 @@ describe("crash safety", () => {
     expectSourceUntouched();
   });
 
-  for (const at of ["machine-id", "upgrade", "check", "link"] as const) {
+  for (const at of ["machine-id", "upgrade", "check", "upgrade-current", "link"] as const) {
     it(`a crash before the ${at} step leaves only .importing, which the next run deletes and redoes`, async () => {
       await expect(
         importState(source, target, {

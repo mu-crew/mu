@@ -50,7 +50,16 @@ export type CaptureIntent =
   // The settled-run close the executor applies (src/close-block.ts).
   | "close.apply"
   // Any write made through `mu sql`, on whichever portable table it hit.
-  | "sql.write";
+  | "sql.write"
+  // A delegate call's admission step (src/delegates.ts markDelegate): its
+  // machine-local `delegate-state` op, and the task op a step may write.
+  | "delegate.queued"
+  | "delegate.starting"
+  | "delegate.running"
+  | "delegate.refused"
+  // Typed records (schema 15): one whole-record put each.
+  | "decision.record"
+  | "landing.record";
 
 export type KnownIntent = CaptureIntent | LocalIntent;
 
@@ -179,6 +188,12 @@ const VERBS: Record<KnownIntent, string> = {
   "workstream.init": "workstream init",
   "workstream.teardown": "workstream teardown",
   "sql.write": "sql write",
+  "delegate.queued": "delegate queued",
+  "delegate.starting": "delegate starting",
+  "delegate.running": "delegate running",
+  "delegate.refused": "delegate refused",
+  "decision.record": "decision record",
+  "landing.record": "landing record",
   "agent.spawn": "agent spawn",
   "agent.spawn_failed": "agent spawn failed",
   "agent.close": "agent close",
@@ -378,6 +393,66 @@ function renderKnown(row: RenderableOp, intent: KnownIntent): RenderedOp {
         detail: `${row.kind}${edge} ${changed === "" ? "(touched)" : changed}`,
       };
     }
+    case "delegate.queued":
+    case "delegate.starting":
+    case "delegate.running":
+    case "delegate.refused": {
+      // The machine-local `delegate-state` op names the transition; the task op
+      // a step writes (starting: todo, refused: parked) is a status pair.
+      if (row.kind === "delegate-state") {
+        const from = str(bag, "from");
+        const to = str(bag, "to");
+        const call = str(bag, "call_id");
+        const bits: string[] = [];
+        if (from !== undefined && to !== undefined) bits.push(`${from} → ${to}`);
+        if (call !== undefined) bits.push(`(call ${oneLine(call)})`);
+        return { verb: VERBS[intent], subject, detail: bits.join(" ") };
+      }
+      const status =
+        str(bag, "status") ?? (str(bag, "substate") === undefined ? undefined : "OPEN");
+      return {
+        verb: VERBS[intent],
+        subject,
+        detail: status === undefined ? "" : `→ ${pairText(bag, status)}`,
+      };
+    }
+    case "decision.record": {
+      // Key '<goal key>#<decision id>'; the body is the whole record.
+      const bits: string[] = [];
+      const setId = str(bag, "setId");
+      if (setId !== undefined) bits.push(`set ${oneLine(setId)}`);
+      if (key.note !== undefined) bits.push(key.note.slice(0, 12));
+      const candidates = bag.candidates;
+      if (Array.isArray(candidates)) bits.push(`${candidates.length} candidates`);
+      const dispositions = bag.dispositions;
+      if (Array.isArray(dispositions)) {
+        const counts = new Map<string, number>();
+        for (const d of dispositions) {
+          const verdict =
+            d !== null && typeof d === "object"
+              ? (d as Record<string, unknown>).verdict
+              : undefined;
+          if (typeof verdict === "string") counts.set(verdict, (counts.get(verdict) ?? 0) + 1);
+        }
+        const tally = ["keep", "drop", "defer"]
+          .filter((v) => counts.has(v))
+          .map((v) => `${v} ${counts.get(v)}`);
+        if (tally.length > 0) bits.push(`(${tally.join(", ")})`);
+      }
+      return { verb: VERBS[intent], subject, detail: withAuthor(bits, bag) };
+    }
+    case "landing.record": {
+      // Key '<unit key>#<receipt id>'; the body is the whole receipt.
+      const bits: string[] = [];
+      const landed = str(bag, "landedSha");
+      const target = str(bag, "targetRef");
+      const mode = str(bag, "mode");
+      if (landed !== undefined) bits.push(oneLine(landed).slice(0, 12));
+      if (target !== undefined) bits.push(`→ ${oneLine(target).replace(/^refs\/heads\//, "")}`);
+      if (mode !== undefined) bits.push(`(${oneLine(mode)})`);
+      if (bits.length === 0 && key.note !== undefined) bits.push(key.note.slice(0, 12));
+      return { verb: VERBS[intent], subject, detail: withAuthor(bits, bag) };
+    }
     // Local intents: no trigger can see these, so `emitEvent` wrote the
     // payload as prose. It is already human-readable — show it as the
     // detail rather than inventing a second phrasing. The leading verb
@@ -413,6 +488,13 @@ function renderKnown(row: RenderableOp, intent: KnownIntent): RenderedOp {
       return { verb, subject: name, detail: rest };
     }
   }
+}
+
+/** `bits` joined, then "by <author>" when the record names one. */
+function withAuthor(bits: string[], bag: Record<string, unknown>): string {
+  const author = str(bag, "author");
+  const by = author === undefined || author === "" ? [] : [`by ${oneLine(author)}`];
+  return [...bits, ...by].join(" ");
 }
 
 /** "CLOSED/wontfix", or bare "CLOSED" for a default substate. */

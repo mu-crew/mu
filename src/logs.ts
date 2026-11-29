@@ -15,6 +15,7 @@
 // through the capture triggers get the ambient group.
 
 import { randomUUID } from "node:crypto";
+import { type ActionContext, parseActionContext } from "./action-context.js";
 import { type Db, SYNCED_ENTITIES } from "./db.js";
 import { nextHlc } from "./hlc.js";
 import { parseOpKey } from "./log-render.js";
@@ -63,6 +64,13 @@ export interface LogRow {
   /** Capacity the session acted in ('orchestrator' | 'worker' | 'delegate'), or null when
    *  unknown or the DB predates the column (src/provenance.ts resolveActorRole). */
   actorRole: ActorRole | null;
+  /** The declared **action context** the op was written under (src/action-context.ts), or
+   *  null: none declared, a legacy source that predates the column, or an older DB. */
+  actionContext: ActionContext | null;
+  /** `ops.hlc`: the op's cross-machine identity and order (with `machineId`). */
+  hlc: string;
+  /** `ops.machine_id`: the peer that wrote the op. */
+  machineId: string;
   /** ISO 8601 timestamp set at insert time. */
   createdAt: string;
 }
@@ -82,6 +90,9 @@ interface RawLogRow {
   actor_session: string | null;
   actor_anchor: string | null;
   actor_role: ActorRole | null;
+  action_context: string | null;
+  hlc: string;
+  machine_id: string;
   created_at: string;
 }
 
@@ -98,10 +109,12 @@ const SELECT_LOG_COLS_BASE = `
   l.op AS op,
   l.entity AS kind,
   l.payload AS payload,
+  l.hlc AS hlc,
+  l.machine_id AS machine_id,
   l.created_at AS created_at`;
 
-/** The additive provenance columns; a DB predating one reads it as NULL. */
-const PROV_COLS = ["actor_session", "actor_anchor", "actor_role"] as const;
+/** The additive provenance and action-context columns; a DB predating one reads it as NULL. */
+const PROV_COLS = ["actor_session", "actor_anchor", "actor_role", "action_context"] as const;
 
 // Read-only handles opened against a DB that has not run an additive
 // provenance ALTER TABLE yet must still read logs cleanly.
@@ -335,6 +348,9 @@ function rowFromDb(row: RawLogRow): LogRow {
     actorSession: row.actor_session,
     actorAnchor: row.actor_anchor,
     actorRole: row.actor_role,
+    actionContext: parseActionContext(row.action_context),
+    hlc: row.hlc,
+    machineId: row.machine_id,
     createdAt: row.created_at,
   };
 }
@@ -406,26 +422,39 @@ export function appendLog(db: Db, opts: AppendLogOptions): LogRow {
     actorSession: prov.actorSession,
   });
   const payload = singleLinePayload(opts.payload);
-  const run = () =>
-    db
+  const mid = machineId(db);
+  let hlc = "";
+  let actionContext: string | null = null;
+  const run = () => {
+    hlc = nextHlc(db);
+    // Explicit JSON like a captured op: the enclosing scope's context, else 'null'.
+    actionContext =
+      (
+        db.prepare("SELECT action_context FROM op_ctx WHERE id = 1").get() as
+          | { action_context: string | null }
+          | undefined
+      )?.action_context ?? "null";
+    return db
       .prepare(
-        `INSERT INTO ops (hlc, machine_id, group_id, actor, intent, actor_session, actor_anchor, actor_role, entity, key, op, payload, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'put', ?, ?)`,
+        `INSERT INTO ops (hlc, machine_id, group_id, actor, intent, actor_session, actor_anchor, actor_role, action_context, entity, key, op, payload, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'put', ?, ?)`,
       )
       .run(
-        nextHlc(db),
-        machineId(db),
+        hlc,
+        mid,
         group,
         opts.source,
         opts.intent ?? null,
         prov.actorSession,
         prov.actorAnchor,
         role,
+        actionContext,
         kind,
         key,
         payload,
         createdAt,
       );
+  };
   // Inside a caller's transaction the row commits with it (an abandon's loss record).
   const result = db.inTransaction ? run() : db.transaction(run).immediate();
   return {
@@ -441,6 +470,9 @@ export function appendLog(db: Db, opts: AppendLogOptions): LogRow {
     actorSession: prov.actorSession,
     actorAnchor: prov.actorAnchor,
     actorRole: role,
+    actionContext: parseActionContext(actionContext),
+    hlc,
+    machineId: mid,
     createdAt,
   };
 }

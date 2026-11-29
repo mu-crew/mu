@@ -558,7 +558,7 @@ describe("a populated DB is completed in place", () => {
     expect(mine.inTransaction).toBe(false);
     mine.close();
 
-    expect(stamps(p)).toEqual({ version: CURRENT_SCHEMA_VERSION, capture: 3 }); // old stamps...
+    expect(stamps(p)).toEqual({ version: 14, capture: 3 }); // old stamps (a converted v13 is 14)...
     expect(columns(p, "tasks")).not.toContain("wave"); // ...old columns...
     expect(columns(p, "agents")).not.toContain("collected_head");
     expect(tables(p)).not.toContain("delegate_calls");
@@ -580,7 +580,7 @@ describe("a populated DB is completed in place", () => {
     );
     expect(() => upgradeSchema(db)).toThrow("disk full");
     mine.close();
-    expect(stamps(p)).toEqual({ version: CURRENT_SCHEMA_VERSION, capture: 3 });
+    expect(stamps(p)).toEqual({ version: 14, capture: 3 });
     expect(columns(p, "tasks")).not.toContain("wave");
     expect(columns(p, "agents")).not.toContain("collected_head");
     expect(tables(p)).not.toContain("delegate_calls");
@@ -594,7 +594,7 @@ describe("a populated DB is completed in place", () => {
     );
     expect(() => upgradeSchema(db)).toThrow("disk full");
     mine.close();
-    expect(stamps(p)).toEqual({ version: CURRENT_SCHEMA_VERSION, capture: 3 });
+    expect(stamps(p)).toEqual({ version: 14, capture: 3 });
     expect(columns(p, "host_profiles")).not.toContain("transport");
     expect(tables(p)).not.toContain("carrier_jobs");
   });
@@ -1088,8 +1088,16 @@ describe("machine-local state", () => {
       expect(PORTABLE_TABLES as readonly string[]).not.toContain(t);
       expect(EXPECTED_TABLES).toContain(t);
     }
-    expect(EXPECTED_TABLES).toHaveLength(34);
-    expect(PORTABLE_TABLES).toEqual(["checks", "task_edges", "task_notes", "tasks", "workstreams"]);
+    expect(EXPECTED_TABLES).toHaveLength(37);
+    expect(PORTABLE_TABLES).toEqual([
+      "checks",
+      "decision_sets",
+      "landing_receipts",
+      "task_edges",
+      "task_notes",
+      "tasks",
+      "workstreams",
+    ]);
   });
 
   it("writes to them and to agents.spawner/host/collected_head leave no ops", () => {

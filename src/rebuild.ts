@@ -156,6 +156,9 @@ const UNREBUILDABLE_TABLES = [
   "keep_driving",
   "hook_turns",
   "hook_acks",
+  // The tagged-action journal: no op carries it. A rebuild loses it, which must
+  // not read as "retrying an old action id is safe".
+  "action_receipts",
 ] as const;
 
 /** Entities that exist only in the log: there is no portable table to

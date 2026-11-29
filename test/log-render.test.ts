@@ -365,3 +365,105 @@ describe("agent.close with a landing (fsj U2)", () => {
     expect(readCloseLanding(op({ payload: closePayload("x", "x", landing) }))).toBeNull();
   });
 });
+
+describe("delegate admission and typed-record intents (sync v3 M1)", () => {
+  const D = "a".repeat(64);
+
+  it("knows the four delegate steps and both typed records", () => {
+    for (const i of [
+      "delegate.queued",
+      "delegate.starting",
+      "delegate.running",
+      "delegate.refused",
+      "decision.record",
+      "landing.record",
+    ]) {
+      expect(KNOWN_INTENTS).toContain(i);
+    }
+  });
+
+  it("a delegate-state op reads as the call's transition", () => {
+    const row = op({
+      intent: "delegate.running",
+      kind: "delegate-state",
+      key: "scratch/d-1",
+      payload: '{"call_id":"pi:s1:c1","from":"starting","to":"running"}',
+    });
+    expect(renderOp(row)).toEqual({
+      verb: "delegate running",
+      subject: "d-1",
+      detail: "starting → running (call pi:s1:c1)",
+    });
+  });
+
+  it("the task op a delegate step writes reads as a status pair", () => {
+    const row = op({
+      intent: "delegate.refused",
+      kind: "task",
+      key: "scratch/d-1",
+      payload: '{"substate":"parked"}',
+    });
+    expect(renderOpLine(row)).toBe("delegate refused d-1 → OPEN/parked");
+    expect(renderOpLine(op({ intent: "delegate.queued", kind: "task", key: "scratch/d-1" }))).toBe(
+      "delegate queued d-1",
+    );
+  });
+
+  it("decision.record names the set, the short id, the roster and verdict counts", () => {
+    const row = op({
+      intent: "decision.record",
+      kind: "decision",
+      key: `demo/goal#${D}`,
+      source: "mural",
+      payload: JSON.stringify({
+        setId: "s1",
+        parents: [],
+        candidates: ["task:demo/a", "task:demo/b", "task:demo/c"],
+        dispositions: [
+          { ref: "task:demo/a", verdict: "keep", reason: "" },
+          { ref: "task:demo/b", verdict: "drop", reason: "x" },
+          { ref: "task:demo/c", verdict: "drop", reason: "y" },
+        ],
+        evidence: [],
+        rationale: "a wins",
+        author: "orchestrator",
+        legacyNote: null,
+      }),
+    });
+    expect(renderOp(row)).toEqual({
+      verb: "decision record",
+      subject: "goal",
+      detail: `set s1 ${D.slice(0, 12)} 3 candidates (keep 1, drop 2) by orchestrator`,
+    });
+  });
+
+  it("landing.record names the landed commit, the branch and the mode", () => {
+    const row = op({
+      intent: "landing.record",
+      kind: "landing",
+      key: `demo/unit#${D}`,
+      payload: JSON.stringify({
+        completion: "000000000000001.000000.m",
+        targetRef: "refs/heads/main",
+        targetSha: "1".repeat(40),
+        baseSha: null,
+        sourceSha: "2".repeat(40),
+        landedSha: "3".repeat(40),
+        mode: "attested",
+        author: "mural",
+        legacyNote: null,
+      }),
+    });
+    expect(renderOpLine(row)).toBe(
+      `landing record unit ${"3".repeat(12)} → main (attested) by mural`,
+    );
+  });
+
+  it("a malformed typed payload still renders without raw JSON", () => {
+    for (const intent of ["decision.record", "landing.record"]) {
+      const line = renderOpLine(op({ intent, kind: intent.split(".")[0], payload: "[1,{}]" }));
+      expect(line).not.toContain("{");
+      expect(line.length).toBeGreaterThan(0);
+    }
+  });
+});

@@ -788,6 +788,7 @@ describe("op capture (triggers)", () => {
         actorSession: null,
         actorAnchor: null,
         actorRole: null,
+        actionContext: null,
         applying: false,
       });
     });

@@ -36,7 +36,7 @@ import { rmFixtureDir } from "./_fs.js";
 // This file pins openDb on fresh files: opt out of the template copy (test/_setup-db.ts).
 vi.unmock("../src/db.js");
 
-const PINNED_CHECKSUM = "791e0aab7a431e1e641439bfed42bc8e436543df0692b5fdcf7adb5f6790310a";
+const PINNED_CHECKSUM = "9271854ceefcb5012e47032d317d6cb207ef1e0f17a6375f90dca241173b552b";
 
 let dir: string;
 let path: string;
@@ -207,6 +207,7 @@ describe("the context wrappers own the transaction (sp_ctx_txn_boundary)", () =>
       actorSession: null,
       actorAnchor: null,
       actorRole: null,
+      actionContext: null,
       applying: false,
     });
     expect(a.prepare("SELECT COUNT(*) AS n FROM tasks").get()).toEqual({ n: 0 });
@@ -287,6 +288,7 @@ describe("the context wrappers own the transaction (sp_ctx_txn_boundary)", () =>
       actorSession: null,
       actorAnchor: null,
       actorRole: null,
+      actionContext: null,
       applying: false,
     });
   });
@@ -593,7 +595,7 @@ describe("capture version stamp", () => {
   it("pins the generated DDL: changing a generator requires a CAPTURE_VERSION bump", () => {
     // If this fails you changed trigger SQL. Bump CAPTURE_VERSION in
     // src/capture.ts, then update the pin below.
-    expect(CAPTURE_VERSION).toBe(9);
+    expect(CAPTURE_VERSION).toBe(10);
     expect(GENERATED_TRIGGER_CHECKSUM).toBe(PINNED_CHECKSUM);
   });
 

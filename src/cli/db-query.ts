@@ -320,6 +320,11 @@ const PROTECTED_TABLES = new Set([
   "schema_version",
   "machine_identity",
   "sync_peers",
+  // Typed records are written only by their writers (a reserved HLC and intent);
+  // the action journal only by the tagged verbs.
+  "decision_sets",
+  "landing_receipts",
+  "action_receipts",
 ]);
 /** AUTOINCREMENT counters. Protected only as a statement's own target (see firstProtectedWrite). */
 const SEQUENCE_TABLE = "sqlite_sequence";

@@ -37,7 +37,7 @@ describe("openDb", () => {
     expect(existsSync(dirname(nested))).toBe(true);
   });
 
-  it("applies exactly the 34 v14 tables", () => {
+  it("applies exactly the 37 v15 tables", () => {
     const db = openDb({ path: dbPath });
     const tables = (
       db
@@ -47,10 +47,12 @@ describe("openDb", () => {
         .all() as { name: string }[]
     ).map((r) => r.name);
     expect(tables).toEqual([
+      "action_receipts",
       "agent_settles",
       "agents",
       "carrier_jobs",
       "checks",
+      "decision_sets",
       "delegate_calls",
       "effects",
       "hook_acks",
@@ -60,6 +62,7 @@ describe("openDb", () => {
       "hosts",
       "human_needs",
       "keep_driving",
+      "landing_receipts",
       "machine_identity",
       "op_ctx",
       "op_dying",
@@ -82,22 +85,22 @@ describe("openDb", () => {
       "workstreams",
       "worktrees",
     ]);
-    expect(tables).toHaveLength(34);
+    expect(tables).toHaveLength(37);
     expect([...tables].sort()).toEqual(tables);
-    // The literal 14 is a deliberate pin: bumping the schema must touch this test.
+    // The literal 15 is a deliberate pin: bumping the schema must touch this test.
     const v = (
       db.prepare("SELECT version FROM schema_version WHERE id = 1").get() as { version: number }
     ).version;
-    expect(v).toBe(14);
+    expect(v).toBe(15);
     db.close();
   });
 
-  it("a fresh DB stamps version 14 and seeds machine_identity", () => {
+  it("a fresh DB stamps version 15 and seeds machine_identity", () => {
     const db = openDb({ path: dbPath });
     const v = (
       db.prepare("SELECT version FROM schema_version WHERE id = 1").get() as { version: number }
     ).version;
-    expect(v).toBe(14);
+    expect(v).toBe(15);
     const ids = db.prepare("SELECT machine_id FROM machine_identity").all() as {
       machine_id: string;
     }[];
@@ -125,6 +128,7 @@ describe("openDb", () => {
       "actor_session",
       "actor_anchor",
       "actor_role",
+      "action_context",
     ]);
 
     const insert = (op: string, hlc: string): void => {
@@ -448,10 +452,12 @@ describe("openDb", () => {
         .all() as { name: string }[]
     ).map((r) => r.name);
     expect(tables).toEqual([
+      "action_receipts",
       "agent_settles",
       "agents",
       "carrier_jobs",
       "checks",
+      "decision_sets",
       "delegate_calls",
       "effects",
       "hook_acks",
@@ -461,6 +467,7 @@ describe("openDb", () => {
       "hosts",
       "human_needs",
       "keep_driving",
+      "landing_receipts",
       "machine_identity",
       "op_ctx",
       "op_dying",

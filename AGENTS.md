@@ -161,15 +161,16 @@ first.
 
 ### Update the schema
 
-The schema is v14 (`CURRENT_SCHEMA_VERSION` and `CURRENT_SCHEMA` in
+The schema is v15 (`CURRENT_SCHEMA_VERSION` and `CURRENT_SCHEMA` in
 `src/db-schema.ts`, the upgrade in `src/db.ts`). `openDb` runs `upgradeSchema(db)`: the idempotent CREATE-IF-NOT-EXISTS DDL, any
 missing `ADDED_COLUMNS`, the schema stamp, and the capture triggers with
-their stamp, in ONE transaction. It accepts only v14 (no upgrade chain; a v14
-file missing a later addition is completed) and refuses older DBs
+their stamp, in ONE transaction. It accepts v14 and v15 (14 -> 15 is
+additive and completed in place; no other upgrade chain) and refuses older DBs
 (`SchemaTooOldError`) and newer ones (`SchemaTooNewError`), both exit 4.
 A mu 4 (v13) DB reaches v14 only through the state import
 (`src/state-import.ts`): `upgradeSchema(db, { v13: true })` completes its
-copy, then `step13To14` converts it; a rebuild a v13 file needs goes there.
+copy, `step13To14` converts it, and `upgradeSchema(db)` takes it to v15 before
+the copy is linked; a rebuild a v13 file needs goes there.
 
 1. Bump `CURRENT_SCHEMA_VERSION` and mirror the shape in
    `CURRENT_SCHEMA`. A column an existing DB lacks also goes in

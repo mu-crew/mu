@@ -108,7 +108,7 @@ const UNRESOLVED = "<unresolved>";
  * a capture revision is upgradeable in place, so it must not be folded
  * into it (an older schema number is refused before any trigger work).
  */
-export const CAPTURE_VERSION = 9;
+export const CAPTURE_VERSION = 10;
 
 /** Lowest SQLite that mints correct HLCs: `unixepoch('subsec')` arrived
  *  in 3.42; before it the call yields NULL and every op gets a zero-time
@@ -189,12 +189,14 @@ const HLC = `(SELECT printf('%015d.%06d.%s', last_wall, last_counter, machine_id
 
 /** Column list shared by every op INSERT. */
 const OP_COLS =
-  "(hlc, machine_id, group_id, actor, intent, actor_session, actor_anchor, actor_role, entity, key, op, payload, created_at)";
+  "(hlc, machine_id, group_id, actor, intent, actor_session, actor_anchor, actor_role, action_context, entity, key, op, payload, created_at)";
 
 /** The context/identity columns, in OP_COLS order after `hlc`.
  *  `group_id` falls back to a per-op random hex string so the column is
  *  never NULL: an op outside any SDK context is its own group of one,
- *  which is exactly right. */
+ *  which is exactly right. `action_context` is explicit JSON on every
+ *  local op: the scope's canonical context, else the text 'null' (SQL
+ *  NULL is reserved for ops from a source that predates the column). */
 const OP_CTX_VALUES = `
   (SELECT machine_id FROM machine_identity WHERE id = 1),
   COALESCE((SELECT group_id FROM op_ctx WHERE id = 1), lower(hex(randomblob(8)))),
@@ -202,7 +204,8 @@ const OP_CTX_VALUES = `
   (SELECT intent FROM op_ctx WHERE id = 1),
   (SELECT actor_session FROM op_ctx WHERE id = 1),
   (SELECT actor_anchor FROM op_ctx WHERE id = 1),
-  (SELECT actor_role FROM op_ctx WHERE id = 1)`;
+  (SELECT actor_role FROM op_ctx WHERE id = 1),
+  COALESCE((SELECT action_context FROM op_ctx WHERE id = 1), 'null')`;
 
 /** ISO-8601 wall time, matching what the SDK writes elsewhere.
  *  Advisory only — `hlc` is the ordering key, this is for humans. */
@@ -261,13 +264,31 @@ const taskKey = (idExpr: string): string => `COALESCE(
  *  twice per column, so each added column doubled every UPDATE trigger
  *  (two columns took _cap_tasks_upd from 274 KB to 1.09 MB, and every `mu`
  *  process parses it on open). */
-function changedPayload(cols: readonly string[]): string {
-  const rows = cols.map(
-    (col, i) =>
-      `${i === 0 ? "SELECT" : "UNION ALL SELECT"} '${col}'${i === 0 ? " AS k" : ""}, NEW.${col}${i === 0 ? " AS v" : ""} WHERE NEW.${col} IS NOT OLD.${col}`,
-  );
+function changedPayload(
+  cols: readonly string[],
+  extra: readonly { key: string; value: string; when: string }[] = [],
+): string {
+  const rows = [
+    ...cols.map(
+      (col, i) =>
+        `${i === 0 ? "SELECT" : "UNION ALL SELECT"} '${col}'${i === 0 ? " AS k" : ""}, NEW.${col}${i === 0 ? " AS v" : ""} WHERE NEW.${col} IS NOT OLD.${col}`,
+    ),
+    ...extra.map((x) => `UNION ALL SELECT '${x.key}', ${x.value} WHERE ${x.when}`),
+  ];
   return `(SELECT json_group_object(k, v) FROM (${rows.join("\n      ")}))`;
 }
+
+/** #20: the claimant's workstream, beside `owner_id`, on a `task.claim` that
+ *  hands the task to an agent. History only (not a fold input, not peer
+ *  ownership); `--self`, a release, a raw owner write and a same-owner no-op
+ *  add nothing. */
+const CLAIM_AGENT_WORKSTREAM = {
+  key: "agent_workstream",
+  value: `(SELECT w.name FROM agents a JOIN workstreams w ON w.id = a.workstream_id
+                WHERE a.id = NEW.owner_id)`,
+  when: `(SELECT intent FROM op_ctx WHERE id = 1) = 'task.claim'
+        AND NEW.owner_id IS NOT NULL AND NEW.owner_id IS NOT OLD.owner_id`,
+} as const;
 
 /** Whole-row payload for an INSERT: an insert changes every column by
  *  definition, so there is nothing to diff against. */
@@ -374,6 +395,9 @@ const CAPTURED_COLUMNS = {
   task_notes: ["author", "content", "created_at", "kind"],
   task_edges: ["created_at"],
   checks: ["checker", "brief", "verdict", "state", "created_at", "updated_at"],
+  // Typed records: the put's payload is json(body_json), whole (typedRecordTriggers).
+  decision_sets: ["body_json"],
+  landing_receipts: ["body_json"],
 } as const satisfies Record<(typeof PORTABLE_TABLES)[number], readonly string[]>;
 
 /** Columns that make up (or resolve to) each table's natural key.
@@ -397,6 +421,10 @@ const KEY_COLUMNS = {
   task_notes: ["id", "task_id"],
   task_edges: ["from_task_id", "to_task_id"],
   checks: ["id", "task_id"],
+  // The full composite primary key (WITHOUT ROWID: there is no rowid). Typed rows are
+  // immutable altogether: typedRecordTriggers refuses any UPDATE, not only of these.
+  decision_sets: ["goal_key", "decision_id", "hlc"],
+  landing_receipts: ["unit_key", "receipt_id", "hlc"],
 } as const satisfies Record<(typeof PORTABLE_TABLES)[number], readonly string[]>;
 
 /** One stored trigger. `sql` is exactly the text SQLite keeps in
@@ -448,6 +476,11 @@ const INSERT_COLLISION = {
     "SELECT 1 FROM task_edges WHERE (NEW.rowid <> -1 AND rowid = NEW.rowid) OR (from_task_id = NEW.from_task_id AND to_task_id = NEW.to_task_id)",
   // A TEXT primary key: the hidden rowid is a second identity, as for edges.
   checks: "SELECT 1 FROM checks WHERE (NEW.rowid <> -1 AND rowid = NEW.rowid) OR id = NEW.id",
+  // WITHOUT ROWID: the composite primary key is the only identity; never NEW.rowid.
+  decision_sets:
+    "SELECT 1 FROM decision_sets WHERE goal_key = NEW.goal_key AND decision_id = NEW.decision_id AND hlc = NEW.hlc",
+  landing_receipts:
+    "SELECT 1 FROM landing_receipts WHERE unit_key = NEW.unit_key AND receipt_id = NEW.receipt_id AND hlc = NEW.hlc",
 } as const satisfies Record<keyof typeof KEY_COLUMNS, string>;
 
 /** BEFORE INSERT trigger refusing an insert that collides with an existing
@@ -468,9 +501,10 @@ BEGIN
   );
 }
 
-/** The tables whose id is an integer the writer may name (not `checks`,
- *  whose id is a ULID string). */
-type IntIdTable = Exclude<keyof typeof KEY_COLUMNS, "checks">;
+/** The tables whose id is an integer the writer may name. Explicit, not
+ *  "every table but": `checks` has a ULID string id and the typed-record
+ *  tables (WITHOUT ROWID) have no integer id at all. */
+type IntIdTable = "workstreams" | "tasks" | "task_notes" | "task_edges";
 
 /** The id column each table's INSERT guard and id check read. `NEW.rowid`
  *  for task_edges: its key is composite, so the hidden rowid is the id. */
@@ -703,6 +737,96 @@ BEGIN
   );
 }
 
+// ─── Typed records (schema 15) ────────────────────────────────────────
+//
+// decision_sets / landing_receipts hold one row per put OCCURRENCE. The typed
+// writer reserves the occurrence's HLC with `nextHlc` inside its immediate
+// transaction, then inserts the row under the reserved intent. The AFTER
+// INSERT trigger emits exactly one put at that HLC with json(body_json),
+// without ticking the clock again: it refuses a row written under another
+// intent, or with an HLC that is not the one just reserved (or already names
+// an op). Apply, rebuild and forget write under capture suppression with the
+// incoming HLC and emit nothing. Rows are immutable; a delete is refused
+// unless capture is suppressed (`mu db forget`).
+
+/** `[table, entity, intent, scope column, id column]` per typed-record table. */
+const TYPED_RECORDS = [
+  ["decision_sets", "decision", "decision.record", "goal_key", "decision_id"],
+  ["landing_receipts", "landing", "landing.record", "unit_key", "receipt_id"],
+] as const;
+
+/** The most recently minted HLC of this machine (what `nextHlc` just returned). */
+const RESERVED_HLC = `(SELECT printf('%015d.%06d.%s', last_wall, last_counter, machine_id)
+                FROM machine_identity WHERE id = 1)`;
+
+/** The immutability, delete and emit triggers of one typed-record table. */
+function typedRecordTriggers([
+  table,
+  entity,
+  intent,
+  scope,
+  id,
+]: (typeof TYPED_RECORDS)[number]): CaptureTrigger[] {
+  return [
+    trigger(
+      `_cap_${table}_once`,
+      `BEFORE UPDATE ON ${table}
+BEGIN
+  SELECT RAISE(ABORT, 'mu: ${table} rows are immutable: record a new revision instead of changing one.');`,
+    ),
+    trigger(
+      `_cap_${table}_nodelete`,
+      `BEFORE DELETE ON ${table}
+  WHEN ${NOT_APPLYING}
+BEGIN
+  SELECT RAISE(ABORT, 'mu: ${table} rows are typed history: they are never deleted (mu db forget removes a scope).');`,
+    ),
+    emitting(
+      `_cap_${table}_ins`,
+      `AFTER INSERT ON ${table}`,
+      undefined,
+      `SELECT RAISE(ABORT, 'mu: a ${entity} record is written only under intent ${intent}')
+   WHERE (SELECT intent FROM op_ctx WHERE id = 1) IS NOT '${intent}';
+  SELECT RAISE(ABORT, 'mu: a ${entity} record needs the HLC its writer just reserved (nextHlc), unused')
+   WHERE NEW.hlc IS NOT ${RESERVED_HLC}
+      OR EXISTS (SELECT 1 FROM ops WHERE machine_id = (SELECT machine_id FROM machine_identity WHERE id = 1)
+                                    AND hlc = NEW.hlc);
+  INSERT INTO ops ${OP_COLS} VALUES (
+    NEW.hlc,${OP_CTX_VALUES},
+    '${entity}',
+    NEW.${scope} || '#' || NEW.${id},
+    'put',
+    json(NEW.body_json),
+    ${CREATED_AT}
+  );`,
+    ),
+  ];
+}
+
+/** The delegate admission steps that are `delegate-state` history (#18). */
+const DELEGATE_MARK_STATES = ["queued", "starting", "running", "refused"] as const;
+
+/** #18: one machine-local `delegate-state` put per admission step a
+ *  `markDelegate` takes, under the CALL TASK's natural key, so the call
+ *  workstream's latestSeq moves even when `running` changes no task row.
+ *  Only a real state change under the matching `delegate.<state>` intent:
+ *  registration, `finishDelegate`, a rejected CAS (no row changed), a
+ *  metadata-only update and a rollback write nothing. Never synced
+ *  (MACHINE_LOCAL_ENTITIES). */
+const DELEGATE_MARK = emitting(
+  "_cap_delegate_calls_mark",
+  "AFTER UPDATE OF state ON delegate_calls",
+  `NEW.state IS NOT OLD.state
+       AND NEW.state IN (${DELEGATE_MARK_STATES.map((st) => `'${st}'`).join(", ")})
+       AND (SELECT intent FROM op_ctx WHERE id = 1) IS ('delegate.' || NEW.state)`,
+  emitOp(
+    "delegate-state",
+    "put",
+    taskKey("NEW.task_id"),
+    "json_object('call_id', NEW.call_id, 'from', OLD.state, 'to', NEW.state)",
+  ),
+);
+
 /** Every capture trigger, in creation order. Pure. */
 function buildTriggers(): CaptureTrigger[] {
   const wsCols = CAPTURED_COLUMNS.workstreams;
@@ -722,10 +846,12 @@ function buildTriggers(): CaptureTrigger[] {
 
   const intIdTables = ["workstreams", "tasks", "task_notes", "task_edges"] as const;
   const tables = [...intIdTables, "checks"] as const;
+  const typedTables = TYPED_RECORDS.map(([table]) => table);
   return [
-    // natural-key guards (see KEY_COLUMNS)
+    // natural-key guards (see KEY_COLUMNS); typed rows refuse every UPDATE instead
     ...tables.map(keyGuard),
     ...tables.map(insertGuard),
+    ...typedTables.map(insertGuard),
     ...intIdTables.map(positiveIdGuard),
     ...intIdTables.map(hugeIdGuard),
     CHECK_ID_GUARD,
@@ -774,7 +900,7 @@ BEGIN
       "_cap_tasks_upd",
       "AFTER UPDATE ON tasks",
       anyChanged(taskCols),
-      emitOp("task", "put", taskKeyNew, changedPayload(taskCols)),
+      emitOp("task", "put", taskKeyNew, changedPayload(taskCols, [CLAIM_AGENT_WORKSTREAM])),
     ),
     emitting(
       "_cap_tasks_del",
@@ -844,6 +970,10 @@ BEGIN
       undefined,
       emitOp("check", "del", checkKeyOld, "'{}'"),
     ),
+
+    // typed records and delegate admission history (capture rev 10)
+    ...TYPED_RECORDS.flatMap(typedRecordTriggers),
+    DELEGATE_MARK,
   ];
 }
 
@@ -875,7 +1005,8 @@ export const CAPTURE_TRIGGER_DDL = CAPTURE_TRIGGERS.map((t) => `${t.sql};`).join
  * Mirrors the trigger bodies above: every `emitOp` is exactly 3 changes
  * (the `op_ctx.now_ms` UPDATE, the `machine_identity` UPDATE, the ops
  * INSERT), and every workstream/task tombstone also writes 2 stash rows
- * (`DYING_STASH` in, `undieTrigger` out). Change a trigger body and this
+ * (`DYING_STASH` in, `undieTrigger` out). A typed-record put is 1 (the ops
+ * INSERT alone: its writer reserved the HLC). Change a trigger body and this
  * must change too; test/sql-capture.test.ts pins it with cascading
  * deletes.
  */
@@ -883,11 +1014,12 @@ export function captureBookkeepingChanges(db: CaptureDb, groupId: string): numbe
   const row = db
     .prepare(
       `SELECT COUNT(*) AS ops,
-              COALESCE(SUM(op = 'del' AND entity IN ('workstream', 'task')), 0) AS stashed
+              COALESCE(SUM(op = 'del' AND entity IN ('workstream', 'task')), 0) AS stashed,
+              COALESCE(SUM(entity IN ('decision', 'landing')), 0) AS typed
          FROM ops WHERE group_id = ?`,
     )
-    .get(groupId) as { ops: number; stashed: number };
-  return 3 * row.ops + 2 * row.stashed;
+    .get(groupId) as { ops: number; stashed: number; typed: number };
+  return 3 * (row.ops - row.typed) + row.typed + 2 * row.stashed;
 }
 
 // ─── Installation ─────────────────────────────────────────────────────

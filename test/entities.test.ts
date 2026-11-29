@@ -15,6 +15,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   type Db,
   EXPECTED_TABLES,
+  MACHINE_LOCAL_ENTITIES,
   MACHINE_LOCAL_TABLES,
   openDb,
   PORTABLE_TABLES,
@@ -60,7 +61,7 @@ describe("syncability constants", () => {
 
   // Don't trust the constant — ask the DB. A typo'd table name would
   // otherwise sail through every set-comparison above.
-  it("every portable table exists in a fresh v10 DB", () => {
+  it("every portable table exists in a fresh DB", () => {
     const rows = db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all() as Array<{
       name: string;
     }>;
@@ -70,7 +71,7 @@ describe("syncability constants", () => {
     }
   });
 
-  it("every machine-local table exists in a fresh v10 DB", () => {
+  it("every machine-local table exists in a fresh DB", () => {
     const rows = db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all() as Array<{
       name: string;
     }>;
@@ -132,9 +133,29 @@ describe("syncability constants", () => {
           return "an agent message";
         case "check":
           return "a recorded check";
+        case "decision":
+          return "a typed decision revision";
+        case "landing":
+          return "a typed landing receipt";
       }
     };
     expect(SYNCED_ENTITIES.map(describeEntity)).toHaveLength(SYNCED_ENTITIES.length);
+  });
+
+  // Schema 15: the typed records travel, the action journal and a delegate
+  // call's admission history do not. None of the three tables has an FK: a
+  // record or receipt outlives the task, agent or delegate row it names.
+  it("typed records are portable; action_receipts and delegate-state are machine-local", () => {
+    expect(PORTABLE_TABLES).toContain("decision_sets");
+    expect(PORTABLE_TABLES).toContain("landing_receipts");
+    expect(MACHINE_LOCAL_TABLES).toContain("action_receipts");
+    expect(SYNCED_ENTITIES).toContain("decision");
+    expect(SYNCED_ENTITIES).toContain("landing");
+    expect(MACHINE_LOCAL_ENTITIES).toContain("delegate-state");
+    expect(SYNCED_ENTITIES as readonly string[]).not.toContain("delegate-state");
+    for (const t of ["decision_sets", "landing_receipts", "action_receipts"]) {
+      expect(db.prepare(`PRAGMA foreign_key_list(${t})`).all(), t).toEqual([]);
+    }
   });
 
   it("synced entities are singular and lowercase (op-entity naming)", () => {

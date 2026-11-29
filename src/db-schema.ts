@@ -8,6 +8,7 @@
 
 import { CARRIER_JOBS_DDL } from "./db-carrier.js";
 import { CHECKS_DDL } from "./db-checks.js";
+import { ACTION_RECEIPTS_DDL, TYPED_RECORDS_DDL } from "./db-decisions.js";
 import { SPAWN_RECEIPTS_DDL } from "./db-receipts.js";
 import { REMOTE_RECOVERY_DDL } from "./db-recovery.js";
 
@@ -156,20 +157,26 @@ export const ADDED_COLUMNS: readonly (readonly [table: string, column: string, d
   ...["op_ctx", "ops"].flatMap((t) =>
     ["actor_session", "actor_anchor", "actor_role"].map((c) => [t, c, "TEXT"] as const),
   ),
+  // Schema 15: the declared action context behind an op (src/action-context.ts). On ops, SQL
+  // NULL = a source that predates it; JSON 'null' = explicitly none.
+  ["op_ctx", "action_context", "TEXT"],
+  ["ops", "action_context", "TEXT"],
 ];
 
 /** The schema version a fresh DB starts at. v12 adds the kernel columns
  *  (torn_down_at, cwd, base, scored, dispatch_host, kind), task_auto and
  *  the blockers view on top of v11's task substates; v13 adds the loop's
  *  storage (tasks.kind/wave, agents.spawner/host/collected_head and four
- *  machine-local tables); v14 is mu 5's (spec D5). See CHANGELOG.md. */
-export const CURRENT_SCHEMA_VERSION = 14;
+ *  machine-local tables); v14 is mu 5's (spec D5); v15 adds the typed records
+ *  (decision_sets, landing_receipts), action_receipts and action_context
+ *  (sync v3). See CHANGELOG.md. */
+export const CURRENT_SCHEMA_VERSION = 15;
 
 /** mu 4's schema: the state import's source (src/state-import.ts). */
 export const V13 = 13;
 
-/** The lowest schema version `openDb` will accept. There is no upgrade chain:
- *  anything older throws `SchemaTooOldError` (exit 4) and is left
+/** The lowest schema version `openDb` will accept. 14 -> 15 is additive and
+ *  completed in place by upgradeSchema; anything older throws `SchemaTooOldError` (exit 4) and is left
  *  untouched on disk. */
 export const MIN_ACCEPTED_SCHEMA_VERSION = 14;
 
@@ -186,14 +193,17 @@ export const DEFAULT_EFFORT_DAYS = 1;
 
 /** Tables a healthy DB must contain. Single source of truth so
  *  `mu doctor` and any other consumer don't drift. Adding a new table
- *  = one new entry here AND a CREATE TABLE in CURRENT_SCHEMA. Additive
- *  machine-local tables need no version bump: an older mu ignores them
- *  (sync_fingerprints, keep_driving, checks, hook_turns, hook_acks). Sorted; exactly 34 entries. */
+ *  = one new entry here AND a CREATE TABLE in CURRENT_SCHEMA, plus a
+ *  CURRENT_SCHEMA_VERSION bump. Additive machine-local tables need no version
+ *  bump: an older mu ignores them (sync_fingerprints, keep_driving, checks,
+ *  hook_turns, hook_acks). Sorted; exactly 37 entries. */
 export const EXPECTED_TABLES: readonly string[] = [
+  "action_receipts",
   "agent_settles",
   "agents",
   "carrier_jobs",
   "checks",
+  "decision_sets",
   "delegate_calls",
   "effects",
   "hook_acks",
@@ -203,6 +213,7 @@ export const EXPECTED_TABLES: readonly string[] = [
   "hosts",
   "human_needs",
   "keep_driving",
+  "landing_receipts",
   "machine_identity",
   "op_ctx",
   "op_dying",
@@ -243,7 +254,18 @@ export const EXPECTED_TABLES: readonly string[] = [
 /** Op entities that cross machines. Everything else is machine-local.
  *  Readonly tuple (not `string[]`) so `SyncedEntity` is a real union
  *  and downstream code gets compile-time checking, not raw strings. */
-export const SYNCED_ENTITIES = ["workstream", "task", "edge", "note", "message", "check"] as const;
+export const SYNCED_ENTITIES = [
+  "workstream",
+  "task",
+  "edge",
+  "note",
+  "message",
+  "check",
+  // Typed records (schema 15): one whole-record put each, under the reserved intents
+  // `decision.record` / `landing.record`.
+  "decision",
+  "landing",
+] as const;
 
 /** One of the op entities that sync. Derived from the tuple, so
  *  adding an entity is a one-line change with no type to keep in step. */
@@ -276,6 +298,9 @@ export const MACHINE_LOCAL_ENTITIES = [
   "broadcast",
   // A provider host's events (plugins spec D1): acquired, released, abandoned.
   "host",
+  // A delegate call's admission step (queued/starting/running/refused), keyed by the
+  // call task: history that moves the call workstream's latestSeq (capture rev 10).
+  "delegate-state",
 ] as const;
 
 export type MachineLocalEntity = (typeof MACHINE_LOCAL_ENTITIES)[number];
@@ -284,6 +309,8 @@ export type MachineLocalEntity = (typeof MACHINE_LOCAL_ENTITIES)[number];
  *  so their ops ship. Mirrors docs/VOCABULARY.md § portable exactly. */
 export const PORTABLE_TABLES = [
   "checks",
+  "decision_sets",
+  "landing_receipts",
   "task_edges",
   "task_notes",
   "tasks",
@@ -348,6 +375,9 @@ export type PortableTable = (typeof PORTABLE_TABLES)[number];
  *                     No FK, trigger or op: released only after a stop and
  *                     cleanup, a never-launched rollback, or `--abandon-job`;
  *                     rebuild loses it.
+ *    action_receipts  one row per tagged action (`--action-id`): the replay and
+ *                     crash-recovery journal of register, spawn and note
+ *                     (src/db-decisions.ts). No FK; rebuild loses it.
  *    ops              see below — the carrier, not cargo.
  *
  *  `ops` is listed here deliberately rather than omitted. It is not
@@ -363,6 +393,7 @@ export type PortableTable = (typeof PORTABLE_TABLES)[number];
  *  OWNERSHIP DOES NOT SYNC. The deleted db-sync.ts reached the same
  *  conclusion via an `includeOwners` flag; here it is structural. */
 export const MACHINE_LOCAL_TABLES = [
+  "action_receipts",
   "agent_settles",
   "agents",
   "carrier_jobs",
@@ -476,7 +507,7 @@ CREATE VIEW goals AS
      );
 `;
 
-// ─── SCHEMA (v14) ───────────────────────────────────────────────────────
+// ─── SCHEMA (v15) ───────────────────────────────────────────────────────
 //
 // Per docs/architecture/sdk.md § Surrogate-PK and SDK-boundary discipline.
 // Every entity table has:
@@ -524,7 +555,8 @@ CREATE TABLE IF NOT EXISTS op_ctx (
   now_ms   INTEGER NOT NULL DEFAULT 0,
   actor_session TEXT,  -- provenance (src/provenance.ts); also in ADDED_COLUMNS
   actor_anchor  TEXT,
-  actor_role    TEXT   -- 'orchestrator' | 'worker' | 'delegate' | NULL (src/provenance.ts resolveActorRole)
+  actor_role    TEXT,  -- 'orchestrator' | 'worker' | 'delegate' | NULL (src/provenance.ts resolveActorRole)
+  action_context TEXT  -- canonical JSON (src/action-context.ts) or NULL; also in ADDED_COLUMNS
 );
 
 -- op_dying: natural keys of workstream/task rows mid-DELETE, so cascaded
@@ -682,6 +714,7 @@ CREATE TABLE IF NOT EXISTS task_notes (
 
 CREATE INDEX IF NOT EXISTS idx_task_notes_task ON task_notes (task_id);
 ${CHECKS_DDL}
+${TYPED_RECORDS_DDL}
 
 -- task_auto: per-task auto-dispatch state (machine-local, never synced).
 CREATE TABLE IF NOT EXISTS task_auto (
@@ -763,6 +796,7 @@ CREATE TABLE IF NOT EXISTS agent_settles (
 );
 
 ${SPAWN_RECEIPTS_DDL}
+${ACTION_RECEIPTS_DDL}
 -- wait_resumes: the stored condition set of a wait that ended with something
 -- still owed (machine-local; src/wait-resume.ts owns the JSON shape). The
 -- result prints only 'mu wait --resume <id>': the refs (with the run baseline
@@ -1003,6 +1037,7 @@ CREATE TABLE IF NOT EXISTS ops (
   actor_session TEXT,  -- provenance (src/provenance.ts); also in ADDED_COLUMNS
   actor_anchor  TEXT,
   actor_role    TEXT,  -- 'orchestrator' | 'worker' | NULL; also in ADDED_COLUMNS
+  action_context TEXT, -- JSON text ('null' = none); SQL NULL = a legacy source; also in ADDED_COLUMNS
   UNIQUE (machine_id, hlc)
 );
 

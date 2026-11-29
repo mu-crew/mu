@@ -291,6 +291,7 @@ describe("mu sql refuses user transaction control", () => {
       actorSession: null,
       actorAnchor: null,
       actorRole: null,
+      actionContext: null,
       applying: false,
     });
   });

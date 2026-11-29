@@ -53,7 +53,7 @@ const V14 = 14;
 const DEFAULT_LOCK_WAIT_MS = 10 * 60_000;
 
 /** The steps a test can crash before (`onStep`), in order. */
-export type ImportStep = "copy" | "machine-id" | "upgrade" | "check" | "link";
+export type ImportStep = "copy" | "machine-id" | "upgrade" | "check" | "upgrade-current" | "link";
 
 export interface ImportOptions {
   /** The sync folder the unpublished-op check reads; default MU_SYNC_DIR. */
@@ -227,6 +227,10 @@ function convert(
     db.exec("ROLLBACK");
     throw err;
   }
+
+  // 5.4: 14 -> current (additive), while the copy is still unpublished.
+  step("upgrade-current");
+  upgradeSchema(db);
   return { previous, next: currentMachineId(db) ?? next };
 }
 

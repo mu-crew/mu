@@ -244,6 +244,28 @@ describe("db query refuses to write mu's capture bookkeeping", () => {
     expect(ctx()).toEqual(CTX_AT_REST);
   });
 
+  // Schema 15: typed records have one writer each (a reserved HLC and intent), the
+  // action journal only the tagged verbs. A raw write is refused before it runs.
+  it.each([
+    [
+      "decision_sets",
+      "INSERT INTO decision_sets (goal_key, decision_id, hlc, body_json) VALUES ('w/a', 'x', 'h', '{}')",
+    ],
+    [
+      "landing_receipts",
+      "INSERT INTO landing_receipts (unit_key, receipt_id, hlc, body_json) VALUES ('w/a', 'x', 'h', '{}')",
+    ],
+    [
+      "action_receipts",
+      "INSERT INTO action_receipts (action_id, verb, target_key, request_sha, action_context, state, created_at, updated_at) VALUES ('a', 'task.note', 'w/a', 's', 'null', 'done', 'n', 'n')",
+    ],
+  ])("%s is protected", async (table, sql) => {
+    const opsBefore = ops();
+    await expect(cmdDbQuery(db, sql)).rejects.toThrow(new RegExp(`cannot write ${table}`));
+    expect(db.prepare(`SELECT COUNT(*) AS n FROM ${table}`).get()).toEqual({ n: 0 });
+    expect(ops()).toBe(opsBefore);
+  });
+
   // triage_vdb_machine_identity: every capture trigger reads the HLC from
   // machine_identity; a forged id or clock silently unpublishes later ops.
   it.each([
