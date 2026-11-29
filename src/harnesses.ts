@@ -419,15 +419,6 @@ export const HARNESS_TABLE: Readonly<Record<Harness, HarnessRow>> = deepFreeze({
   },
 } satisfies Record<Harness, HarnessRow>);
 
-/**
- * The harnesses mu installs `mu hook stop` for: a Stop hook that can block
- * with a reason the model follows (D7). Muse Code cannot, and pi has its
- * settle nudge.
- */
-export function takesMuStopHook(h: Harness): boolean {
-  return h !== "pi" && HARNESS_TABLE[h].canBlockOnStop;
-}
-
 /** The harness's own hook config file (D6 `hookConfig`), home-relative; undefined: none (pi). */
 export function homeHookConfig(h: Harness): string | undefined {
   if (h === "pi") return undefined;

@@ -9,7 +9,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { insertAgent } from "../src/agents.js";
-import type { HooksPane } from "../src/channels/hooks-pane.js";
 import { type Db, openDb } from "../src/db.js";
 import {
   type AnchorReader,
@@ -21,7 +20,7 @@ import {
   parseHookAnchor,
   parseProcessTable,
 } from "../src/hook-chain.js";
-import { readTurnRecord } from "../src/hook-record.js";
+import { readTurnRecord, recordStop } from "../src/hook-record.js";
 import {
   KEEP_DRIVING_MAX_DEFAULT,
   keepDrivingMax,
@@ -708,20 +707,6 @@ describe("hook-stop: runStopHook", () => {
     expect(waits).toEqual([]);
   });
 
-  /** murmur's report of the worker's pane %41 mid-Stop: session `sid`, run `runs`, still running. */
-  const paneOf = (sid: string | null, runs: number | null): HooksPane => ({
-    state: "working",
-    activity: sid === null ? null : "running",
-    attention: [],
-    sessionId: sid,
-    runCount: runs,
-    updatedAt: 1,
-    blocked: null,
-    error: null,
-    errorAt: null,
-    lastText: null,
-    confirmed: true,
-  });
   const notes = (id: string) =>
     listNotes(db, id, "auth").map((n) => ({ kind: n.kind, content: n.content }));
   const REPORT = 'CLOSE: task=t1 evidence="gate.sh exit 0"\nREPORT:\nVERDICT: REFUTED';
@@ -739,16 +724,54 @@ describe("hook-stop: runStopHook", () => {
     return row.incarnation;
   }
 
+  it("records and allows the Stop if keep-driving throws", async () => {
+    insertAgent(db, { name: "orch", workstream: "auth", paneId: "%41", cli: "claude" });
+    const decision = await runStopHook(
+      db,
+      "claude",
+      stop("s", { last_assistant_message: "answer" }),
+      {},
+      {
+        ...deps(),
+        wait: async () => {
+          throw new Error("broken wait");
+        },
+      },
+    );
+    expect(decision).toMatchObject({ decision: "allow" });
+    expect(readTurnRecord(db, { paneId: "%41", identity: null })).toMatchObject({
+      turns: 1,
+      lastText: "answer",
+    });
+  });
+
+  it.each([undefined, "other"])(
+    "leaves CLOSE to the wait when the recorder has %s instead of this session",
+    async (session) => {
+      await hooksWorker();
+      if (session !== undefined)
+        recordStop(db, { paneId: "%41", identity: null }, { session_id: session });
+      db.exec(
+        "CREATE TEMP TRIGGER skip_record BEFORE INSERT ON hook_turns BEGIN SELECT RAISE(IGNORE); END",
+      );
+      const decision = await runStopHook(
+        db,
+        "claude",
+        stop("w-s1", { last_assistant_message: REPORT }),
+        {},
+        deps({ agent_name: "w1", orchestrator: false }),
+      );
+      expect(decision).toMatchObject({
+        decision: "allow",
+        why: expect.stringContaining("no recorded turn in this session; the wait applies it"),
+      });
+      expect(getTask(db, "t1", "auth")?.status).toBe("IN_PROGRESS");
+    },
+  );
+
   it("a worker whose turn ends with a CLOSE block for its task: the hook applies it once, the report kept", async () => {
     const agentId = await hooksWorker();
-    const reads: string[] = [];
-    const worker = {
-      ...deps({ agent_name: "w1", orchestrator: false }),
-      readPane: async (pane: string) => {
-        reads.push(pane);
-        return paneOf("w-s1", 3);
-      },
-    };
+    const worker = deps({ agent_name: "w1", orchestrator: false });
     const d = await runStopHook(
       db,
       "claude",
@@ -760,7 +783,6 @@ describe("hook-stop: runStopHook", () => {
     expect(d.decision === "allow" && d.why).toContain("CLOSE block for t1: applied (t1 closed)");
     // No block: the report stays the turn's last text, and no `continued` is written.
     expect(events).toEqual([]);
-    expect(reads).toEqual([]);
     expect(readTurnRecord(db, { paneId: "%41", identity: null })?.turns).toBe(1);
     expect(getTask(db, "t1", "auth")?.status).toBe("CLOSED");
     expect(notes("t1")).toEqual([
@@ -819,10 +841,7 @@ describe("hook-stop: runStopHook", () => {
       "claude",
       stop("w-s1", { last_assistant_message: REPORT }),
       {},
-      {
-        ...deps({ agent_name: "w1", orchestrator: false }),
-        readPane: async () => paneOf("w-s1", 1),
-      },
+      deps({ agent_name: "w1", orchestrator: false }),
     );
     expect(d).toMatchObject({ decision: "allow" });
     expect(notes("t1")).toHaveLength(2);
@@ -830,10 +849,7 @@ describe("hook-stop: runStopHook", () => {
 
   it("the turn a close nudge resumed may end with the block: the hook applies it then", async () => {
     await hooksWorker();
-    const worker = {
-      ...deps({ agent_name: "w1", orchestrator: false }),
-      readPane: async () => paneOf("w-s1", 1),
-    };
+    const worker = deps({ agent_name: "w1", orchestrator: false });
     const n = await runStopHook(db, "claude", stop("w-s1"), {}, worker);
     expect(n).toMatchObject({ decision: "block", why: "close" });
     const d = await runStopHook(
@@ -858,10 +874,7 @@ describe("hook-stop: runStopHook", () => {
       "claude",
       stop("w2-s1", { last_assistant_message: REPORT.replace("t1", "t2") }),
       {},
-      {
-        ...deps({ agent_name: "w2", orchestrator: false }),
-        readPane: async () => paneOf("w2-s1", 1),
-      },
+      deps({ agent_name: "w2", orchestrator: false }),
     );
     expect(legacy.decision === "allow" && legacy.why).toContain("not a local hooks agent");
     expect(getTask(db, "t1", "auth")?.status).toBe("IN_PROGRESS");
@@ -878,10 +891,7 @@ describe("hook-stop: runStopHook", () => {
       "claude",
       stop("w-s2", { last_assistant_message: other }),
       {},
-      {
-        ...deps({ agent_name: "w1", orchestrator: false }),
-        readPane: async () => paneOf("w-s2", 1),
-      },
+      deps({ agent_name: "w1", orchestrator: false }),
     );
     expect(n).toMatchObject({ decision: "block", why: "close" });
     expect(getTask(db, "t1", "auth")?.status).toBe("IN_PROGRESS");

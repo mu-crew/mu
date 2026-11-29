@@ -38,7 +38,6 @@ import { existsSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { getAgent } from "./agents.js";
-import type { HooksPane } from "./channels/hooks-pane.js";
 import { writeMuEvent } from "./channels/index.js";
 import { applySettledClose, parseCloseBlock } from "./close-block.js";
 import type { Db } from "./db.js";
@@ -106,8 +105,6 @@ export interface StopHookDeps {
   wait?: (caller: string, timeoutS: number) => Promise<StopWaitOutcome>;
   /** `murmur hook mu --pane <pane>`; true when murmur took the event. */
   writeEvent?: (paneId: string, event: Record<string, unknown>) => Promise<boolean>;
-  /** `murmur pane <pane> --json` after a drain (undefined: murmur did not answer). */
-  readPane?: (paneId: string) => Promise<HooksPane | undefined>;
   /** SKILL.md's text, for the keep-driving rule. */
   skillMd?: () => string | undefined;
   now?: () => Date;
@@ -327,18 +324,20 @@ export async function runStopHook(
   });
   if (!who.ok) return { decision: "allow", why: `not a mu pane agent (${who.reason})` };
   const agent = who.agent;
-  const now = (deps.now ?? (() => new Date()))();
-  const key = p.sessionId ?? `agent:${agent.workstream}/${agent.name}`;
-  const state = readKeepDriving(db, key);
-  // A turn the user started (not one a block resumed) is a prompt: it resets the cap.
-  if (p.resumed === false && state.emptyBlocks > 0) {
-    state.emptyBlocks = 0;
-    writeKeepDriving(db, key, state, now);
-  }
-  let decision: StopDecision =
-    env.MU_NUDGE === "0"
-      ? { decision: "allow", why: "MU_NUDGE=0" }
-      : agent.orchestrator
+  let decision: StopDecision | undefined;
+  try {
+    if (env.MU_NUDGE === "0") {
+      decision = { decision: "allow", why: "MU_NUDGE=0" };
+    } else {
+      const now = (deps.now ?? (() => new Date()))();
+      const key = p.sessionId ?? `agent:${agent.workstream}/${agent.name}`;
+      const state = readKeepDriving(db, key);
+      // A turn the user started (not one a block resumed) resets the cap.
+      if (p.resumed === false && state.emptyBlocks > 0) {
+        state.emptyBlocks = 0;
+        writeKeepDriving(db, key, state, now);
+      }
+      decision = agent.orchestrator
         ? await orchestratorStop(
             db,
             agent,
@@ -350,15 +349,23 @@ export async function runStopHook(
             now,
           )
         : await workerStop(db, agent, key, state, now, p);
-  try {
-    const row = getAgent(db, agent.name, agent.workstream);
-    if (row !== undefined) {
-      recordStop(db, { paneId: row.paneId, identity: row.paneIdentity ?? null }, payload, {
-        settled: decision.decision === "allow",
-      });
     }
-  } catch {
-    /* recording must not change the Stop decision */
+  } catch (err) {
+    return {
+      decision: "allow",
+      why: `failed: ${err instanceof Error ? err.message : String(err)}`,
+    };
+  } finally {
+    try {
+      const row = getAgent(db, agent.name, agent.workstream);
+      if (row !== undefined) {
+        recordStop(db, { paneId: row.paneId, identity: row.paneIdentity ?? null }, payload, {
+          settled: decision?.decision !== "block",
+        });
+      }
+    } catch {
+      /* recording must not change the Stop decision */
+    }
   }
   if (decision.decision === "allow" && decision.why === "close-block") {
     const applied = await applyStopClose(db, agent, p);

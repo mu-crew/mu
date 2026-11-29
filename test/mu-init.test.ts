@@ -110,7 +110,12 @@ describe("mu init: hook entries", () => {
     });
     write([".cursor", "hooks.json"], {
       version: 1,
-      hooks: { stop: [{ command: "muzzle hook cursor" }] },
+      hooks: {
+        stop: [{ command: "muzzle hook cursor" }],
+        afterAgentResponse: [
+          { command: "mu hook record cursor-agent || true", timeout: 600, loop_limit: null },
+        ],
+      },
     });
     const muse = {
       hooks: { Stop: [{ hooks: [{ type: "command", command: "murmur hook muse" }] }] },
@@ -160,9 +165,7 @@ describe("mu init: hook entries", () => {
     expect(json(".cursor", "hooks.json")).toEqual({
       version: 1,
       hooks: {
-        afterAgentResponse: [
-          { command: "mu hook record cursor-agent || true", timeout: 600, loop_limit: null },
-        ],
+        afterAgentResponse: [{ command: "mu hook record cursor-agent || true", timeout: 5 }],
         stop: [
           { command: "muzzle hook cursor" },
           { command: muHookCommand("cursor-agent"), timeout: 600, loop_limit: null },
@@ -203,6 +206,24 @@ describe("mu init: hook entries", () => {
     expect(caps?.harnesses.codex.muHooks).toBe(true);
     expect(caps?.harnesses["cursor-agent"].muHooks).toBe(true);
     expect(caps?.harnesses.muse.muHooks).toBe(true);
+  });
+
+  it("the host probe requires cursor Stop and afterAgentResponse on their own events", () => {
+    const stop = { command: "mu hook stop cursor-agent" };
+    const response = { command: "mu hook record cursor-agent" };
+    for (const [hooks, expected] of [
+      [{ stop: [stop] }, false],
+      [{ afterAgentResponse: [response] }, false],
+      [{ stop: [stop, response], afterAgentResponse: [] }, false],
+      [{ stop: [stop], afterAgentResponse: [response] }, true],
+    ] as const) {
+      write([".cursor", "hooks.json"], { version: 1, hooks });
+      const out = execFileSync("/bin/sh", ["-c", harnessProbeScript()], {
+        env: { HOME: home, PATH: "/usr/bin:/bin" },
+        encoding: "utf8",
+      });
+      expect(parseHarnessProbe(out, "sh")?.harnesses["cursor-agent"].muHooks).toBe(expected);
+    }
   });
 
   it("adds none beside an entry mu did not write that already runs mu hook stop", () => {

@@ -9,7 +9,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
-  parseHooksPane,
   setMurmurHookRunnerForTests,
   setMurmurPaneRunnerForTests,
 } from "../src/channels/hooks-pane.js";
@@ -677,7 +676,6 @@ describe("mu agent send --interrupt, --fresh, --wait and mu agent abort on hooks
             }
           : null,
       env: {},
-      readPane: async (pane) => parseHooksPane((await fake.pane(pane)) ?? ""),
     };
     let decision: StopDecision | undefined;
     let reads = 0;

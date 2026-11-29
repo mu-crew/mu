@@ -315,6 +315,8 @@ export type PortableTable = (typeof PORTABLE_TABLES)[number];
                      Rebuild cannot restore it (UNREBUILDABLE_TABLES).
  *    keep_driving     per harness session, the Stop hook's consecutive empty
  *                     blocks and whether its close nudge fired (src/hook-stop.ts).
+ *    hook_turns       per pane and server, the last harness session, settled
+ *                     turns, and assistant text. Rebuild cannot restore it.
  *    agent_settles    settled runs already applied (settle replay).
  *    host_profiles    ssh-free command templates per remote host.
  *    plugins          the user's registered plugins: argv and declared seams (spec D14).
@@ -801,17 +803,20 @@ CREATE TABLE IF NOT EXISTS wait_action_receipts (
 -- Machine-local, additive at schema 14. Stop counts only allowed turns;
 -- cursor text can precede or follow its Stop, paired by generation id.
 CREATE TABLE IF NOT EXISTS hook_turns (
-  pane_id TEXT PRIMARY KEY,
+  pane_id TEXT NOT NULL,
   identity TEXT,
   session_id TEXT NOT NULL,
   turns INTEGER NOT NULL DEFAULT 0 CHECK (turns >= 0),
   last_text TEXT,
   last_text_turn INTEGER,
   generation_id TEXT,
+  generation_settled INTEGER NOT NULL DEFAULT 0 CHECK (generation_settled IN (0, 1)),
   pending_generation_id TEXT,
   pending_text TEXT,
   updated_at INTEGER NOT NULL
 );
+CREATE UNIQUE INDEX IF NOT EXISTS hook_turns_pane_identity
+  ON hook_turns (pane_id, COALESCE(identity, ''));
 
 -- keep_driving: per harness session, what \`mu hook stop\` has done
 -- (machine-local; src/hook-stop.ts). empty_blocks counts the consecutive

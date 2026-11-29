@@ -69,8 +69,8 @@ function stopEvent(h: Harness): string {
 
 /** The handler `init` writes. cursor's own cap on stop follow-ups (`loop_limit`)
  *  is lifted: mu caps its own blocks (`MU_KEEP_DRIVING_MAX`). */
-function muHandler(h: Harness): Record<string, unknown> {
-  const command = muHookCommand(h);
+function muHandler(h: Harness, event: string, command: string): Record<string, unknown> {
+  if (event === "afterAgentResponse") return { command, timeout: 5 };
   return hookShape(h) === "flat"
     ? { command, timeout: STOP_HOOK_TIMEOUT_S, loop_limit: null }
     : { type: "command", command, timeout: STOP_HOOK_TIMEOUT_S };
@@ -159,14 +159,15 @@ function planHookEvent(h: Harness, root: Json, event: string, command: string): 
       entries.splice(entries.indexOf(group), 1);
   }
 
+  const handler = muHandler(h, event, command);
   if (kept !== undefined) {
-    const want = { ...muHandler(h), command };
-    if (Object.entries(want).some(([k, v]) => kept[k] !== v)) {
-      Object.assign(kept, want);
+    const oldLoopLimit = event === "afterAgentResponse" && "loop_limit" in kept;
+    if (oldLoopLimit || Object.entries(handler).some(([k, v]) => kept[k] !== v)) {
+      Object.assign(kept, handler);
+      if (oldLoopLimit) delete kept.loop_limit;
       plan.changes.push(`updated ${event}`);
     }
   } else if (plan.foreign === undefined) {
-    const handler = { ...muHandler(h), command };
     entries.push(shape === "flat" ? handler : { hooks: [handler] });
     plan.changes.push(`added ${event}`);
   }

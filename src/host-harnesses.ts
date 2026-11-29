@@ -118,6 +118,22 @@ function commandRe(words: string, h: Harness): string {
   return `${words.split(" ").join("[[:space:]]+")}[[:space:]]+${h}([^A-Za-z0-9_.-]|$)`;
 }
 
+/** Cursor uses flat arrays of handlers. Match each command inside its event's
+ * array, allowing escaped JSON strings and both compact and multiline files. */
+const CURSOR_MU_HOOKS = String.raw`
+  { config = config $0 "\n" }
+  function entry(event, verb, pattern, handlers) {
+    pattern = "\"" event "\"[[:space:]]*:[[:space:]]*\\["
+    if (!match(config, pattern)) return 0
+    handlers = substr(config, RSTART + RLENGTH)
+    if (!match(handlers, /^([^]"]|"([^"\\]|\\.)*")*]/)) return 0
+    pattern = "\"command\"[[:space:]]*:[[:space:]]*\"([^\"\\\\]|\\\\.)*"
+    pattern = pattern "mu[[:space:]]+hook[[:space:]]+" verb "[[:space:]]+cursor-agent([^A-Za-z0-9_.-]|$)"
+    return substr(handlers, 1, RLENGTH) ~ pattern
+  }
+  END { exit !(entry("stop", "stop") && entry("afterAgentResponse", "record")) }
+`;
+
 /**
  * `cfg` (home-relative) as a word for the remote shell: under `$HOME`, or
  * under the harness's variable when that shell sets it non-empty, as the
@@ -151,9 +167,9 @@ export function harnessProbeScript(): string {
       `m=0; grep -Eq ${shellQuote(commandRe("murmur hook", h))} ${file} 2>/dev/null && m=1`,
     );
     lines.push(
-      h !== "pi"
-        ? `u=0; grep -Eq ${shellQuote(`(^|[^A-Za-z0-9_.-])${commandRe("mu hook (stop|record)", h)}`)} ${file} 2>/dev/null && u=1`
-        : "u=-",
+      h === "cursor-agent"
+        ? `u=0; awk ${shellQuote(CURSOR_MU_HOOKS)} ${file} 2>/dev/null && u=1`
+        : `u=0; grep -Eq ${shellQuote(`(^|[^A-Za-z0-9_.-])${commandRe("mu hook (stop|record)", h)}`)} ${file} 2>/dev/null && u=1`,
     );
     lines.push(`printf '${MARK} %s %s %s %s\\n' ${shellQuote(h)} "$m" "$u" "$p"`);
     // Only where codex runs: a host without it has no trust to report.
@@ -257,7 +273,11 @@ export function hooksStep(caps: HostCapabilities): { step: HostCheckStep; warnin
         `${h}: its config.toml records no trusted hook (no \`trusted_hash\` under [hooks.state]), so codex likely skips murmur's hooks: a worker would sit at a "Hooks need review" dialog and report no state. Fix: on the host run \`codex\` once in a terminal and trust them at its review (or with /hooks). mu cannot check each hook's trust, only that some exists`,
       );
     }
-    if (p.muHooks === false) {
+    if (p.muHooks === false && h === "cursor-agent") {
+      warnings.push(
+        `${h}: missing a mu Stop or afterAgentResponse entry in ${cfg}; run mu init on the host`,
+      );
+    } else if (p.muHooks === false) {
       const verb = h === "muse" ? "record" : "stop";
       const detail =
         h === "muse"

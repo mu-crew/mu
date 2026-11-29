@@ -88,14 +88,41 @@ describe("hook turn recorder", () => {
     recordStop(db, key, { session_id: "new", generation_id: "different" });
     expect(readTurnRecord(db, key)).toMatchObject({ turns: 1, lastText: null });
   });
-  it("a recycled pane on a different server starts a fresh record", () => {
-    recordStop(db, key, { session_id: "s", last_assistant_message: "old" });
-    recordStop(db, { ...key, identity: "b" }, { session_id: "s" });
-    expect(readTurnRecord(db, { ...key, identity: "b" })).toMatchObject({
+  it("two servers can both record their own %3 pane", () => {
+    const a = { paneId: "%3", identity: "a" };
+    const b = { paneId: "%3", identity: "b" };
+    recordStop(db, a, { session_id: "s-a", last_assistant_message: "answer a" });
+    recordStop(db, b, { session_id: "s-b", last_assistant_message: "answer b" });
+    recordStop(db, a, { session_id: "s-a" });
+    expect(readTurnRecord(db, a)).toMatchObject({
+      sessionId: "s-a",
+      turns: 2,
+      lastText: "answer a",
+    });
+    expect(readTurnRecord(db, b)).toMatchObject({
+      sessionId: "s-b",
       turns: 1,
-      lastText: null,
+      lastText: "answer b",
     });
   });
+
+  it("a null identity writes a new session into the row it read", () => {
+    recordStop(db, key, { session_id: "s" });
+    recordStop(db, { ...key, identity: null }, { session_id: "new" });
+    expect(readTurnRecord(db, key)).toMatchObject({ sessionId: "new", turns: 1 });
+  });
+
+  it("late cursor text from a blocked Stop does not belong to the last settled turn", () => {
+    recordStop(db, key, { session_id: "s" });
+    recordStop(db, key, fixtures.cursorStop, { settled: false });
+    recordText(db, key, fixtures.cursorText);
+    expect(readTurnRecord(db, key)).toMatchObject({
+      turns: 1,
+      lastText: "cursor answer",
+      lastTextTurn: null,
+    });
+  });
+
   it("writes fail silently on an unavailable table", () => {
     db.exec("DROP TABLE hook_turns");
     expect(() => recordStop(db, key, { session_id: "s" })).not.toThrow();

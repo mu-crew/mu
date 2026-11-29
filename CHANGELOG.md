@@ -17,6 +17,7 @@ Older releases, one file per major: [5](docs/history/CHANGELOG-5.md),
 
 - `MuxBackend.paneProgram()` exposes the winning OSC 7501 record on vtmux and Rex: state, blocked kind, decoded message and report time. mu returns the full message and accepts vtmux timestamps in seconds or milliseconds. `paneStatus()` keeps its existing classification and backend precedence through this reader.
 - The Stop hook records session id, settled-turn count and last assistant text in the machine-local `hook_turns` table (additive at schema 14). Blocked Stops update text without counting a settled turn; CLOSE uses the count after the allowed Stop. `mu init` installs `mu hook record muse || true` on muse's `Stop` and `mu hook record cursor-agent || true` on `afterAgentResponse`; cursor text is paired with Stop by `generation_id` in either arrival order. The record-only verb is silent and never blocks a turn.
+- The Stop hook records session id, settled-turn count and last assistant text in the machine-local `hook_turns` table, keyed by pane and mux server (additive at schema 14). Blocked Stops update text without counting a settled turn; CLOSE uses the count after the allowed Stop. `mu init` installs `mu hook record muse || true` on muse's `Stop` and `mu hook record cursor-agent || true` on `afterAgentResponse`; cursor text is paired with Stop by `generation_id` in either arrival order. `mu host check` checks both cursor hook entries. The record-only verb is silent and never blocks a turn.
 
 ### Fixed
 
