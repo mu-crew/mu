@@ -17,6 +17,7 @@ import type { ObservedAgent } from "../agents/observe.js";
 import { getCarrierJobByAgent } from "../carrier-jobs.js";
 import type { Db } from "../db.js";
 import { harnessOfCli } from "../harnesses.js";
+import { sendField } from "../hook-record.js";
 import { agentJobRef, readingWithLiveness } from "../jobs/kinds.js";
 import { viewOwned } from "../jobs/view.js";
 import {
@@ -100,8 +101,7 @@ function lastSend(db: Db, agent: ObservedAgent, row: AgentFacts): LastSend | nul
     | { payload: string }
     | undefined;
   if (hit === undefined) return null;
-  const field = (k: string): string | undefined =>
-    new RegExp(`[ (]${k}=([^ ,)]+)`).exec(hit.payload)?.[1];
+  const field = (k: string): string | undefined => sendField(hit.payload, k);
   const at = Date.parse(field("at") ?? "");
   if (Number.isNaN(at)) return null;
   const ack = field("ack");

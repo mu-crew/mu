@@ -28,7 +28,7 @@ import { savedIdentity } from "./agents/task-spawn.js";
 import { MAX_AGENT_NAME_LEN } from "./agents.js";
 import { newMsgId } from "./channels/index.js";
 import type { Db } from "./db.js";
-import { clearErrorAck, writeErrorAck } from "./hook-record.js";
+import { clearErrorAck, errorAnswered, readErrorMark, writeErrorAck } from "./hook-record.js";
 import { taskRevision } from "./revision.js";
 import { localMachineId } from "./segments.js";
 import { type AutoConfig, autoPermitted, getAutoConfig } from "./task-auto.js";
@@ -440,6 +440,14 @@ export function reserveRetry(
   }
 }
 
+function readErrorMarkOrNone(db: Db, key: Parameters<typeof readErrorMark>[1]) {
+  try {
+    return readErrorMark(db, key);
+  } catch {
+    return undefined;
+  }
+}
+
 function reserveRetryTx(db: Db, workstream: string, task: string, target: RetryTarget): PlanResult {
   return db
     .transaction((): PlanResult => {
@@ -468,6 +476,17 @@ function reserveRetryTx(db: Db, workstream: string, task: string, target: RetryT
         (receipt.runs === null || target.errorRuns <= receipt.runs)
       ) {
         return refuse("changed", `${task}: that error was already answered`);
+      }
+      // hooks: the mark IS the guard (no run count names a failed turn). Read inside this
+      // transaction, so a second `mu next` that read the pane before the first one marked it
+      // and sent finds the mark and refuses, never charging or pasting the same failure twice.
+      if (target.errorAt !== undefined) {
+        const key = agentPaneKey(db, agent.incarnation);
+        // An unreadable table is no mark: the write below then fails and refuses (`no-ack`).
+        const mark = key === undefined ? undefined : readErrorMarkOrNone(db, key);
+        if (mark !== undefined && errorAnswered(mark, target.errorAt, target.errorRuns)) {
+          return refuse("changed", `${task}: that error was already answered`);
+        }
       }
       const row = db.prepare("SELECT status, owner_id FROM tasks WHERE id = ?").get(taskId) as {
         status: string;

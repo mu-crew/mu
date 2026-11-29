@@ -111,8 +111,9 @@ export interface ChannelTarget {
 }
 
 /**
- * What a remote worker's node reported on one read (`murmur pane --remote
- * <key> --json`), after its events were relayed into the local pane's inbox.
+ * What a remote worker's node reports on one read. No read produces it today: the remote
+ * design (ut-hooks-osc u6) is not built, so every remote read is `ok: false`
+ * (`REMOTE_HOOKS_UNSUPPORTED`). The shape is the one the u6 read will fill.
  */
 export interface RemoteSnapshot {
   /** The worker's state word (`working`, `idle`, `blocked`, ...); null: nothing claimed the key. */
@@ -158,21 +159,19 @@ export type RemoteReadResult =
   | { ok: false; reason: string };
 
 /**
- * Reads a remote hook harness worker's state on its node through the host
- * profile's `exec` template and relays the events it applied into the local
- * (ssh or carrier) pane's inbox with `murmur hook mu --pane` (spec D11). One
- * exec per read, so only a wait, a collect and a send gate read: never an ack
- * poll.
+ * Reads a remote hook harness worker's state on its node (spec D11). Until the remote design
+ * (ut-hooks-osc u6) lands it reads nothing: every `read` fails with
+ * `REMOTE_HOOKS_UNSUPPORTED`, so a wait, a collect and a send gate on a remote worker refuse
+ * and say why, and mu calls no murmur. The later read is one exec per read through the host
+ * profile's `exec` template: only a wait, a collect and a send gate read, never an ack poll.
  */
 export interface RemoteReader {
   readonly host: string;
   readonly key: string;
   /**
-   * Read now, or reuse a successful read younger than `maxAgeMs`. `write`
-   * first records one of mu's own events on the node (`murmur hook mu
-   * --remote`, an interrupt it sent) in the same exec. `budgetMs` caps both
-   * the wait for the node's read lock and the exec (an advisory read that
-   * must not outlive its caller).
+   * Read now, or reuse a successful read younger than `maxAgeMs`. `write` is an event of
+   * mu's own (an interrupt it sent) for the node to record in the same exec. `budgetMs` caps
+   * the read (an advisory read that must not outlive its caller).
    */
   read(opts?: {
     maxAgeMs?: number;

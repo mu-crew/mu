@@ -23,7 +23,7 @@ import {
   resetCommandResolverForTests,
   setCommandResolverForTests,
 } from "../src/agents.js";
-import { readAttempt } from "../src/auto-attempt.js";
+import { readAttempt, reserveRetry } from "../src/auto-attempt.js";
 import { hooksTurnFailure } from "../src/channels/index.js";
 import { type Db, openDb } from "../src/db.js";
 import { writeErrorAck } from "../src/hook-record.js";
@@ -280,6 +280,28 @@ describe("the executor on hooks: dispatch, an in-place retry per verified turn_f
     expect(runsOf("a")).toBe(1);
     expect(receiptOf("a", "auto:2")).toBeUndefined();
     expect(fake.submitted).toHaveLength(1);
+  });
+
+  it("a second reserveRetry for the same error is refused by the reservation itself: one charge, one paste", async () => {
+    task("a", "claude");
+    fake.emit("session_start", { source: "startup" });
+    await run();
+    failTurn();
+    const failedAt = fake.errorAt();
+    expect(kinds(await run())).toEqual(["retry:a"]);
+    expect(runsOf("a")).toBe(2);
+    // A second `mu next` read the same record before the first one marked it: it asks again.
+    const agent = getAgent(db, "a-1", "d") ?? expect.fail("no worker");
+    const again = reserveRetry(db, "d", "a", {
+      agent: { incarnation: agent.incarnation, paneId: agent.paneId, name: "a-1" },
+      pi: null,
+      errorRuns: 0,
+      errorAt: failedAt,
+    });
+    expect(again).toMatchObject({ ok: false, code: "changed" });
+    expect(runsOf("a")).toBe(2);
+    expect(receiptOf("a", "auto:3")).toBeUndefined();
+    expect(fake.submitted).toHaveLength(2);
   });
 
   it("a send that fails before the paste takes the acknowledgement back: the next scan retries the same failure", async () => {

@@ -97,6 +97,7 @@ import {
   carrierViewOf,
   isCommandGate,
   JobSpecUnsupportedError,
+  onHooksChannel,
   refuseCarrierViewMux,
   refuseUnhonoured,
   requireHostSpawn,
@@ -159,10 +160,7 @@ async function refuse(
   if (speaksMuCtl(cli, command)) return { channel: "ctl", ctl: true, hooks: false };
   // Only a hook harness emits the hooks a remote `hooks` channel reads (as a template spawn).
   const harness = harnessOfCli(cli, command);
-  return harness !== undefined &&
-    harness !== "pi" &&
-    mux.anchorsPanes &&
-    mux.pasteToPane !== undefined
+  return onHooksChannel(mux, harness)
     ? { channel: "hooks", ctl: false, hooks: true }
     : { channel: "mux", ctl: false, hooks: false };
 }

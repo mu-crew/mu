@@ -109,6 +109,7 @@ import {
 import {
   admitRemoteSpawn,
   isCommandGate,
+  onHooksChannel,
   pluginKindOf,
   refuseRemoteSpawnMux,
   requireHostSpawn,
@@ -838,9 +839,7 @@ async function spawnPreparedAgent(
         // A remote hook harness worker is on `hooks` where the local pane is
         // one mu pastes into and murmur can relay to (tmux); elsewhere it stays on `mux`.
         const hooksKey =
-          remoteKey !== undefined && mux.anchorsPanes && mux.pasteToPane !== undefined
-            ? remoteKey
-            : undefined;
+          remoteKey !== undefined && onHooksChannel(mux, harness) ? remoteKey : undefined;
         // The pi fallback (spec D15): a local pi on tmux, asked for with MU_PI_CHANNEL=hooks,
         // is on `hooks`. Its pane gets the variable too, so murmur's pi extension writes
         // inbox events and never opens its store. mu's extension still serves ctl (the
@@ -967,12 +966,7 @@ async function spawnPreparedAgent(
           reservation: carrier?.token,
           // A hook harness on a backend that anchors and pastes (tmux) is on `hooks`:
           // locally, or remotely with its remote key (spec D11).
-          hooks:
-            (!profile || hooksKey !== undefined) &&
-            mux.anchorsPanes &&
-            mux.pasteToPane !== undefined &&
-            harness !== undefined &&
-            harness !== "pi",
+          hooks: (!profile || hooksKey !== undefined) && onHooksChannel(mux, harness),
           piHooks,
           ...(hooksKey !== undefined ? { remoteKey: hooksKey } : {}),
           // Pane ids restart per tmux server: the row owns this pane only on this one.

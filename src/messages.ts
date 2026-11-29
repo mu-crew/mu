@@ -187,7 +187,7 @@ export const MESSAGES = {
   ) =>
     `the task brief for ${name} is ${bytes} bytes, and the command that writes it on ${host} through the host's exec template comes to ${command} bytes as one argument, over the ${cap}-byte limit: nothing was sent; shorten the brief (or the exec template or the cwd)`,
   "agent.task_brief_hooks_unseen": (name: string) =>
-    `the brief pointer was pasted to ${name}, but its inbox shows no run since: still unknown, never resent (if it never started, send the pointer yourself)`,
+    `the brief pointer was pasted to ${name}, but its pane shows no run since: still unknown, never resent (if it never started, send the pointer yourself)`,
   "agent.fence_unsupported": (name: string, channel: string) =>
     `agent ${name} is on the ${channel} channel, which has no write fence: nothing was sent`,
   "agent.steer_unsupported": (name: string, ws: string, channel: string) =>

@@ -257,18 +257,22 @@ export function sentSinceSpawn(
   opts: { confirmed?: boolean } = {},
 ): boolean {
   const prefix = `agent send ${agent.name} (`;
-  const hit = db
+  const rows = db
     .prepare(
-      `SELECT 1 FROM ops WHERE entity = 'agent' AND key = ? AND intent = 'agent.send'
-         AND created_at >= ? AND substr(payload, 1, ?) = ?
-         AND (? = 0 OR instr(payload, ' ack=confirmed ') > 0) LIMIT 1`,
+      `SELECT payload FROM ops WHERE entity = 'agent' AND key = ? AND intent = 'agent.send'
+         AND created_at >= ? AND substr(payload, 1, ?) = ?`,
     )
-    .get(
-      agent.workstreamName,
-      agent.createdAt,
-      prefix.length,
-      prefix,
-      opts.confirmed === true ? 1 : 0,
-    );
-  return hit !== undefined;
+    .all(agent.workstreamName, agent.createdAt, prefix.length, prefix) as { payload: string }[];
+  return opts.confirmed === true
+    ? rows.some((r) => sendField(r.payload, "ack") === "confirmed")
+    : rows.length > 0;
+}
+
+/**
+ * One `key=value` field of an `agent.send` op's payload, as `recordSend` writes it (`agent send
+ * NAME (mode=… ack=… runs=… at=…, N bytes)`; an interrupt's ends `ack=confirmed, N bytes)`). The
+ * single matcher for every reader of those ops (`sentSinceSpawn`, the gate's last send).
+ */
+export function sendField(payload: string, key: string): string | undefined {
+  return new RegExp(`[ (]${key}=([^ ,)]+)`).exec(payload)?.[1];
 }

@@ -193,8 +193,8 @@ async function livePiHooks(): Promise<AgentRow> {
 const HOOKS_PROMISES = {
   name: "hooks",
   channel: hooksChannel,
-  // The record is the multiplexer's.
-  source: "tmux",
+  // The record is the pane's OSC 7501 record, as a watch's observation names it.
+  source: "osc",
   liveState: "needs_input",
   fence: false,
   // Settle is the pane's `turn_stopped`, polled from murmur (D4).

@@ -8,7 +8,7 @@
 import { basename } from "node:path";
 import { deleteAgent, getAgent, insertAgent, pendingPaneIdFor } from "../agents.js";
 import type { Db } from "../db.js";
-import { harnessOfCli, speaksMuCtl } from "../harnesses.js";
+import { type Harness, harnessOfCli, speaksMuCtl } from "../harnesses.js";
 import { refuseMissingHarness } from "../host-harnesses.js";
 import type { LinkCall } from "../host-link.js";
 import { type HostView, requireProfile, resolveHost } from "../host-provider.js";
@@ -33,6 +33,20 @@ import { git, gitToplevel } from "../vcs/git.js";
 import { withAgentLock } from "./lock.js";
 import type { SpawnAgentOptions, StagedWorktree } from "./spawn.js";
 import type { PluginJobKind } from "./spawn-plugin.js";
+
+/**
+ * The ONE rule that puts a hook harness on the `hooks` channel (a local worker, a template
+ * host's remote one, a plugin kind without a channel of its own): a hook harness (not pi) on a
+ * backend that anchors panes and pastes (tmux). Elsewhere (Rex) it is a `mux` worker.
+ */
+export function onHooksChannel(
+  mux: Pick<MuxBackend, "anchorsPanes" | "pasteToPane">,
+  harness: Harness | undefined,
+): boolean {
+  return (
+    harness !== undefined && harness !== "pi" && mux.anchorsPanes && mux.pasteToPane !== undefined
+  );
+}
 
 /** The remote repo of a `--host` spawn: `--root`, else the profile's default. */
 function remoteRoot(opts: SpawnAgentOptions, profile: HostProfile): { root?: string } {

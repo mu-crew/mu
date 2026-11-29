@@ -322,6 +322,24 @@ describe("a first-prompt harness whose first turn was interrupted", () => {
   });
 });
 
+describe("the first-prompt exemption counts a confirmed send of any mode", () => {
+  it("codex: an unconfirmed first send, then a confirmed interrupt (its ack ends the field list): an idle pane is stopped, not 'no session yet'", async () => {
+    const agent: AgentRow = insertAgent(db, {
+      name: "codex",
+      workstream: WS,
+      paneId: "%3",
+      cli: "codex",
+      channel: "hooks",
+    });
+    fake.beforeFirstPrompt();
+    recordSend(db, agent, "plain", 5, { ack: "unknown", runs: 0 });
+    expect((await readHooksPane("%3", null, db))?.activity).toBeNull();
+    // `agent send codex (mode=interrupt ack=confirmed, 5 bytes)`: no trailing space after the ack.
+    recordSend(db, agent, "interrupt", 5, { ack: "confirmed" });
+    expect(await readHooksPane("%3", null, db)).toMatchObject({ activity: "stopped" });
+  });
+});
+
 describe("a send whose turn settled in another session before the first poll", () => {
   it("counts the wait's baseline from zero in the new session, not from the old session's turns", async () => {
     const t = live("claude");
@@ -614,6 +632,24 @@ describe("last text of a turn that ended before the read", () => {
     );
     expect(old).toMatchObject({ settled: false });
     expect(old?.lastError).toBeUndefined();
+  });
+
+  it("an error in the send's own second, from before it: the confirmed send overwrote it, so the wait never settles on it", async () => {
+    const t = live("codex");
+    // The record is `error` at the top of a second; mu's gate reads it and pastes in that
+    // same second. A confirmed send needs the record to flip busy (or a turn to settle), and
+    // either replaces the `error` record: it cannot be read again as this turn's failure.
+    const failedAt = Math.floor(Date.now() / 1000) * 1000 - 10_000;
+    fake.emit("prompt_submitted", { now: failedAt - 1_000 });
+    fake.emit("turn_failed", { message: "old", now: failedAt });
+    const sent = await deliver(t, "again", {});
+    expect(sent.ack).toBe("confirmed");
+    expect(fake.errorAt()).toBeUndefined();
+    const same = { ...t, sent: { at: failedAt + 500, runs: sent.runsBefore ?? 3 } };
+    const w = await hooksChannel.watch(same, signal(), { afterRuns: sent.runsBefore ?? 3 });
+    expect(w?.initial.status).toBe("busy");
+    fake.emit("turn_stopped", { text: "the answer" });
+    expect(await w?.settled).toMatchObject({ settled: true, lastText: "the answer" });
   });
 
   it("a failed turn over before the read, with no send time to tell it by, is the recovery's: unsettled", async () => {

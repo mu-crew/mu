@@ -121,7 +121,7 @@ function clearKeyOf(t: DeliveryTarget): string | null {
 /** How long a verb's second remote read may reuse its first (an interrupt's gate, then its send's). */
 const REMOTE_REUSE_MS = 5000;
 
-/** A remote worker's node, read and relayed into the local inbox; undefined for a local agent. */
+/** A remote worker's node read (refused until u6); undefined for a local agent. */
 async function readRemote(t: ChannelTarget, maxAgeMs = 0): Promise<RemoteReadResult | undefined> {
   return t.remote === undefined ? undefined : await t.remote.read({ maxAgeMs });
 }
@@ -448,8 +448,8 @@ async function stopTurn(
  * in its session, as the gate read them (`SendResult.runsBefore`; a saved receipt
  * has only `runCount`, which stands unchanged: no `- 1`). A fast turn that
  * already settled is then past the baseline, and the wait finds that turn's own
- * text, never the previous one's. A remote paste (`sent`) gives the same count,
- * so the next read confirms its run. An unconfirmed paste gives none.
+ * text, never the previous one's.
+ * An unconfirmed paste gives none.
  */
 export function hooksRunBaseline(
   sent: Pick<SendResult, "ack" | "runCount" | "runsBefore" | "sessionId">,
@@ -721,6 +721,13 @@ function follow(
   // baseline and the send's own time (taken before the paste), an error record at or after
   // it (the record has the multiplexer's resolution: the send's second counts) is this
   // turn's failure, not an earlier one's, even when it is already there at the first read.
+  // The floor cannot take an OLD error as this turn's: a baseline exists only for a CONFIRMED
+  // send (`hooksRunBaseline`), and a confirmation is the record flipping busy or a settled
+  // turn, either of which replaces the `error` record the gate read (the pane reports an
+  // error only while its state is `error`). So an `error` record in the send's second at the
+  // first read is a failure after the paste. The floor must stay: a fresh failure in the
+  // same second as the old one it replaces carries the same second, and a witness compare
+  // against the pre-send error would miss it.
   const sentAt = t.sent?.at;
   const sentFloor = sentAt === undefined ? undefined : Math.floor(sentAt / 1000) * 1000;
   const seeded = (p: HooksPane): Witness =>
@@ -854,12 +861,7 @@ async function readHooksTurns(
   opts: ChannelReadOptions,
 ): Promise<Map<string, ChannelReading>> {
   const out = new Map<string, ChannelReading>();
-  let source: ChannelReading["source"] = "none";
-  try {
-    source = (await activeMux()).name;
-  } catch {
-    // the per-agent reads below say why
-  }
+  const source: ChannelReading["source"] = "osc";
   await Promise.all(
     agents.map(async (a) => {
       const key = agentKey(a);
@@ -934,10 +936,9 @@ const HOOKS_CAPS: ChannelCaps = {
  * paste gives its confirmed run count's baseline (`hooksRunBaseline`).
  */
 function hooksSendRun(sent: SentFacts): ChannelSendReply {
-  // A paste confirmed by its run count (`sent`: the next read confirms it) is acknowledged.
   const reply = {
     channel: "hooks",
-    ack: sent.ack === "confirmed" || sent.ack === "sent" ? "acknowledged" : "none",
+    ack: sent.ack === "confirmed" ? "acknowledged" : "none",
   } as const;
   if (sent.runs !== undefined) {
     return {
@@ -961,7 +962,6 @@ function hooksSendRun(sent: SentFacts): ChannelSendReply {
 }
 
 function describeHooksSend(sent: SendResult, o: { fresh?: boolean }): string {
-  if (sent.ack === "sent") return "via hooks to its host, sent: the next wait confirms it";
   const run = sent.runCount !== undefined ? `: run ${sent.runCount}` : "";
   return `via hooks${o.fresh ? ", fresh session" : ""}, confirmed${run}`;
 }
@@ -969,8 +969,7 @@ function describeHooksSend(sent: SendResult, o: { fresh?: boolean }): string {
 function describeHooksInterrupt(r: InterruptResult): string {
   const what = r.wasBusy ? "interrupted a busy run" : "it was idle";
   const run = r.runCount !== undefined ? `: run ${r.runCount}` : "";
-  const how = r.ack === "sent" ? "sent: the next wait confirms it" : `confirmed${run}`;
-  return `via hooks, ${what}, ${how}`;
+  return `via hooks, ${what}, confirmed${run}`;
 }
 
 const hooksImpl: ChannelImpl = {

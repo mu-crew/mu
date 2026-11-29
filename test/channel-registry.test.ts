@@ -181,9 +181,6 @@ describe("the run a delivery started (sendRun), as the call sites computed it", 
     expect(
       hooksChannel.describeSend({ transport: "hooks", ack: "confirmed" }, { fresh: true }),
     ).toBe("via hooks, fresh session, confirmed");
-    expect(hooksChannel.describeSend({ transport: "hooks", ack: "sent" }, {})).toBe(
-      "via hooks to its host, sent: the next wait confirms it",
-    );
     expect(ctlChannel.describeInterrupt({ wasBusy: true, pending: false, runs: 4 })).toBe(
       "via ctl, interrupted a busy run, runs 4",
     );
@@ -198,9 +195,6 @@ describe("the run a delivery started (sendRun), as the call sites computed it", 
         runCount: 5,
       }),
     ).toBe("via hooks, interrupted a busy run, confirmed: run 5");
-    expect(hooksChannel.describeInterrupt({ wasBusy: false, pending: false, ack: "sent" })).toBe(
-      "via hooks, it was idle, sent: the next wait confirms it",
-    );
   });
 });
 

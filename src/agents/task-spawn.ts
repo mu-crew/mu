@@ -25,10 +25,11 @@
 // nullable), then paste ONE line pointing at the file, confirmed by the
 // record's busy flip or a settled-turn rise. An unconfirmed paste is UNKNOWN; a
 // replay reads the pane for a settled turn past the baseline instead of a msgId.
-// A remote `hooks` worker (spec D11) is not read (its state read is not built,
-// u6): its file is written on the host through the host's exec template (a
-// brief over 96 KB is refused before the spawn), and its paste is `sent` with
-// no baseline.
+// A remote task spawn that would be on `hooks` (spec D11) is REFUSED before any effect:
+// its state read is not built (u6), so its pointer could neither be gated nor confirmed
+// (`refuseRemoteHooksSpawn`). A remote worker on another channel (pi's ctl, Rex's mux, a
+// plugin kind's own) writes its brief on the host through the host's exec template (a brief
+// over 96 KB is refused before the spawn).
 //
 // Replay (same task + attempt key). The saved registry id + pane are compared
 // with the agent now holding the name; a deleted or replaced one is reported
@@ -62,6 +63,7 @@ import { resolveHost } from "../host-provider.js";
 import { LOCAL_LOOP_TRANSPORT, remoteLoopHost } from "../hosts.js";
 import { LocalLoopHandbackError } from "../local-loop.js";
 import { say } from "../messages.js";
+import { activeMux } from "../mux.js";
 import { checkDelivery } from "../plugins/channel.js";
 import { claimTask, releaseTask, resolveActorIdentity } from "../tasks/claim.js";
 import { addNote } from "../tasks/edit.js";
@@ -110,7 +112,7 @@ import {
   type StagedWorktree,
 } from "./spawn.js";
 import { FirstPromptUnknownError, resolveFirstTurn } from "./spawn-plugin.js";
-import { pluginKindOf, refuseRemoteSpawnMux } from "./spawn-remote.js";
+import { onHooksChannel, pluginKindOf, refuseRemoteSpawnMux } from "./spawn-remote.js";
 import { hooksSendFields, recordSend } from "./transport.js";
 
 export interface TaskSpawnRequest {
@@ -153,20 +155,23 @@ export interface TaskSpawnOutcome {
 const manualKey = (req: TaskSpawnRequest): string => `manual:${req.attempt ?? req.task}`;
 
 /**
- * A remote task spawn of a hook harness is REFUSED (`REMOTE_HOOKS_UNSUPPORTED`) until the
- * remote design (ut-hooks-osc u6) lands: its state read does not exist, so a pointer pasted
- * there could neither be gated nor confirmed. Checked before any side effect (a manual
- * attempt before its reservation; an executor one before its pane, worktree or claim, the
- * receipt ending `failed`). pi keeps ctl remotely, and a command gate takes no brief.
+ * A remote task spawn that would put a hook harness on the `hooks` channel is REFUSED
+ * (`REMOTE_HOOKS_UNSUPPORTED`) until the remote design (ut-hooks-osc u6) lands: its state read
+ * does not exist, so a pointer pasted there could neither be gated nor confirmed. It is refused
+ * exactly when the spawn's own channel rule says `hooks` (`onHooksChannel`: a hook harness on a
+ * backend that anchors and pastes), and not when the spawn gets another channel: pi (ctl), a
+ * command gate, a harness on Rex (`mux`), or a plugin kind with a channel of its own. A plugin
+ * kind WITHOUT one takes the same built-in rule. Checked before any side effect (a manual
+ * attempt before its reservation; an executor one before its pane, worktree, job or claim,
+ * the receipt ending `failed`).
  */
-function assertBriefFitsSpawn(db: Db, req: TaskSpawnRequest): void {
+export async function refuseRemoteHooksSpawn(db: Db, req: TaskSpawnRequest): Promise<void> {
   const s = req.spawn;
   if (s.host === undefined || isCommandGate(s)) return;
-  // A plugin job kind's host starts its own job and delivers the first prompt through it.
-  if (pluginKindOf(resolveHost(db, s.host)) !== undefined) return;
+  const kind = pluginKindOf(resolveHost(db, s.host));
+  if (kind !== undefined && kind.caps.channel !== undefined) return;
   const cli = s.cli ?? "pi";
-  const harness = harnessOfCli(cli, s.command ?? cli);
-  if (harness === undefined || harness === "pi") return;
+  if (!onHooksChannel(await activeMux(), harnessOfCli(cli, s.command ?? cli))) return;
   throw new AgentSendUnsupportedError(
     s.name,
     s.workstream,
@@ -307,7 +312,7 @@ export async function spawnForTask(db: Db, req: TaskSpawnRequest): Promise<TaskS
   if (parseSessionCommand(req.text) !== undefined || isSlashCommand(req.text)) {
     throw new AgentSlashCommandUnsupportedError(req.spawn.name, ws, req.text, []);
   }
-  assertBriefFitsSpawn(db, req);
+  await refuseRemoteHooksSpawn(db, req);
   if (req.spawn.host !== undefined) await refuseRemoteSpawnMux(db, req.spawn);
   const key = manualKey(req);
   return withSpawnAttemptLock(
@@ -638,7 +643,7 @@ async function drive(
   try {
     if (typeof startAgent === "function") {
       // An executor attempt's oversized remote brief: nothing is spawned for it.
-      assertBriefFitsSpawn(db, req);
+      await refuseRemoteHooksSpawn(db, req);
       spawnThrew = true;
       const spawned = await startAgent({
         ...delegateSession(db, req.task, ws),
@@ -971,7 +976,7 @@ async function neverStarted(
 
 /**
  * The replay of an `acknowledged` receipt, hooks's (spec D17): no msgId to ask, so read the
- * agent's inbox for a run past the receipt's baseline (its `session_id` and
+ * agent's pane (its OSC record and settled turns) for a run past the receipt's baseline (its `session_id` and
  * `run_count` before the pointer). One promotes the receipt to `sent` and pins
  * the brief; none (or an unreadable pane) stays `unknown`. Never re-pastes.
  */

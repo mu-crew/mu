@@ -27,6 +27,7 @@ import {
   writeRemoteBriefFile,
 } from "../src/agents/hooks-brief.js";
 import { getReceipt, requestSha, reserveReceipt } from "../src/agents/receipts.js";
+import { onHooksChannel } from "../src/agents/spawn-remote.js";
 import {
   getAgent,
   RemoteBriefTooLargeError,
@@ -41,6 +42,7 @@ import { encode, LineDecoder } from "../src/ctl/protocol.js";
 import { type Db, openDb } from "../src/db.js";
 import { parseHarnessProbe, recordHostCapabilities } from "../src/host-harnesses.js";
 import { addHost, expandHostTemplate, getHost, listHostChannels } from "../src/hosts.js";
+import { muxByName } from "../src/mux.js";
 import { addTask } from "../src/tasks/edit.js";
 import { getTask, taskIdFor } from "../src/tasks.js";
 import { resetSleep, setSleepForTests } from "../src/tmux.js";
@@ -113,6 +115,15 @@ const req = (text = TEXT) => ({
   spawn: { name: "worker-1", workstream: "auth", cli: "claude", host: "dev", cwd: remoteCwd },
 });
 const briefExecs = () => node.execCalls().filter((c) => c.includes("MU_BRIEF"));
+
+describe("the one rule that puts a hook harness on hooks", () => {
+  it("tmux anchors and pastes: a hook harness is on hooks; Rex, pi and an unknown cli are not", () => {
+    expect(onHooksChannel(muxByName("tmux"), "claude")).toBe(true);
+    expect(onHooksChannel(muxByName("rex"), "claude")).toBe(false);
+    expect(onHooksChannel(muxByName("tmux"), "pi")).toBe(false);
+    expect(onHooksChannel(muxByName("tmux"), undefined)).toBe(false);
+  });
+});
 
 /** Nothing of the refused spawn exists: no pane, no worktree or brief file, no row, no claim, no paste. */
 function expectNothingCreated(): void {

@@ -61,9 +61,10 @@ export const ADDED_COLUMNS: readonly (readonly [table: string, column: string, d
   // A spawn's non-fatal warning (its pane's crew tags did not set): spawn_receipts.warning.
   ["spawn_receipts", "warning", "TEXT"],
   ["agents", "command_source", "TEXT"],
+  // The hooks executor's error mark: settled turns when it was written (hook_acks).
+  ["hook_acks", "acked_runs", "INTEGER"],
   // Schema 13: the loop's storage. kind/wave are portable (synced);
   // spawner/host/collected_head are machine-local agent metadata.
-  ["hook_acks", "acked_runs", "INTEGER"],
   ["tasks", "kind", TASK_KIND_DDL],
   ["tasks", "wave", "TEXT"],
   // Origin mark: 1 = created with --triage (a finding). Portable; absent = work (0).

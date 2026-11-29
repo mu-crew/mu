@@ -685,3 +685,42 @@ describe("an own-channel kind keeps its shape (G2 regression)", () => {
     expect(listCarrierJobs(h.db)).toEqual([]);
   });
 });
+
+describe("a remote task spawn is refused exactly when its own channel rule says hooks (u3b_fixes2)", () => {
+  let node: FakeRemoteNode;
+  const taskReq = () => ({
+    spawn: { name: "w1", workstream: "ws", host: "box", cli: "claude", cwd: remote },
+    task: "t1",
+    text: "do the thing",
+  });
+  const nothingStarted = () => {
+    expect(h.calls("job.start")).toEqual([]);
+    expect(listCarrierJobs(h.db)).toEqual([]);
+    expect(h.panes.size).toBe(0);
+    expect(getAgent(h.db, "w1", "ws")).toBeUndefined();
+    expect(getTask(h.db, "t1", "ws")).toMatchObject({ ownerId: null, status: "OPEN" });
+    expect(getReceipt(h.db, taskIdFor(h.db, "t1", "ws") ?? 0, "manual:t1")).toBeUndefined();
+  };
+
+  beforeEach(() => {
+    node = fakeRemoteNode(h.dir);
+    addTask(h.db, { localId: "t1", workstream: "ws", title: "T1", impact: 50, effortDays: 1 });
+  });
+
+  it("a plugin kind with no channel on a backend that anchors and pastes: refused before the job starts or the task is claimed", async () => {
+    await staticPlugin({}, {}, { pathPrefix: join(node.dir, "bin") });
+    forwardOnView({ anchorsPanes: true, pasteToPane: async () => {} });
+    const err = await spawnForTask(h.db, taskReq()).catch((e: unknown) => e);
+    expect(String((err as Error).message)).toContain(REMOTE_HOOKS_UNSUPPORTED);
+    nothingStarted();
+  });
+
+  it("the same kind on a backend that does not anchor and paste (Rex) is a mux worker: the task spawn goes ahead", async () => {
+    await staticPlugin();
+    forwardOnView({ sendToPane: async () => {} });
+    await spawnForTask(h.db, taskReq());
+    expect(getAgent(h.db, "w1", "ws")).toMatchObject({ channel: "mux" });
+    expect(getTask(h.db, "t1", "ws")?.ownerName).toBe("w1");
+    expect(h.calls("job.start")).toHaveLength(1);
+  });
+});
