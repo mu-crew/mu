@@ -15,7 +15,7 @@ Older releases, one file per major: [5](docs/history/CHANGELOG-5.md),
 
 ### Added
 
-- `MuxBackend.paneProgram()` exposes the winning OSC 7501 record on vtmux and Rex: state, blocked kind, decoded message and report time. `paneStatus()` keeps its existing classification and backend precedence through this reader.
+- `MuxBackend.paneProgram()` exposes the winning OSC 7501 record on vtmux and Rex: state, blocked kind, decoded message and report time. mu returns the full message and accepts vtmux timestamps in seconds or milliseconds. `paneStatus()` keeps its existing classification and backend precedence through this reader.
 
 ### Fixed
 

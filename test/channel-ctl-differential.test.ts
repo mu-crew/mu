@@ -70,6 +70,7 @@ it("ctl readings, their probes and CLOSE eligibility are exactly b577dfd8's", as
             const mux: MuxBackend = {
               ...tmuxBackend,
               name: backend,
+              paneProgram: undefined,
               paneAlive: async () => {
                 calls.push("present");
                 cannotTell();

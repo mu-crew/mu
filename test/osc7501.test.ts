@@ -72,6 +72,7 @@ describe("tmux paneStatus (vtmux OSC 7501)", () => {
       "pane_program_id",
       "pane_program_root_state",
       "pane_program_state_time",
+      "pane_program_message",
     ]) {
       expect(fmt).toContain(`#{${f}}`);
     }
@@ -139,6 +140,25 @@ describe("tmux paneProgram", () => {
       });
     },
   );
+
+  it.each([
+    ["0", null],
+    ["1795955174", 1795955174000],
+    ["1795955174000", 1795955174000],
+    ["9007199254740992", null],
+  ])("normalizes vtmux timestamp %s", async (time, sinceMs) => {
+    expect(await program(`vtmux|on|done||||${time}|`)).toMatchObject({ sinceMs });
+  });
+
+  it("preserves the root permission record and its full message", async () => {
+    const msg = "é".repeat(125);
+    expect(await program(`${row({ s: "blocked", k: "permission", id: "" })}|${msg}`)).toEqual({
+      state: "blocked",
+      kind: "permission",
+      msg,
+      sinceMs: 1700000,
+    });
+  });
 
   it("keeps permission precedence and never borrows a sub-tool's metadata", async () => {
     expect(

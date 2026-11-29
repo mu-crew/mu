@@ -40,6 +40,7 @@ function classifying(
   setMuxForTests({
     ...tmuxBackend,
     name,
+    paneProgram: undefined,
     paneStatus: async () => {
       probes.push("paneStatus");
       return status;

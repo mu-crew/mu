@@ -178,10 +178,12 @@ Runtime state is read on demand and never persisted.
 
 `paneProgram()` returns the winning record's `state` (`idle`, `working`,
 `blocked`, `done`, or `error`), blocked `kind`, decoded UTF-8 `msg`, and
-`sinceMs` in epoch milliseconds. Missing metadata is null. Rex uses
-`updated_at` (report arrival time); vtmux uses `pane_program_state_time`
-(seconds converted to milliseconds) and `pane_program_message` (already
-decoded). On vtmux only a permission sub-record outranks the root, excluding
-`mu/delegates`. When a different child wins vtmux's summary, only the root
-state is exposed: its kind, message and time are null. Rex keeps any owned
-blocked record ahead of the root, with permission first.
+`sinceMs` in epoch milliseconds. Missing metadata is null. mu returns the
+full message exposed by the multiplexer. The timestamp comes from Rex's
+`updated_at` or vtmux's `pane_program_state_time`. mu converts vtmux seconds
+to milliseconds and keeps timestamps already in milliseconds. vtmux's
+`pane_program_message` is already decoded. A vtmux permission sub-record
+outranks the root except for `mu/delegates`. When a different child wins
+vtmux's summary, vtmux exposes only the root state. The root kind, message,
+and time are null in that case. Rex keeps any owned blocked record ahead
+of the root, with permission first.

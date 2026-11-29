@@ -806,6 +806,20 @@ describe("paneStatus fencing", () => {
     expect(await vtmuxPaneProgram(tmuxBackend, "%15")).toBeUndefined();
   });
 
+  it("vtmuxPaneStatus uses the backend's classification", async () => {
+    const mux = {
+      ...tmuxBackend,
+      paneProgram: async () => ({
+        state: "working" as const,
+        kind: null,
+        msg: null,
+        sinceMs: null,
+      }),
+      paneStatus: async () => "needs_permission" as const,
+    };
+    expect(await vtmuxPaneStatus(mux, "%15")).toBe("needs_permission");
+  });
+
   it("vtmuxPaneStatus fences a row's pane to its recorded server", async () => {
     setTmuxExecutor(withServerIdentity(async () => vtmux(), "9999|1800000000"));
     expect(await vtmuxPaneStatus(tmuxBackend, "%15", FAKE_SERVER_IDENTITY)).toBeUndefined();

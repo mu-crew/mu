@@ -60,7 +60,7 @@ export interface PaneProgram {
   state: PaneProgramState;
   /** The blocked kind; null for other states or when unavailable. */
   kind: string | null;
-  /** Decoded OSC 7501 text; null when unavailable. */
+  /** Decoded OSC 7501 text, uncapped by mu. Null when unavailable. */
   msg: string | null;
   /** Epoch milliseconds of the state report; null when unavailable. */
   sinceMs: number | null;

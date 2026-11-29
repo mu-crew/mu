@@ -711,11 +711,19 @@ export async function paneResult(ref: string | VerifiedPaneRef): Promise<PaneRes
   return { state: "exited", code: num(status), signal: num(signal) };
 }
 
+/** Normalize a positive vtmux timestamp in seconds or milliseconds. */
+function stateTimeMs(raw: string | undefined): number | null {
+  if (raw === undefined || !/^\d+$/.test(raw)) return null;
+  const value = Number(raw);
+  if (!Number.isSafeInteger(value) || value <= 0) return null;
+  return value < 1e12 ? value * 1000 : value;
+}
+
 /**
  * The agent's OSC 7501 record through vtmux. Only a permission sub-record
  * outranks the root; mu/delegates never does. When a child wins the summary
  * but the root speaks, vtmux exposes only the root state, so its other fields
- * are null. pane_program_message is already decoded; state_time is epoch seconds.
+ * are null. pane_program_message is already decoded.
  */
 export async function paneProgram(ref: string | VerifiedPaneRef): Promise<PaneProgram | undefined> {
   if (typeof ref === "string" && !isValidPaneId(ref)) return undefined;
@@ -751,7 +759,7 @@ export async function paneProgram(ref: string | VerifiedPaneRef): Promise<PanePr
     state: root,
     kind: selected && root === "blocked" ? kind || null : null,
     msg: selected ? message.join("|") || null : null,
-    sinceMs: selected && time !== undefined && /^\d+$/.test(time) ? Number(time) * 1000 : null,
+    sinceMs: selected ? stateTimeMs(time) : null,
   };
 }
 

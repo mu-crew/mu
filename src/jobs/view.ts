@@ -38,7 +38,6 @@ import type {
   PaneProgram,
   PaneResult,
 } from "../mux/types.js";
-import { paneProgramStatus } from "../mux/types.js";
 import { tmux } from "../tmux.js";
 
 /** A view's state as the multiplexer reports it, or `unknown` with why. */
@@ -282,9 +281,6 @@ export async function vtmuxPaneStatus(
 ): Promise<MuxPaneStatus | undefined> {
   try {
     // Fenced to the row's server when it recorded one: a recycled `%N` is another's pane.
-    if (mux.paneProgram !== undefined) {
-      return paneProgramStatus(await vtmuxPaneProgram(mux, paneId, identity));
-    }
     return await mux.paneStatus?.(probeRef(mux, paneId, identity));
   } catch {
     return undefined;

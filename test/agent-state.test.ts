@@ -343,6 +343,7 @@ describe("readAgentStates", () => {
     const backend: MuxBackend = {
       ...tmuxBackend,
       name: "rex",
+      paneProgram: undefined,
       paneStatus: async () => "needs_permission",
       paneAlive: async () => true,
     };
@@ -360,6 +361,7 @@ describe("readAgentStates", () => {
     const backend: MuxBackend = {
       ...tmuxBackend,
       name: "rex",
+      paneProgram: undefined,
       paneStatus: async () => undefined,
       paneAlive: async () => false,
     };
