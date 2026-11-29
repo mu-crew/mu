@@ -325,6 +325,10 @@ type Shared = {
   fresh?: PendingFresh;
   command?: PendingCommand;
   navigate?: PendingNavigate;
+  /** True while pi's `ctx.navigateTree` promise is still settling (even after ctl timeout). */
+  navMoving?: boolean;
+  /** Set if a timed-out `navigateTree` still moved pi's live leaf; blocks ordinary `send` until an explicit navigate or fresh session. */
+  staleBranch?: string;
 };
 
 const SHARED = Symbol.for("mu.pi.ctl");
@@ -673,7 +677,7 @@ function serveCtl(pi: MuPiApi): () => boolean {
 
   /** One session-changing op at a time: a fresh, a command or a navigate. */
   const inFlight = (): Reply | undefined =>
-    g.fresh || g.command || g.navigate
+    g.fresh || g.command || g.navigate || g.navMoving
       ? fail("a fresh send, command or navigate is already in progress")
       : undefined;
 
@@ -774,6 +778,7 @@ function serveCtl(pi: MuPiApi): () => boolean {
         settleFresh(fail(e instanceof Error ? e.message : String(e)), f);
       }
       // The run finished without an agent_start we saw: still landed.
+      g.staleBranch = undefined;
       settleFresh({ v: V, ok: true, ...status() }, f);
     },
   });
@@ -798,13 +803,27 @@ function serveCtl(pi: MuPiApi): () => boolean {
       let detoured: string | undefined;
       const move = async (id: string): Promise<boolean> => {
         n.moving = true;
+        g.navMoving = true;
         try {
           const r = await navigateTree(id, { summarize: false });
-          if (!live()) return false;
-          if (r.cancelled) settleNavigate(fail("navigation was cancelled"), n);
+          if (!live()) {
+            if (!r.cancelled) g.staleBranch = id;
+            return false;
+          }
+          if (r.cancelled) {
+            settleNavigate(
+              fail(
+                detoured
+                  ? `moved to entry ${detoured}, then: navigation was cancelled`
+                  : "navigation was cancelled",
+              ),
+              n,
+            );
+          }
           return !r.cancelled;
         } finally {
           n.moving = false;
+          g.navMoving = false;
         }
       };
       try {
@@ -818,6 +837,7 @@ function serveCtl(pi: MuPiApi): () => boolean {
           detoured = detour.via;
         }
         if (!(await move(n.entryId))) return;
+        g.staleBranch = undefined;
         if (n.text === undefined) {
           settleNavigate({ v: V, ok: true, ...status() }, n);
           return;
@@ -1080,6 +1100,12 @@ function serveCtl(pi: MuPiApi): () => boolean {
       case "send": {
         const stale = incarnationRefusal(req);
         if (stale) return stale;
+        if (g.navMoving) return fail("a previous navigate is still finishing in pi");
+        if (g.staleBranch) {
+          return fail(
+            `branch moved to ${g.staleBranch} after a timed-out navigate; navigate or start a fresh session before sending`,
+          );
+        }
         const text = str(req, "text");
         if (text === undefined) return fail("send needs a string text");
         const id = msgIdOf(req);

@@ -363,11 +363,34 @@ describe("navigate op", () => {
       const r = await reply;
       expect(r).toMatchObject({ ok: false });
       expect(r.ok ? "" : r.error).toMatch(/^navigate timed out; pi may still move to entry a1/);
+      // While navigateTree is still finishing, both send and a new navigate are refused.
+      expect(await ctlRequest(sock, { op: "send", text: "mid" })).toMatchObject({
+        ok: false,
+        error: expect.stringMatching(/still finishing/),
+      });
       release?.();
       await until(() => fake.calls.includes("navigate a1"));
       await until(() => true);
       expect(fake.calls).toEqual(["navigate a1"]); // no "prompt late"
       expect(fake.editor.text).toBe("");
+      // After the late move lands, ordinary send is refused until an explicit navigate clears it.
+      expect(await ctlRequest(sock, { op: "send", text: "after" })).toMatchObject({
+        ok: false,
+        error: expect.stringMatching(/branch moved to a1 after a timed-out navigate/),
+      });
+      expect(await ctlRequest(sock, { op: "navigate", entryId: "u2" })).toMatchObject({
+        ok: true,
+      });
+      expect(await ctlRequest(sock, { op: "send", text: "now ok" })).toMatchObject({ ok: true });
+    });
+
+    it("cancelling the second leg of a raw-leaf detour reports that the branch moved", async () => {
+      await start({ entries: chain().slice(0, 3) });
+      let n = 0;
+      fake.navigateTree.mockImplementation(async () => ({ cancelled: ++n === 2 }));
+      const r = await ctlRequest(sock, { op: "navigate", entryId: "u2", text: "retry" });
+      expect(r).toMatchObject({ ok: false });
+      expect(r.ok ? "" : r.error).toMatch(/^moved to entry a1, then: navigation was cancelled$/);
     });
 
     it("a stale handler never settles the next navigate", async () => {
@@ -384,19 +407,18 @@ describe("navigate op", () => {
       await until(() => release !== undefined);
       await vi.advanceTimersByTimeAsync(COMMAND_TIMEOUT_MS);
       await first;
-      // The next navigate is in flight (its command not yet run) when the stale one fails.
-      let run: (() => void) | undefined;
-      const send = fake.sendUserMessage.getMockImplementation();
-      fake.sendUserMessage.mockImplementationOnce(async (text: string, o?: unknown) => {
-        run = () => void send?.(text, o);
+      // While the first navigateTree is still pending, a second navigate is refused.
+      expect(await ctlRequest(sock, { op: "navigate", entryId: "u2", text: "go" })).toMatchObject({
+        ok: false,
+        error: expect.stringMatching(/already in progress/),
       });
-      fake.navigateTree.mockImplementation(real ?? (async () => ({ cancelled: false })));
-      const second = ctlRequest(sock, { op: "navigate", entryId: "u2", text: "go" });
-      await until(() => run !== undefined);
+      // Once the stale move fails, no branch moved and the next navigate succeeds cleanly.
       release?.();
       await until(() => true);
-      run?.();
-      expect(await second).toMatchObject({ ok: true });
+      fake.navigateTree.mockImplementation(real ?? (async () => ({ cancelled: false })));
+      expect(await ctlRequest(sock, { op: "navigate", entryId: "u2", text: "go" })).toMatchObject({
+        ok: true,
+      });
       expect(fake.calls).toEqual(["navigate u2", "prompt go"]);
     });
   });
