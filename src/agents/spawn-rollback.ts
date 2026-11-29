@@ -2,6 +2,8 @@
 // reservation), best-effort and idempotent. Split from spawn.ts (file cap); re-exported
 // there, so imports of agents/spawn.js keep working. Imports only types from spawn.ts.
 
+import type { ActionContext } from "../action-context.js";
+import { withActionContext } from "../action-receipts.js";
 import { deleteAgent, getAgent } from "../agents.js";
 import {
   getCarrierJob,
@@ -19,7 +21,7 @@ import {
   stopMuleJobs,
   workspaceHost,
 } from "../local-loop.js";
-import { emitEvent } from "../logs.js";
+import { emitEvent as emitLog } from "../logs.js";
 import { activeMux } from "../mux.js";
 import { getRemoteRecovery } from "../remote-recovery.js";
 import { getWorktreeAt, type PaneProcesses, paneProcesses, releaseWorktree } from "../worktree.js";
@@ -83,7 +85,11 @@ export async function rollbackSpawn(
   paneIdentity?: string | null,
   /** tmux returned without trustworthy birth evidence; never kill or probe a candidate id. */
   birthUncertain = false,
+  /** A tagged spawn's declared action: stamped on the rollback's `agent.spawn_failed` records. */
+  actionContext?: ActionContext,
 ): Promise<{ gone: boolean; heldBy?: string }> {
+  const emitEvent = (...a: Parameters<typeof emitLog>): void =>
+    withActionContext(db, actionContext, () => emitLog(...a));
   // Is the pane (the host transport) proven gone? A channel is freed only on that proof.
   // No pane id is that proof only when no view open was attempted: a backend may open the
   // window and then fail before reporting its id (the record's view is then `dispatching`).
@@ -153,7 +159,12 @@ export async function rollbackSpawn(
   // reservation bound to the incarnation it owns: never another one's.
   carrier ??= reservationOf(db, ownedIncarnation);
   const job: LeaseRollback | undefined = carrier
-    ? await rollbackLeaseJob(db, { workstream, name, token: carrier.token }, paneGone)
+    ? await rollbackLeaseJob(
+        db,
+        { workstream, name, token: carrier.token },
+        paneGone,
+        actionContext,
+      )
     : undefined;
   // The remote tree this rollback proved gone: the row's delete then owes no recovery record.
   let remoteGone = false;
@@ -180,7 +191,14 @@ export async function rollbackSpawn(
       }
     }
     if (stopped && job !== "kept")
-      remoteGone = await rollbackRemoteWorktree(db, name, workstream, staged, paneGone);
+      remoteGone = await rollbackRemoteWorktree(
+        db,
+        name,
+        workstream,
+        staged,
+        paneGone,
+        actionContext,
+      );
   } else if (staged !== undefined && paneGone) {
     // Only once the pane is proven gone: a surviving pane may be running in
     // the tree (the row is kept below, so `mu agent close` finishes it).

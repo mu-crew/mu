@@ -3,6 +3,27 @@
 // The CLI lives in src/cli.ts. Both the CLI and any SDK consumer go
 // through the same exports here so there is exactly one canonical surface.
 
+export type {
+  ActionContext,
+  ActionOrigin,
+  ActionPrincipal,
+  TaskKey,
+} from "./action-context.js";
+export {
+  ActionBusyError,
+  ActionConflictError,
+  ActionContextInvalidError,
+  ActionPendingError,
+  // `ActionReceipt` is taken by the stall-action journal (wait-action-receipts.ts).
+  type ActionReceipt as TaggedActionReceipt,
+  type ActionReceiptState,
+  type ActionResultRef,
+  type ActionVerb,
+  actionContextFromFlags,
+  type OpHlc,
+  readActionReceipt,
+  type SpawnPhase,
+} from "./action-receipts.js";
 export {
   type AgentRuntimeInfo,
   agentKey,
@@ -13,6 +34,11 @@ export {
   type StateSource,
   UNKNOWN_REASON,
 } from "./agent-state.js";
+export {
+  spawnTagged,
+  type TaggedSpawnOutcome,
+  type TaggedSpawnRequest,
+} from "./agents/action-spawn.js";
 export {
   CarrierJobKeptError,
   CarrierJobUnresolvedError,
@@ -272,6 +298,7 @@ export {
   type RecordRef,
   type RegisterDelegateOptions,
   registerDelegateCall,
+  type TaggedRegisterResult,
   type VerdictLabel,
   type VerdictTally,
   verdictTally,
@@ -670,6 +697,7 @@ export {
   TaskBriefMissingError,
   type TaskBriefOptions,
 } from "./task-brief.js";
+export type { TaggedNoteResult } from "./tasks/edit.js";
 export {
   type AddNoteOptions,
   type AddNoteResult,

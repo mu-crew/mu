@@ -11,6 +11,8 @@
 
 import { existsSync, mkdirSync, statSync } from "node:fs";
 import { dirname, resolve } from "node:path";
+import type { ActionContext } from "../action-context.js";
+import { withActionContext } from "../action-receipts.js";
 import {
   type AgentRow,
   deleteAgent,
@@ -351,6 +353,9 @@ export interface SpawnAgentOptions {
     delivered: (baseline: { runs: number; incarnation?: string }) => void;
     undo: (placeholder: AgentRow) => void;
   };
+  /** A tagged spawn's declared action: passed explicitly across awaits and stamped on its
+   *  spawn and failure events (never exported to the agent). The journal is action-spawn.ts's. */
+  actionContext?: ActionContext;
 }
 
 /** How many taken names a `nextFree` spawn skips past before it gives up. */
@@ -819,7 +824,7 @@ async function spawnPreparedAgent(
           localSock = linkForwardSocket(ctlSocket);
         else removeCtlSocket(ctlSocket);
         const jobFile = reservation
-          ? claimLeaseJobFile(db, opts.workstream, opts.name, reservation).path
+          ? claimLeaseJobFile(db, opts.workstream, opts.name, reservation, opts.actionContext).path
           : undefined;
         const mux = await activeMux();
         // `scratch` is never `workstream init`-ed: ensure its session (with
@@ -1079,12 +1084,15 @@ async function spawnPreparedAgent(
     // `agents` is machine-local (it holds pane_id), so no capture trigger
     // covers it and this emit is the ONLY record. Typed intent so it
     // renders through the same formatter as captured ops.
-    emitEvent(
-      db,
-      opts.workstream,
-      "agent.spawn",
-      `agent spawn ${opts.name} (cli=${cli}, role=${opts.role ?? "full-access"}, pane=${paneId}, ctl=${ctl}${profile ? `, host=${profile.name}` : ""})`,
-      await resolveActorIdentity(),
+    const spawnSource = await resolveActorIdentity();
+    withActionContext(db, opts.actionContext, () =>
+      emitEvent(
+        db,
+        opts.workstream,
+        "agent.spawn",
+        `agent spawn ${opts.name} (cli=${cli}, role=${opts.role ?? "full-access"}, pane=${paneId}, ctl=${ctl}${profile ? `, host=${profile.name}` : ""})`,
+        spawnSource,
+      ),
     );
     // Only nudge after the pane passed readiness and the spawn was recorded.
     maybeWarnNonConventionalAgentName(opts.name);
@@ -1114,6 +1122,7 @@ async function spawnPreparedAgent(
         carrier,
         paneBorn,
         err instanceof TmuxPaneBirthError,
+        opts.actionContext,
       );
     } catch (cleanupErr) {
       if (err instanceof Error && err.cause === undefined) {
@@ -1225,12 +1234,15 @@ async function prestageLocked(
       path,
     });
     for (const w of reclaimed) {
-      emitEvent(
-        db,
-        opts.workstream,
-        "agent.spawn",
-        `agent spawn ${opts.name}: reused path: ${w}`,
-        await resolveActorIdentity(),
+      const source = await resolveActorIdentity();
+      withActionContext(db, opts.actionContext, () =>
+        emitEvent(
+          db,
+          opts.workstream,
+          "agent.spawn",
+          `agent spawn ${opts.name}: reused path: ${w}`,
+          source,
+        ),
       );
     }
     creating = true; // from here anything at `path` is this staging's
@@ -1396,11 +1408,13 @@ type SpawnPhase = "worktree" | "pane" | "finalize" | "liveness";
 function emitSpawnFailed(db: Db, opts: SpawnAgentOptions, phase: SpawnPhase, err: unknown): void {
   try {
     const errName = err instanceof Error ? err.constructor.name : typeof err;
-    emitEvent(
-      db,
-      opts.workstream,
-      "agent.spawn_failed",
-      `agent spawn failed ${opts.name} (phase=${phase}, error=${errName})`,
+    withActionContext(db, opts.actionContext, () =>
+      emitEvent(
+        db,
+        opts.workstream,
+        "agent.spawn_failed",
+        `agent spawn failed ${opts.name} (phase=${phase}, error=${errName})`,
+      ),
     );
   } catch {
     // logging is best-effort

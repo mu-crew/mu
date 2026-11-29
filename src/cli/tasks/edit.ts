@@ -14,6 +14,8 @@
 // thin-wrapper was a vestigial re-export from the cluster split, gone
 // in schema_v5_cleanups.
 
+import type { ActionContext } from "../../action-context.js";
+import type { ActionFlags } from "../../action-receipts.js";
 import { getAgentById } from "../../agents.js";
 import { agentChannel, channelTarget } from "../../channels/index.js";
 import {
@@ -22,6 +24,7 @@ import {
   parseCsvFlag,
   resolveEntityRef,
   resolveExistingWorkstream,
+  resolveWorkstream,
   UsageError,
 } from "../../cli.js";
 import type { Db, NoteKind } from "../../db.js";
@@ -47,6 +50,8 @@ import {
   type UpdateTaskOptions,
   updateTask,
 } from "../../tasks.js";
+import { qualifiedRefProblem } from "../../workstream-scope.js";
+import { actionContextOf, runTagged } from "../action-flags.js";
 import { noteRecord, planNotes, type ShownNote, stubAuthor, stubPreview } from "../format.js";
 import { CliExitError } from "../handle.js";
 import { readStdinText, STDIN_ARG } from "../stdin.js";
@@ -459,12 +464,14 @@ export async function cmdTaskNote(
     report?: boolean;
     review?: boolean;
     kind?: NoteKind;
-  } = {},
+  } & ActionFlags = {},
 ): Promise<void> {
   const flagged = [opts.report === true, opts.review === true, opts.kind !== undefined];
   if (flagged.filter(Boolean).length > 1) {
     throw new UsageError(say("task.note_kind_twice"), { showHelp: false });
   }
+  const actionContext = actionContextOf(opts);
+  if (actionContext !== undefined) return taggedNote(db, rawId, content, opts, actionContext);
   const { name: localId } = await resolveEntityRef(db, rawId, opts, "task");
   assertTaskInWorkstream(db, localId, opts.workstream);
   const ws = await resolveExistingWorkstream(db, opts.workstream);
@@ -504,6 +511,47 @@ export async function cmdTaskNote(
     return;
   }
   console.log(pc.dim(`note appended to ${localId}`));
+}
+
+/**
+ * A tagged `task note`: the receipt is checked before the task is resolved, so
+ * a replay answers after the task is gone. `--json`: `actionReceipt`, `replayed`.
+ */
+async function taggedNote(
+  db: Db,
+  rawId: string,
+  content: string,
+  opts: {
+    workstream?: string;
+    json?: boolean;
+    author?: string;
+    report?: boolean;
+    review?: boolean;
+    kind?: NoteKind;
+  },
+  actionContext: ActionContext,
+): Promise<void> {
+  const slash = rawId.indexOf("/");
+  const problem = qualifiedRefProblem(rawId);
+  if (problem !== undefined) throw new UsageError(problem, { showHelp: false });
+  const ws = slash >= 0 ? rawId.slice(0, slash) : await resolveWorkstream(opts.workstream);
+  const localId = slash >= 0 ? rawId.slice(slash + 1) : rawId;
+  const author = opts.author ?? (await resolveActorIdentity());
+  const text = content === STDIN_ARG ? await readStdinText("note text") : unescapeNoteText(content);
+  const kind: NoteKind =
+    opts.report === true ? "report" : opts.review === true ? "review" : (opts.kind ?? "note");
+  const out = await runTagged(db, actionContext, () =>
+    addNote(db, localId, text, { author, workstream: ws, kind, actionContext }),
+  );
+  if (opts.json) {
+    emitJson({ taskName: localId, ...out });
+    return;
+  }
+  console.log(
+    pc.dim(
+      `${out.replayed ? "replayed note on" : "note appended to"} ${localId} (action ${actionContext.actionId})`,
+    ),
+  );
 }
 
 /** Bytes the edge records of one `show` may take before the notes get their share of the 4 KB. */

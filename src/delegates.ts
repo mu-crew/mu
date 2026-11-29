@@ -27,6 +27,13 @@
 
 import { createHash } from "node:crypto";
 import { dirname, join } from "node:path";
+import type { ActionContext } from "./action-context.js";
+import {
+  ActionConflictError,
+  type ActionReceipt,
+  journalSync,
+  OMITTED,
+} from "./action-receipts.js";
 import type { Db, DELEGATE_CALL_STATES } from "./db.js";
 import { parseVerdict, recordNote, type VerdictLabel } from "./delegate-verdict.js";
 import { say } from "./messages.js";
@@ -299,6 +306,17 @@ export interface RegisterDelegateOptions {
   record?: RecordRef;
   /** Admission: `starting` (a slot is free), `queued` (waits for one), `refused` (past the queue). */
   state?: "queued" | "starting" | "refused";
+  /** Tag the call with a declared action (src/action-receipts.ts): journaled, replayable. */
+  actionContext?: ActionContext;
+}
+
+/** A tagged register's answer: its receipt; the call when it (still) exists. */
+export interface TaggedRegisterResult {
+  actionReceipt: ActionReceipt;
+  /** A saved receipt answered: nothing was written. */
+  replayed: boolean;
+  created: boolean;
+  call?: DelegateRow;
 }
 
 /**
@@ -309,6 +327,64 @@ export interface RegisterDelegateOptions {
  * {@link DelegateCallConflictError} and writes nothing.
  */
 export function registerDelegateCall(
+  db: Db,
+  opts: RegisterDelegateOptions & { actionContext: ActionContext },
+): TaggedRegisterResult;
+export function registerDelegateCall(
+  db: Db,
+  opts: RegisterDelegateOptions & { actionContext?: undefined },
+): { call: DelegateRow; created: boolean };
+export function registerDelegateCall(
+  db: Db,
+  opts: RegisterDelegateOptions,
+): TaggedRegisterResult | { call: DelegateRow; created: boolean } {
+  const ctx = opts.actionContext;
+  if (ctx === undefined) return registerImpl(db, opts);
+  // The receipt is checked first (journalSync): a replay needs no live call or record task.
+  // A new id never takes credit for a call registered without it.
+  const out = journalSync(
+    db,
+    {
+      context: ctx,
+      verb: "delegate.register",
+      target: opts.callId,
+      request: {
+        workstream: opts.workstream,
+        caller: opts.caller,
+        request: opts.request,
+        wave: opts.wave ?? OMITTED,
+        record: opts.record ?? OMITTED,
+        state: opts.state ?? OMITTED,
+      },
+    },
+    () => {
+      const r = registerImpl(db, opts);
+      if (!r.created) {
+        throw new ActionConflictError(
+          ctx.actionId.toLowerCase(),
+          `call ${opts.callId} is already registered, not by this action`,
+        );
+      }
+      return {
+        value: r,
+        result: {
+          kind: "delegate",
+          callId: opts.callId,
+          task: `${opts.workstream}/${r.call.task}`,
+        },
+      };
+    },
+  );
+  const call = out.value?.call ?? getDelegateCall(db, opts.callId);
+  return {
+    actionReceipt: out.actionReceipt,
+    replayed: out.replayed,
+    created: out.value !== undefined,
+    ...(call !== undefined ? { call } : {}),
+  };
+}
+
+function registerImpl(
   db: Db,
   opts: RegisterDelegateOptions,
 ): { call: DelegateRow; created: boolean } {

@@ -13,6 +13,7 @@
 // AND by the bare worker-claim path, so both flavours answer "who am
 // I?" identically.
 
+import type { ActionContext } from "../action-context.js";
 import { GUARD_ALREADY_OWNED } from "../capture.js";
 import type { Db } from "../db.js";
 import { say } from "../messages.js";
@@ -43,6 +44,8 @@ export interface ReleaseResult {
 }
 
 export interface ReleaseTaskOptions extends AttributedEvidence {
+  /** The declared action this release belongs to (src/action-context.ts), stamped on its ops. */
+  actionContext?: ActionContext;
   /** `--if <rev>`: the task's revision from `mu task show`. A stale one
    *  throws `RevisionMismatchError` before any write. */
   ifRevision?: number;
@@ -83,7 +86,13 @@ export interface ReleaseTaskOptions extends AttributedEvidence {
 export function releaseTask(db: Db, localId: string, opts: ReleaseTaskOptions): ReleaseResult {
   return withOpContext(
     db,
-    { intent: "task.release", actor: opts.author, workstream: opts.workstream, group: "new" },
+    {
+      intent: "task.release",
+      actor: opts.author,
+      workstream: opts.workstream,
+      group: "new",
+      ...(opts.actionContext !== undefined ? { actionContext: opts.actionContext } : {}),
+    },
     () => releaseTaskImpl(db, localId, opts),
   );
 }
@@ -164,6 +173,9 @@ function releaseTaskBody(db: Db, localId: string, opts: ReleaseTaskOptions): Rel
 // ─── claimTask (verb) ──────────────────────────────────────────────────
 
 export interface ClaimTaskOptions extends AttributedEvidence {
+  /** The declared action this claim belongs to (src/action-context.ts): passed explicitly
+   *  across the claim's await, stamped on its ops by the synchronous leg. */
+  actionContext?: ActionContext;
   /** `--if <rev>`: the task's revision from `mu task show`. A stale one
    *  throws `RevisionMismatchError` inside the claim transaction, before
    *  any write. */
@@ -345,7 +357,13 @@ async function claimTaskImpl(
 
   return withOpContext(
     db,
-    { intent: "task.claim", actor: agentName, workstream: opts.workstream, group: "new" },
+    {
+      intent: "task.claim",
+      actor: agentName,
+      workstream: opts.workstream,
+      group: "new",
+      ...(opts.actionContext !== undefined ? { actionContext: opts.actionContext } : {}),
+    },
     () =>
       db
         .transaction(() => {
@@ -495,7 +513,13 @@ async function claimSelf(db: Db, localId: string, opts: ClaimTaskOptions): Promi
     opts.actor !== undefined && opts.actor !== "" ? opts.actor : await resolveActorIdentity();
   return withOpContext(
     db,
-    { intent: "task.claim", actor, workstream: opts.workstream, group: "new" },
+    {
+      intent: "task.claim",
+      actor,
+      workstream: opts.workstream,
+      group: "new",
+      ...(opts.actionContext !== undefined ? { actionContext: opts.actionContext } : {}),
+    },
     () =>
       db
         .transaction(() => {

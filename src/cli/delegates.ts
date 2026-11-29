@@ -47,6 +47,7 @@ import { formatBytes } from "../disk-recon.js";
 import { muTable, pc } from "../output.js";
 import { settleOwed } from "../wait-cursor.js";
 import { qualifiedRefProblem } from "../workstream-scope.js";
+import { actionContextOf, addActionOptions, runTagged } from "./action-flags.js";
 import { backupBeside, CHECKPOINT_PENDING, vacuumAndCheck } from "./db.js";
 import { readStdinText, STDIN_ARG } from "./stdin.js";
 
@@ -169,6 +170,10 @@ export interface RegisterOpts extends WsOpt {
   wave?: string;
   record?: string;
   state?: "queued" | "starting" | "refused";
+  actionId?: string;
+  initiator?: string;
+  onBehalfOf?: string;
+  actionOrigin?: string;
 }
 
 export async function cmdDelegatesRegister(
@@ -176,6 +181,7 @@ export async function cmdDelegatesRegister(
   callId: string,
   opts: RegisterOpts,
 ): Promise<void> {
+  const actionContext = actionContextOf(opts);
   const ws = await resolveExistingWorkstream(db, opts.workstream);
   const caller = opts.caller ?? callerFromEnv();
   if (caller === undefined) throw new UsageError("register needs --caller <session>");
@@ -203,7 +209,7 @@ export async function cmdDelegatesRegister(
     ...(opts.timeout !== undefined ? { timeoutS: opts.timeout } : {}),
     ...(opts.keep === true ? { keep: true } : {}),
   };
-  const out = registerDelegateCall(db, {
+  const base = {
     callId,
     caller,
     workstream: ws,
@@ -211,7 +217,19 @@ export async function cmdDelegatesRegister(
     ...(opts.wave !== undefined ? { wave: opts.wave } : {}),
     ...(record ? { record } : {}),
     ...(opts.state !== undefined ? { state: opts.state } : {}),
-  });
+  };
+  if (actionContext !== undefined) {
+    // Tagged: journaled; a replay answers from the receipt (the call may be gone).
+    const tagged = await runTagged(db, actionContext, () =>
+      registerDelegateCall(db, { ...base, actionContext }),
+    );
+    if (opts.json) return emitJson(tagged);
+    console.log(
+      `${tagged.replayed ? "replayed" : "registered"} ${callId} (action ${actionContext.actionId}: ${tagged.actionReceipt.state})`,
+    );
+    return;
+  }
+  const out = registerDelegateCall(db, base);
   if (opts.json) return emitJson(out);
   console.log(
     `${out.created ? "registered" : "already registered"} ${callId} as ${ws}/${out.call.task} (${out.call.state})`,
@@ -450,7 +468,8 @@ export function wireDelegatesCommands(program: Command): void {
       const opts = (this as Command).optsWithGlobals() as WsOpt & { wave?: string };
       return handle((db) => cmdDelegatesTally(db, opts), this as Command)();
     });
-  d.command("register <call-id>")
+  const register = d
+    .command("register <call-id>")
     .description(
       "Create a delegate call: the kind=delegate task, its brief and the call row, in one transaction. The same id with the same request is a no-op; a changed request is refused (exit 4). The record task must exist",
     )
@@ -467,11 +486,11 @@ export function wireDelegatesCommands(program: Command): void {
     .option("--record <ws/task>", "write the verdict onto this task")
     .option("--state <state>", "admission: queued (default) | starting | refused")
     .option(...WORKSTREAM_OPT)
-    .option(...JSON_OPT)
-    .action(function (callId: string) {
-      const opts = (this as Command).optsWithGlobals() as RegisterOpts;
-      return handle((db) => cmdDelegatesRegister(db, callId, opts), this as Command)();
-    });
+    .option(...JSON_OPT);
+  addActionOptions(register).action(function (callId: string) {
+    const opts = (this as Command).optsWithGlobals() as RegisterOpts;
+    return handle((db) => cmdDelegatesRegister(db, callId, opts), this as Command)();
+  });
   d.command("mark <call-id> <state>")
     .description(
       "Admission step, as a compare-and-set, for the pi runtime that holds the queue: starting (from queued or refused), queued (from refused: only that runtime drains it), running (from starting), refused (from queued or starting)",

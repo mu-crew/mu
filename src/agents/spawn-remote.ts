@@ -6,6 +6,8 @@
 // whether a remote spawn is a command gate (isCommandGate, re-exported there).
 
 import { basename } from "node:path";
+import type { ActionContext } from "../action-context.js";
+import { withActionContext } from "../action-receipts.js";
 import { deleteAgent, getAgent, insertAgent, pendingPaneIdFor } from "../agents.js";
 import type { Db } from "../db.js";
 import { type Harness, harnessOfCli, speaksMuCtl } from "../harnesses.js";
@@ -469,6 +471,8 @@ export async function rollbackRemoteWorktree(
   workstream: string,
   staged: StagedWorktree,
   paneGone: boolean,
+  /** A tagged spawn's declared action, stamped on the failure record. */
+  actionContext?: ActionContext,
 ): Promise<boolean> {
   let remoteGone = false;
   try {
@@ -485,11 +489,13 @@ export async function rollbackRemoteWorktree(
     });
   } catch {
     try {
-      emitEvent(
-        db,
-        workstream,
-        "agent.spawn_failed",
-        `agent spawn rollback ${name}: remote worktree ${staged.path} on ${staged.host} was not removed`,
+      withActionContext(db, actionContext, () =>
+        emitEvent(
+          db,
+          workstream,
+          "agent.spawn_failed",
+          `agent spawn rollback ${name}: remote worktree ${staged.path} on ${staged.host} was not removed`,
+        ),
       );
     } catch {
       // best-effort

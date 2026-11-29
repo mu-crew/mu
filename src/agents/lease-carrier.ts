@@ -18,6 +18,8 @@
 
 import { mkdirSync, rmSync } from "node:fs";
 import { dirname } from "node:path";
+import type { ActionContext } from "../action-context.js";
+import { withActionContext } from "../action-receipts.js";
 import { getAgent } from "../agents.js";
 import {
   abandonCarrierJob,
@@ -153,6 +155,8 @@ export function claimLeaseJobFile(
   workstream: string,
   name: string,
   r: WireRef,
+  /** A tagged spawn's declared action, stamped on the move record. */
+  actionContext?: ActionContext,
 ): { path: string; rev: number } {
   const path = leaseJobFile(db, workstream, name);
   mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
@@ -164,11 +168,14 @@ export function claimLeaseJobFile(
   }
   if (claimed.moved !== undefined) {
     try {
-      emitEvent(
-        db,
-        workstream,
-        "agent.spawn",
-        `agent spawn ${name}: a job file of an earlier reservation (${describeRead(claimed.moved.read)}) moved to ${claimed.moved.aside}`,
+      const moved = claimed.moved;
+      withActionContext(db, actionContext, () =>
+        emitEvent(
+          db,
+          workstream,
+          "agent.spawn",
+          `agent spawn ${name}: a job file of an earlier reservation (${describeRead(moved.read)}) moved to ${moved.aside}`,
+        ),
       );
     } catch {
       // best-effort
@@ -197,6 +204,8 @@ export async function rollbackLeaseJob(
   db: Db,
   a: { workstream: string; name: string; token: string },
   paneGone: boolean,
+  /** A tagged spawn's declared action, stamped on the rollback record. */
+  actionContext?: ActionContext,
 ): Promise<LeaseRollback> {
   const jobFile = leaseJobFile(db, a.workstream, a.name);
   const kept = (host: string, handle: string | null, why: string): LeaseRollback => {
@@ -205,7 +214,14 @@ export async function rollbackLeaseJob(
         ? say("carrier.rollback_reserved", a.name, a.workstream, host, why)
         : say("carrier.rollback_kept", a.name, a.workstream, host, handle, why);
     try {
-      emitEvent(db, a.workstream, "agent.spawn_failed", `agent spawn rollback ${a.name}: ${line}`);
+      withActionContext(db, actionContext, () =>
+        emitEvent(
+          db,
+          a.workstream,
+          "agent.spawn_failed",
+          `agent spawn rollback ${a.name}: ${line}`,
+        ),
+      );
     } catch {
       // best-effort
     }

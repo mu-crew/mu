@@ -1,5 +1,7 @@
 // mu — task edit/write verbs: add task, add note, update, delete.
 
+import type { ActionContext } from "../action-context.js";
+import { type ActionReceipt, journalSync, lastNotePutHlc, OMITTED } from "../action-receipts.js";
 import {
   type Db,
   DEFAULT_EFFORT_DAYS,
@@ -309,6 +311,17 @@ export interface AddNoteOptions {
    *  delegate's record group). Honoured by `addNote`; `insertNote` always
    *  inherits. */
   group?: "new" | "inherit";
+  /** Tag the note with a declared action (src/action-receipts.ts): journaled, replayable.
+   *  The note is then its own group (`group` is ignored). */
+  actionContext?: ActionContext;
+}
+
+/** A tagged note's answer: its receipt; the note on the run that wrote it. */
+export interface TaggedNoteResult {
+  actionReceipt: ActionReceipt;
+  /** A saved receipt answered: nothing was written. */
+  replayed: boolean;
+  note?: AddNoteResult;
 }
 
 export interface AddNoteResult {
@@ -348,8 +361,58 @@ export function addNote(
   db: Db,
   taskLocalId: string,
   content: string,
+  opts: AddNoteOptions & { actionContext: ActionContext },
+): TaggedNoteResult;
+export function addNote(
+  db: Db,
+  taskLocalId: string,
+  content: string,
+  opts: AddNoteOptions & { actionContext?: undefined },
+): AddNoteResult;
+export function addNote(
+  db: Db,
+  taskLocalId: string,
+  content: string,
   opts: AddNoteOptions,
-): AddNoteResult {
+): AddNoteResult | TaggedNoteResult {
+  const ctx = opts.actionContext;
+  if (ctx !== undefined) {
+    // The receipt is checked before the task is looked up: a replay needs no live task.
+    // It records the HLC of the note's own put, not a note ordinal.
+    const out = journalSync(
+      db,
+      {
+        context: ctx,
+        verb: "task.note",
+        target: `${opts.workstream}/${taskLocalId}`,
+        request: {
+          content,
+          kind: opts.kind ?? OMITTED,
+          author: opts.author ?? OMITTED,
+        },
+      },
+      () => {
+        const note = withOpContext(
+          db,
+          writerContext(db, "task.note", opts.author, "new", opts.workstream),
+          () => insertNote(db, taskLocalId, content, opts),
+        );
+        return {
+          value: note,
+          result: {
+            kind: "note",
+            task: `${opts.workstream}/${taskLocalId}`,
+            noteOp: lastNotePutHlc(db),
+          },
+        };
+      },
+    );
+    return {
+      actionReceipt: out.actionReceipt,
+      replayed: out.replayed,
+      ...(out.value !== undefined ? { note: out.value } : {}),
+    };
+  }
   return withOpContext(
     db,
     writerContext(db, "task.note", opts.author, opts.group, opts.workstream),

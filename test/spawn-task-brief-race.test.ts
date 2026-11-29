@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { insertAgent } from "../src/agents.js";
-import { cmdSpawn } from "../src/cli/agents.js";
+import { cmdSpawn } from "../src/cli/agent-spawn.js";
 import { type Db, openDb } from "../src/db.js";
 import { addTask } from "../src/tasks/edit.js";
 import { ensureWorkstream } from "../src/workstream.js";

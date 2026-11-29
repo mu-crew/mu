@@ -22,6 +22,7 @@ import {
 import { NOTE_KINDS, type NoteKind } from "../../db.js";
 import { TASK_SUBSTATES } from "../../tasks/status.js";
 import { TASK_STATUS_LIST } from "../../tasks.js";
+import { addActionOptions } from "../action-flags.js";
 import { installWaitSignals } from "../wait.js";
 import { cmdTaskAuto } from "./auto.js";
 import { cmdTaskCheck, cmdTaskVerdict } from "./checks.js";
@@ -193,7 +194,7 @@ export function wireTaskCommands(program: Command): void {
       )();
     });
 
-  task
+  const note = task
     .command("note <id> [text]")
     .description(
       "Append a note: <text> or -m/--message/--note/--text. Prose (an apostrophe ends '...'): pass `-` and a quoted heredoc, mu task note <id> - <<'EOF'; stdin is stored verbatim. --report files the report.",
@@ -216,39 +217,43 @@ export function wireTaskCommands(program: Command): void {
     )
     .option("--author <name>", "override the auto-detected author label")
     .option(...WORKSTREAM_OPT)
-    .option(...JSON_OPT)
-    .action(function (id: string, text: string | undefined) {
-      const opts = (this as Command).opts() as {
-        workstream?: string;
-        json?: boolean;
-        author?: string;
-        message?: string;
-        note?: string;
-        text?: string;
-        report?: boolean;
-        review?: boolean;
-        kind?: NoteKind;
-      };
-      // resolveNoteText throws UsageError; call it INSIDE the handle()
-      // callback so the typed-error → exit-code map wraps it. A throw
-      // from the .action() body itself escapes to commander's
-      // parse-time catch, which is a different (and DB-close-skipping)
-      // lane. Same rule every other verb's validation follows.
-      return handle(
-        (db) =>
-          cmdTaskNote(
-            db,
-            id,
-            resolveNoteText(text, {
-              "-m/--message": opts.message,
-              "--note": opts.note,
-              "--text": opts.text,
-            }),
-            opts,
-          ),
-        this as Command,
-      )();
-    });
+    .option(...JSON_OPT);
+  addActionOptions(note).action(function (id: string, text: string | undefined) {
+    const opts = (this as Command).opts() as {
+      actionId?: string;
+      initiator?: string;
+      onBehalfOf?: string;
+      actionOrigin?: string;
+      workstream?: string;
+      json?: boolean;
+      author?: string;
+      message?: string;
+      note?: string;
+      text?: string;
+      report?: boolean;
+      review?: boolean;
+      kind?: NoteKind;
+    };
+    // resolveNoteText throws UsageError; call it INSIDE the handle()
+    // callback so the typed-error → exit-code map wraps it. A throw
+    // from the .action() body itself escapes to commander's
+    // parse-time catch, which is a different (and DB-close-skipping)
+    // lane. Same rule every other verb's validation follows.
+    return handle(
+      (db) =>
+        cmdTaskNote(
+          db,
+          id,
+          resolveNoteText(text, {
+            "-m/--message": opts.message,
+            "--note": opts.note,
+            "--text": opts.text,
+          }),
+          opts,
+        ),
+      this as Command,
+    )();
+  });
 
   task
     .command("show <id>")

@@ -38,6 +38,8 @@
 // naming the next free key) instead of re-reporting the old delivery. The attempt lock is strict
 // (fails closed); the per-session lock stays inside spawnAgent.
 
+import type { ActionContext } from "../action-context.js";
+import { withActionContext } from "../action-receipts.js";
 import { type AgentRow, getAgentForCleanup, isPendingPaneId } from "../agents.js";
 import { getCarrierJobByName } from "../carrier-jobs.js";
 import {
@@ -157,6 +159,9 @@ export interface TaskSpawnOutcome {
 
 const manualKey = (req: TaskSpawnRequest): string => `manual:${req.attempt ?? req.task}`;
 
+/** A tagged attempt's key: only its action (src/agents/action-spawn.ts) reaches it, never `--attempt`. */
+export const actionAttemptKey = (actionId: string): string => `action:${actionId.toLowerCase()}`;
+
 /**
  * Check up front that a remote hooks brief fits the host exec limit before spawning anything.
  */
@@ -220,20 +225,23 @@ export async function pinBrief(
   workstream: string,
   text: string,
   generated = false,
+  actionContext?: ActionContext,
 ): Promise<"recorded" | "kept"> {
   // Resolve the author first: no await may sit between the check and the INSERT.
   const author = generated ? GENERATED_BRIEF_AUTHOR : await resolveActorIdentity();
   // One IMMEDIATE transaction takes the write lock before the check, so two
   // concurrent callers (in-process or separate CLIs) cannot both see "no brief".
-  const recorded = db
-    .transaction((): boolean => {
-      if (selectTaskNotes(db, task, { workstream }).notes.some((n) => n.kind === "brief")) {
-        return false;
-      }
-      addNote(db, task, text, { workstream, kind: "brief", author });
-      return true;
-    })
-    .immediate();
+  const recorded = withActionContext(db, actionContext, () =>
+    db
+      .transaction((): boolean => {
+        if (selectTaskNotes(db, task, { workstream }).notes.some((n) => n.kind === "brief")) {
+          return false;
+        }
+        addNote(db, task, text, { workstream, kind: "brief", author });
+        return true;
+      })
+      .immediate(),
+  );
   return recorded ? "recorded" : "kept";
 }
 
@@ -243,14 +251,21 @@ async function tryPinBrief(
   req: TaskSpawnRequest,
 ): Promise<"recorded" | "kept" | "pending"> {
   try {
-    return await pinBrief(db, req.task, req.spawn.workstream, req.text, req.generated === true);
+    return await pinBrief(
+      db,
+      req.task,
+      req.spawn.workstream,
+      req.text,
+      req.generated === true,
+      req.spawn.actionContext,
+    );
   } catch {
     return "pending";
   }
 }
 
 /** The worktree this attempt's agent runs in, as rollbackSpawn needs it (registry row at its cwd). */
-function stagedOf(db: Db, row: AgentRow): StagedWorktree | undefined {
+export function stagedOf(db: Db, row: AgentRow): StagedWorktree | undefined {
   // A remote worktree has no local registry row: the agent row carries host, path, base and repo.
   if (row.host !== null) {
     if (row.cwd === null || row.base === null || row.repo === null) return undefined;
@@ -294,6 +309,27 @@ export function savedIdentity(
  * resources are cleaned up. A delivered or unknown outcome is returned.
  */
 export async function spawnForTask(db: Db, req: TaskSpawnRequest): Promise<TaskSpawnOutcome> {
+  // A tagged attempt runs only under its action's lock and journal (spawnTagged).
+  if (req.spawn.actionContext !== undefined) {
+    throw new Error("a tagged task spawn runs through spawnTagged (src/agents/action-spawn.ts)");
+  }
+  return taskAttempt(db, req, manualKey(req));
+}
+
+/**
+ * The task-bound attempt of a tagged spawn, keyed `action:<id>`: the same
+ * journaled spawn, claim, rollback and first delivery as any manual attempt,
+ * reachable only through its action (the caller holds the action lock and
+ * owns the action receipt). Not an independently retryable attempt.
+ */
+export async function spawnForTaskAction(
+  db: Db,
+  req: TaskSpawnRequest & { spawn: { actionContext: ActionContext } },
+): Promise<TaskSpawnOutcome> {
+  return taskAttempt(db, req, actionAttemptKey(req.spawn.actionContext.actionId));
+}
+
+async function taskAttempt(db: Db, req: TaskSpawnRequest, key: string): Promise<TaskSpawnOutcome> {
   const ws = req.spawn.workstream;
   const taskId = taskIdFor(db, req.task, ws);
   if (taskId === null) throw new TaskNotFoundError(req.task, ws);
@@ -304,7 +340,6 @@ export async function spawnForTask(db: Db, req: TaskSpawnRequest): Promise<TaskS
   }
   await checkRemoteHooksBrief(db, req);
   if (req.spawn.host !== undefined) await refuseRemoteSpawnMux(db, req.spawn);
-  const key = manualKey(req);
   return withSpawnAttemptLock(
     db,
     taskId,
@@ -482,6 +517,9 @@ async function drive(
 ): Promise<TaskSpawnOutcome> {
   const resumed = typeof startAgent === "function" ? undefined : startAgent;
   const ws = req.spawn.workstream;
+  // A tagged attempt's action, passed explicitly to every claim and release across its awaits.
+  const actx =
+    req.spawn.actionContext !== undefined ? { actionContext: req.spawn.actionContext } : {};
   // Before any effect: a refusal leaves the reservation as it is (resumable).
   if (resumed === undefined) guard?.("spawn");
   let rec = start;
@@ -508,7 +546,7 @@ async function drive(
       // closed): a claim committed before a crash is undone too, a task
       // someone else holds now is not touched.
       try {
-        releaseTask(db, req.task, { workstream: ws, expectedOwnerId: owned });
+        releaseTask(db, req.task, { workstream: ws, expectedOwnerId: owned, ...actx });
       } catch {
         // best-effort: a held task is left for `mu task release`
       }
@@ -523,6 +561,8 @@ async function drive(
           undefined,
           undefined,
           agent.paneIdentity,
+          false,
+          req.spawn.actionContext,
         );
       } catch {
         // best-effort, as in spawnAgent's own rollback
@@ -552,6 +592,7 @@ async function drive(
       workstream: ws,
       agentName: target.name,
       expectedAgentId: target.incarnation,
+      ...actx,
     });
     claimed = true;
     rec = transitionReceipt(db, taskId, key, "claim");
@@ -620,7 +661,7 @@ async function drive(
     },
     undo: (p) => {
       try {
-        releaseTask(db, req.task, { workstream: ws, expectedOwnerId: p.incarnation });
+        releaseTask(db, req.task, { workstream: ws, expectedOwnerId: p.incarnation, ...actx });
       } catch {
         // best-effort: a held task is left for `mu task release`
       }
@@ -940,7 +981,11 @@ async function neverStarted(
 ): Promise<never> {
   const ws = req.spawn.workstream;
   try {
-    releaseTask(db, req.task, { workstream: ws, expectedOwnerId: agent.incarnation });
+    releaseTask(db, req.task, {
+      workstream: ws,
+      expectedOwnerId: agent.incarnation,
+      ...(req.spawn.actionContext !== undefined ? { actionContext: req.spawn.actionContext } : {}),
+    });
   } catch {
     // best-effort: a held task is left for `mu task release`
   }
@@ -956,6 +1001,9 @@ async function neverStarted(
     ws,
     undefined,
     carrier,
+    undefined,
+    false,
+    req.spawn.actionContext,
   );
   transitionReceipt(db, saved.taskId, saved.attemptKey, "never", { detail: why }, actor);
   throw new SpawnAttemptFailedError(req.task, saved.attemptKey, why);
