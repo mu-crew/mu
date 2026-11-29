@@ -23,6 +23,10 @@ Older releases, one file per major: [5](docs/history/CHANGELOG-5.md),
 - **Rex worker tabs are muted when several app clients are connected.** `rex do client.tab.mute` needs a client and refuses to pick one when two app clients (for example a second machine) are attached, so the mute from 6.0.2 failed silently and every new worker tab pinged on turn completion. On that refusal mu now mutes the tab on each app client with `-C <client>`.
 - **The close-time holder scan no longer resolves names.** `lsof` ran without `-n -P`, so every socket's peer went through DNS and a scan took 20-40 s on a host with a slow resolver (0.1 s with the flags). `worktreeHolders` and the remote quiescence scan now pass `-n -P`, so `mu agent close` previews are instant and the `agent-guards` tests no longer need a longer timeout there.
 
+### Changed
+
+- **The `hooks` channel reads a pane from OSC 7501 and the Stop recorder, not `murmur pane`.** `readHooksPane` joins the pane's own record (working, idle, done, error, or a blocked permission dialog; any other blocked kind reads idle and sendable) with the `hook_turns` row (session, settled turns, last text). A send is confirmed by a busy flip or a settled-turn rise, a turn finishing between two polls included; one that shows neither stays `unknown` and is never resent. A pane with no record reads unknown. A vtmux record outlives its harness, so one whose harness has left the pane's process tree reads `crashed` and refuses a send. `idle?` is gone from the read (a native record goes idle itself after an interrupt). tmux's `pane_program_kind` word `none` now reads as no kind.
+
 ## [6.0.2] — 2026-11-28
 
 ### Changed

@@ -1,63 +1,66 @@
-// mu — what murmur reports for one hook-harness pane (spec D3, D4).
+// mu — what the hooks channel knows about one hook-harness pane (spec D3, D4).
 //
-// `murmur pane <pane> --json` drains the pane's inbox into murmur's store
-// first, so its `run_count` is never a cached view: the `hooks` channel's
-// send gate, its ack and its dialog answer read it here. A pane murmur does
-// not answer for (murmur absent, or older than `murmur pane`) reads
-// `undefined`: unknown, never idle.
+// The pane's working / blocked / idle state is the harness's own OSC 7501
+// record, read through the multiplexer (`paneProgram`); the session, the
+// settled-turn count and the last turn's text are the Stop recorder's
+// `hook_turns` row (`readTurnRecord`). Nothing here asks murmur. A pane with
+// no OSC record reads `undefined`: unknown, never idle.
 
+import type { Db } from "../db.js";
 import { execFileCapture } from "../exec-file.js";
-import { vtmuxPaneStatus } from "../jobs/view.js";
+import { type Harness, harnessOfCli } from "../harnesses.js";
+import { harnessFromArgs, type ProcessTable, readProcessTable } from "../hook-chain.js";
+import { readTurnRecord, type TurnRecord } from "../hook-record.js";
+import { viewPid, vtmuxPaneProgram } from "../jobs/view.js";
 import { activeMux } from "../mux/detect.js";
+import type { PaneProgram } from "../mux/types.js";
 import { sleep } from "../tmux.js";
 
-/** One pane as murmur reports it after a drain. */
+/** One hook-harness pane: its OSC 7501 record joined with the Stop recorder's turn row. */
 export interface HooksPane {
   /**
-   * murmur's rendered word for the pane: `working`, `idle`, `idle?` (an
-   * interrupt mu sent that no harness event has confirmed), `blocked`, `done`,
-   * `error`, `crashed`. null: murmur knows nothing about the pane. Picked by
-   * attention priority (an old `error` outranks a running turn), so it is for
-   * messages only: the gates read `activity` and `attention`.
+   * The word for the pane: `working`, `idle`, `blocked` (a permission dialog
+   * only), `done`, `error`, or `crashed` (a record whose harness is gone). null:
+   * nothing is known. For messages only: the gates read `activity` and
+   * `attention`.
    */
   state: string | null;
-  /** The agent row's activity (`running`, `stopped`); null: no agent row. */
+  /** `running` (working, or a permission dialog open) or `stopped`; null: no record. */
   activity: string | null;
   /** The attention kinds the pane carries (`blocked`, `error`, `done`, `crashed`). */
   attention: string[];
-  /** The harness session the counts belong to; null: no agent row. */
+  /** The harness session of the turn record; null: no turn record yet. */
   sessionId: string | null;
-  /** Prompts submitted in this session; null: no agent row. */
+  /** Settled turns in that session (`TurnRecord.turns`); null: no turn record yet. */
   runCount: number | null;
-  /** When the pane's agent row last changed (epoch ms); null: no agent row. */
+  /** When the OSC record last changed (epoch ms), else the turn row's time; null: neither. */
   updatedAt: number | null;
-  /** The pending dialog's message (the tool name), when the pane is blocked. */
+  /** The permission dialog's message (a default when the record has none), when the pane is blocked on one. */
   blocked: string | null;
-  /** The `error` attention's message (a failed turn), when the pane carries one. */
+  /** The `error` record's message (a failed turn), when the pane is in `error`. */
   error: string | null;
-  /**
-   * When that `error` was first raised (epoch ms, murmur's `requested_at`).
-   * murmur keeps an attention through later turns and keeps its first time on
-   * a repeat, so an error older than `updatedAt` was not raised by the row's
-   * last event. null: no error, or a murmur that does not report the time.
-   */
+  /** When that `error` was reported (epoch ms): the record's own time. */
   errorAt: number | null;
   /**
-   * The last settled turn's assistant text (`turn_stopped`, head-capped at 64
-   * KB by murmur); null: none in this session. A turn that ended without text
-   * (an interrupt, a failure) leaves the previous turn's text here.
+   * The last settled turn's assistant text (the Stop recorder's `lastText`);
+   * null: none in this session. A turn that ended without text leaves the
+   * previous turn's text here.
    */
   lastText: string | null;
   /**
-   * The run (`runCount`) of the turn that wrote `lastText`, murmur's
-   * `last_text_run`: equal to `runCount` when the last turn wrote it, lower
-   * when it ended without text and left an earlier turn's; null when no turn
-   * of this session has. undefined (absent): a murmur too old to report it,
-   * so only a watch's own reads can tie a text to its turn.
+   * The settled turn (`runCount`) that wrote `lastText`, the recorder's
+   * `lastTextTurn`: equal to `runCount` when the last turn wrote it; null when
+   * no settled turn has. Always reported: only a watch's own reads tie a text
+   * to its turn when it is absent (a legacy report).
    */
   lastTextRun?: number | null;
-  /** False after an interrupt mu wrote that no harness event has confirmed (`idle?`). */
+  /** True except on the legacy test seam: a native record has no unconfirmed `idle?` interrupt. */
   confirmed: boolean;
+  /**
+   * Set only by `parseHooksPane` (the legacy test seam, which u3b/u5 delete):
+   * `runCount` counts submitted prompts, so a running pane's open turn is in it.
+   */
+  promptCount?: true;
 }
 
 export type MurmurPaneRunner = (paneId: string) => Promise<string | null>;
@@ -70,20 +73,12 @@ function serverRoute(): string[] {
   return socket !== undefined && socket.length > 0 ? ["-L", socket] : [];
 }
 
-const defaultRunner: MurmurPaneRunner = async (paneId) => {
-  // mu's own tmux server: the private test socket when one is set, else the
-  // server murmur finds from `$TMUX` or the default one, as mu's tmux calls do.
-  try {
-    const r = await execFileCapture("murmur", ["pane", paneId, "--json", ...serverRoute()], {
-      timeoutMs: 5_000,
-    });
-    return r.exitCode === 0 ? r.stdout : null;
-  } catch {
-    return null;
-  }
-};
-
-/** Replace `murmur pane` (tests: a fake harness's inbox). null restores the real one. */
+/**
+ * TEST SEAM, transitional (u3b replaces it): a runner that answers a pane with
+ * a `murmur pane --json` document is parsed as that report and bypasses the
+ * OSC read; null (or an answer of null) reads the pane natively. mu never runs
+ * `murmur pane`.
+ */
 export function setMurmurPaneRunnerForTests(run: MurmurPaneRunner | null): void {
   runnerForTests = run;
 }
@@ -166,7 +161,7 @@ export type MurmurClearRunner = (paneId: string) => Promise<boolean>;
 let clearRunnerForTests: MurmurClearRunner | null = null;
 
 const defaultClearRunner: MurmurClearRunner = async (paneId) => {
-  // The pane's server named outright (`-L`), as `murmur pane` is read: from
+  // The pane's server named outright (`-L`), as mu's own calls are routed: from
   // outside a private server, `murmur clear` would otherwise find the server
   // from `$TMUX`, else the default one. A murmur older than `clear -L` refuses
   // the option (murmur's clear itself always exits 0), so it is asked again
@@ -242,53 +237,163 @@ export function parseHooksPane(stdout: string): HooksPane | undefined {
       ? { lastTextRun: num(agent.last_text_run) }
       : {}),
     confirmed: agent?.confirmed !== false && d.state !== "idle?",
+    promptCount: true,
   };
 }
 
-/** Drain and read one pane; undefined when murmur does not answer. */
-export async function readHooksPane(
-  paneId: string,
-  identity?: string | null,
-): Promise<HooksPane | undefined> {
-  let stdout: string | null;
-  try {
-    stdout = await (runnerForTests ?? defaultRunner)(paneId);
-  } catch {
-    stdout = null;
-  }
-  if (stdout !== null) return parseHooksPane(stdout);
-  return await vtmuxHooksPane(paneId, identity);
-}
+const SHELLS = new Set(["sh", "bash", "zsh", "fish", "dash", "ksh", "tcsh", "csh", "nu"]);
+
+const children = (table: ProcessTable, pid: number): number[] => {
+  const out: number[] = [];
+  for (const row of table.values()) if (row.ppid === pid && row.pid !== pid) out.push(row.pid);
+  return out;
+};
 
 /**
- * With no murmur answer, a pane on vtmux with `vtmux-program-status on` still reports its state
- * natively (OSC 7501): enough for the send gate (blocked / running / sendable). It carries no
- * session or run count, so no paste is ever confirmed (it reports `unknown`, never resent).
+ * Whether the pane's process tree still holds the agent's harness. A vtmux record
+ * outlives its writer (only `state=clear` removes it), so a crashed harness leaves a
+ * stale `working` or `blocked` record that must not read as one. The pane's first
+ * process counts (mu runs the harness as the pane's own command): it is gone, or a
+ * shell with no harness below it, when the harness is gone. Unknowable (no `panePid`,
+ * a failed probe, no process table) reads alive: the record is trusted.
  */
-async function vtmuxHooksPane(
+async function harnessAlive(
   paneId: string,
-  identity?: string | null,
-): Promise<HooksPane | undefined> {
-  let status: Awaited<ReturnType<typeof vtmuxPaneStatus>>;
+  identity: string | null,
+  expected: Harness | undefined,
+): Promise<boolean> {
+  let pid: number | undefined;
   try {
-    status = await vtmuxPaneStatus(await activeMux(), paneId, identity);
+    pid = await viewPid(paneId, await activeMux(), identity);
+  } catch {
+    return true;
+  }
+  if (pid === undefined) return true;
+  const table = readProcessTable();
+  if (table === null) return true;
+  const root = table.get(pid);
+  if (root === undefined) return false;
+  const seen = new Set<number>();
+  const queue = [pid];
+  for (let next = queue.shift(); next !== undefined; next = queue.shift()) {
+    if (seen.has(next)) continue;
+    seen.add(next);
+    const row = table.get(next);
+    const h = row === undefined ? null : harnessFromArgs(row.args);
+    if (h !== null && (expected === undefined || h === expected)) return true;
+    queue.push(...children(table, next));
+  }
+  const argv0 = root.args.trim().split(/\s+/)[0] ?? "";
+  return !SHELLS.has(argv0.slice(argv0.lastIndexOf("/") + 1).replace(/^-/, ""));
+}
+
+/** The harness the agent row on this pane runs, to match its process tree against. */
+function expectedHarness(db: Db | undefined, paneId: string, identity: string | null) {
+  if (db === undefined) return undefined;
+  try {
+    const row = db
+      .prepare(
+        `SELECT cli, command FROM agents WHERE pane_id = ?
+         AND (pane_identity IS NULL OR ? IS NULL OR pane_identity = ?) ORDER BY id DESC LIMIT 1`,
+      )
+      .get(paneId, identity, identity) as { cli: string; command: string | null } | undefined;
+    return row === undefined ? undefined : harnessOfCli(row.cli, row.command ?? undefined);
   } catch {
     return undefined;
   }
-  if (status === undefined) return undefined;
-  return {
-    state: status === "busy" ? "working" : status === "needs_permission" ? "blocked" : "idle",
-    activity: status === "busy" ? "running" : "stopped",
-    attention: status === "needs_permission" ? ["blocked"] : [],
-    sessionId: null,
-    runCount: null,
-    updatedAt: null,
-    blocked: status === "needs_permission" ? "a permission dialog" : null,
-    error: null,
-    errorAt: null,
-    lastText: null,
+}
+
+/**
+ * Join an OSC 7501 record with the turn row into the pane report (D8): `working` is
+ * running; a permission dialog is `blocked` (and still running: the turn is open); any
+ * other blocked kind reads as idle and sendable, as `needs_input` always did; `done` and
+ * `error` are stopped. `crashed`: the record's harness is gone, so it speaks for nothing.
+ */
+export function hooksPaneOf(
+  program: PaneProgram,
+  turn: TurnRecord | undefined,
+  crashed = false,
+): HooksPane {
+  const facts = {
+    sessionId: turn?.sessionId ?? null,
+    runCount: turn?.turns ?? null,
+    lastText: turn?.lastText ?? null,
+    lastTextRun: turn === undefined ? null : turn.lastTextTurn,
+    updatedAt: program.sinceMs ?? turn?.updatedAt ?? null,
     confirmed: true,
   };
+  const none = { blocked: null, error: null, errorAt: null };
+  if (crashed) {
+    return { ...facts, ...none, state: "crashed", activity: "stopped", attention: ["crashed"] };
+  }
+  switch (program.state) {
+    case "working":
+      return { ...facts, ...none, state: "working", activity: "running", attention: [] };
+    case "blocked":
+      if (program.kind !== "permission") {
+        return { ...facts, ...none, state: "idle", activity: "stopped", attention: [] };
+      }
+      return {
+        ...facts,
+        ...none,
+        state: "blocked",
+        activity: "running",
+        attention: ["blocked"],
+        blocked: program.msg !== null && program.msg !== "" ? program.msg : "a permission dialog",
+      };
+    case "done":
+      return { ...facts, ...none, state: "done", activity: "stopped", attention: ["done"] };
+    case "error":
+      return {
+        ...facts,
+        state: "error",
+        activity: "stopped",
+        attention: ["error"],
+        blocked: null,
+        error: program.msg ?? "",
+        errorAt: program.sinceMs,
+      };
+    case "idle":
+      return { ...facts, ...none, state: "idle", activity: "stopped", attention: [] };
+  }
+}
+
+/**
+ * Read one pane: its OSC 7501 record from the multiplexer (on `identity`'s server),
+ * the turn row from `db` (without one, no session, count or text). undefined: no
+ * record (no harness has reported, the status is off, or the pane is gone), which
+ * reads as unknown. Never throws.
+ */
+export async function readHooksPane(
+  paneId: string,
+  identity?: string | null,
+  db?: Db,
+): Promise<HooksPane | undefined> {
+  if (runnerForTests !== null) {
+    let stdout: string | null;
+    try {
+      stdout = await runnerForTests(paneId);
+    } catch {
+      stdout = null;
+    }
+    if (stdout !== null) return parseHooksPane(stdout);
+  }
+  const key = identity ?? null;
+  let program: PaneProgram | undefined;
+  try {
+    program = await vtmuxPaneProgram(await activeMux(), paneId, key);
+  } catch {
+    return undefined;
+  }
+  if (program === undefined) return undefined;
+  let turn: TurnRecord | undefined;
+  try {
+    turn = db === undefined ? undefined : readTurnRecord(db, { paneId, identity: key });
+  } catch {
+    turn = undefined;
+  }
+  const alive = await harnessAlive(paneId, key, expectedHarness(db, paneId, key));
+  return hooksPaneOf(program, turn, !alive);
 }
 
 /** A non-negative integer env value in ms, else `fallback`. */
@@ -334,21 +439,21 @@ export type SendGate =
   | { ok: false; state: "blocked" | "running" | "unknown"; reason: string };
 
 /**
- * The `hooks` send gate (spec D4), on murmur's structured fields rather than
- * its rendered word: `blocked` attention is answered, never pasted into,
- * whatever else the pane carries; a `running` agent, and a running one with no
- * event for `stale` ms, read as refusals `--force` overrides; so does a pane
- * murmur cannot report, one with no agent row (its harness has not claimed it,
- * or has ended its session), and `crashed` (the harness is gone, and a paste
- * would reach whatever runs in the pane now). A stopped agent is sendable,
- * whether it reads `idle`, `idle?`, `done` or `error`.
+ * The `hooks` send gate (spec D4), on the report's structured fields rather than
+ * its word: a permission dialog is answered, never pasted into, whatever else
+ * the pane carries; a `running` agent, and a running one with no change for
+ * `stale` ms, read as refusals `--force` overrides; so does a pane with no
+ * OSC 7501 record (no harness has reported, or it ended its session), and
+ * `crashed` (the harness is gone, and a paste would reach whatever runs in the
+ * pane now). A stopped agent is sendable, whether it reads `idle`, `done`,
+ * `error` or is waiting on a non-permission question.
  */
 export function sendGate(pane: HooksPane | undefined, now: number, stale: number): SendGate {
   if (pane === undefined) {
-    return { ok: false, state: "unknown", reason: "murmur pane did not answer" };
+    return { ok: false, state: "unknown", reason: "no OSC 7501 record for the pane" };
   }
   if (pane.state === null) {
-    return { ok: false, state: "unknown", reason: "murmur has no row for the pane" };
+    return { ok: false, state: "unknown", reason: "no row for the pane" };
   }
   if (pane.blocked !== null) {
     return { ok: false, state: "blocked", reason: pane.blocked || "a permission dialog" };
@@ -358,33 +463,47 @@ export function sendGate(pane: HooksPane | undefined, now: number, stale: number
   }
   switch (pane.activity) {
     case null:
-      return { ok: false, state: "unknown", reason: "murmur has no harness row for the pane" };
+      return { ok: false, state: "unknown", reason: "no harness row for the pane" };
     case "running":
       if (pane.updatedAt !== null && now - pane.updatedAt > stale) {
         const s = Math.round((now - pane.updatedAt) / 1000);
         return { ok: false, state: "unknown", reason: `running, with no event for ${s}s` };
       }
-      return { ok: false, state: "running", reason: "murmur reads it running" };
+      return { ok: false, state: "running", reason: "its harness reports it working" };
     case "stopped":
       return { ok: true };
     default:
       return {
         ok: false,
         state: "unknown",
-        reason: `unrecognised murmur activity ${pane.activity || "(none)"}`,
+        reason: `unrecognised pane activity ${pane.activity || "(none)"}`,
       };
   }
 }
 
+/** A turn is open: the harness works, or a permission dialog holds it. */
+const busy = (p: HooksPane): boolean => p.activity === "running" || p.blocked !== null;
+
 /**
- * True when `after` shows a run that `before` did not: the run count rose in
- * the same session, or another session has started one. With no baseline (the
- * gate's read failed) nothing confirms: an old row's count is no evidence. When
- * murmur reported the pane with no agent row, only a first run (`run_count`
- * 1) confirms.
+ * True when `after` is busy and `before` was not: a turn started since the
+ * baseline, whether or not it has settled. Needs a baseline; a pane already busy
+ * at the gate (a forced send) shows no flip, only a turn count rise.
+ */
+export function busyFlip(before: HooksPane | undefined, after: HooksPane | undefined): boolean {
+  return before !== undefined && after !== undefined && !busy(before) && busy(after);
+}
+
+/**
+ * True when `after` shows a run that `before` did not: a busy flip, the settled
+ * turn count rose in the same session, or another session has settled one. A turn
+ * that finishes between two polls still confirms (the count rose). With no
+ * baseline (the gate's read failed) nothing confirms: an old row's count is no
+ * evidence. A baseline with no turn row reads as zero turns, so only a first turn
+ * (`runCount` 1) confirms.
  */
 export function runStarted(before: HooksPane | undefined, after: HooksPane | undefined): boolean {
   if (before === undefined) return false;
+  if (busyFlip(before, after)) return true;
   if (after === undefined || after.runCount === null || after.runCount < 1) return false;
   if (before.runCount === null) return after.runCount === 1;
   if (after.sessionId !== before.sessionId) return true;
@@ -409,24 +528,27 @@ export function eventArrived(before: HooksPane | undefined, after: HooksPane | u
   );
 }
 
-/** Poll cadence of an ack. Each poll is one `murmur pane` process. */
+/** Poll cadence of an ack. Each poll is one multiplexer read (and one process table read). */
 const ACK_POLL_MS = 250;
 
 /**
  * Read the pane until `done` holds, within `ms`: the pane that satisfied it,
  * or undefined. Bounded by both the clock and the poll count, so a test's
- * no-op sleep ends it too. Never resends anything.
+ * no-op sleep ends it too. Never resends anything. `identity` fences a tmux
+ * pane to its server; `db` reads the turn row (without it, no turn facts).
  */
 export async function pollPane(
   paneId: string,
   ms: number,
   done: (pane: HooksPane | undefined) => boolean,
+  identity?: string | null,
+  db?: Db,
 ): Promise<HooksPane | undefined> {
   const deadline = Date.now() + ms;
   const polls = Math.ceil(ms / ACK_POLL_MS) + 1;
   for (let i = 0; i < polls; i++) {
     if (i > 0) await sleep(ACK_POLL_MS);
-    const pane = await readHooksPane(paneId);
+    const pane = await readHooksPane(paneId, identity, db);
     if (done(pane)) return pane;
     if (Date.now() >= deadline) break;
   }
@@ -434,24 +556,27 @@ export async function pollPane(
 }
 
 /**
- * Turns settled in the pane's session. `run_count` counts submitted prompts,
- * so a running (or blocked) pane's current turn has not settled yet; pi's
- * `runs`, which the wait baselines mirror, counts settled runs. undefined: no
- * agent row.
+ * Turns settled in the pane's session: the turn row's count in every state (a
+ * running turn has not settled, so it is not in it). A pane with a record but no
+ * turn row has settled none: 0, a new session's baseline. undefined: no OSC record.
  */
 export function settledRuns(pane: HooksPane): number | undefined {
-  if (pane.runCount === null || pane.activity === null) return undefined;
-  return pane.activity === "running" ? Math.max(0, pane.runCount - 1) : pane.runCount;
+  if (pane.promptCount === true) {
+    if (pane.runCount === null || pane.activity === null) return undefined;
+    return pane.activity === "running" ? Math.max(0, pane.runCount - 1) : pane.runCount;
+  }
+  if (pane.runCount !== null) return pane.runCount;
+  return pane.activity === null ? undefined : 0;
 }
 
 /**
- * True when `after` shows a fresh session that `before` did not: another
- * session id, or the same one started over from run 0 (murmur resets
- * `run_count` on every `session_start` that is not a resume). With no
- * baseline nothing confirms.
+ * True when `after` shows a fresh session that `before` did not: a busy flip
+ * (the fresh command's own turn), another session id, or the same one started
+ * over from run 0. With no baseline nothing confirms.
  */
 export function freshStarted(before: HooksPane | undefined, after: HooksPane | undefined): boolean {
   if (before === undefined || after === undefined) return false;
+  if (busyFlip(before, after)) return true;
   if (after.activity === null || after.sessionId === null) return false;
   if (before.sessionId === null) return after.runCount === 0;
   if (after.sessionId !== before.sessionId) return true;
@@ -461,7 +586,9 @@ export function freshStarted(before: HooksPane | undefined, after: HooksPane | u
 /**
  * True when `after` shows a run in a session other than `before`'s: what
  * confirms a fresh session's first prompt on a harness whose new session
- * reports itself only on that prompt (codex, muse).
+ * reports itself only with its first settled turn (codex, muse). A busy flip
+ * does not confirm it: a harness that ignored the fresh command runs the text
+ * in the old session, and that send stays unconfirmed.
  */
 export function runInNewSession(
   before: HooksPane | undefined,

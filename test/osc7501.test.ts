@@ -173,6 +173,17 @@ describe("tmux paneProgram", () => {
     }
   });
 
+  it("reads the word `none` vtmux prints for a kind-less record as no kind", async () => {
+    expect(await program(`${row({ s: "blocked", k: "none", id: "" })}|why`)).toEqual({
+      state: "blocked",
+      kind: null,
+      msg: "why",
+      sinceMs: 1700000,
+    });
+    // ...so it is not a permission dialog.
+    expect(await status(row({ s: "blocked", k: "none", id: "" }))).toBe("needs_input");
+  });
+
   it("returns undefined without a native record and null for missing metadata", async () => {
     expect(await program(row({}))).toBeUndefined();
     expect(await program(row({ s: "idle", v: "" }))).toBeUndefined();
@@ -317,11 +328,13 @@ describe("hooks channel on vtmux without murmur", () => {
   const read = async (fields: string) => {
     setMuxForTests(tmuxBackend);
     setMurmurPaneRunnerForTests(async () => null);
-    setTmuxExecutor(async () => ok(`${fields}\n`));
+    // A record changed just now: a stale one reads unknown, not working.
+    const fresh = fields.replace(/\|1700$/, `|${Math.floor(Date.now() / 1000)}`);
+    setTmuxExecutor(async () => ok(`${fresh}\n`));
     return readHooksPane("%3");
   };
 
-  it("reads the native state when murmur does not answer, so the send gate decides", async () => {
+  it("reads the native state, so the send gate decides", async () => {
     const idle = await read(row({ s: "idle" }));
     expect(sendGate(idle, Date.now(), 600_000)).toEqual({ ok: true });
     const busy = await read(row({ s: "working", r: "working" }));

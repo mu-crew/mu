@@ -757,7 +757,8 @@ export async function paneProgram(ref: string | VerifiedPaneRef): Promise<PanePr
     return undefined;
   return {
     state: root,
-    kind: selected && root === "blocked" ? kind || null : null,
+    // vtmux prints the word `none` for a record with no kind.
+    kind: selected && root === "blocked" && kind && kind !== "none" ? kind : null,
     msg: selected ? message.join("|") || null : null,
     sinceMs: selected ? stateTimeMs(time) : null,
   };

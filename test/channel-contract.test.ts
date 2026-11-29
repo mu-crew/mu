@@ -842,7 +842,7 @@ describe("the hooks channel: send gate, ack, never resent", () => {
     setMurmurPaneRunnerForTests(async () => null);
     await expect(deliver(target, "hello", {})).rejects.toMatchObject({
       state: "unknown",
-      reason: "murmur pane did not answer",
+      reason: "no OSC 7501 record for the pane",
     });
     expect(fake.calls).toEqual([]);
     const sent = await underEnv("MU_SEND_ACK_MS", "500", () =>
@@ -899,7 +899,7 @@ describe("the hooks channel: send gate, ack, never resent", () => {
     });
     await expect(deliver(target, "hello", {})).rejects.toMatchObject({
       state: "unknown",
-      reason: "murmur has no harness row for the pane",
+      reason: "no harness row for the pane",
     });
     expect(fake.calls).toEqual([]);
   });
