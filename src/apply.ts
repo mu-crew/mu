@@ -56,6 +56,7 @@ import {
   SYNCED_ENTITIES,
   type SyncedEntity,
 } from "./db.js";
+import { decisionBodyProblem, typedRecordId } from "./decisions.js";
 import {
   foldCheck,
   foldEdge,
@@ -68,6 +69,7 @@ import {
   noteIdentity,
 } from "./fold.js";
 import { compareHlc } from "./hlc.js";
+import { landingBodyProblem } from "./landings.js";
 import { withCaptureSuppressed } from "./op-context.js";
 
 /** An op as applied. Mirrors the `ops` row shape, minus the local-only
@@ -697,6 +699,12 @@ export function typedRecordOf(
   }
   if (body === null || typeof body !== "object" || Array.isArray(body))
     return { invalid: "body is not a JSON object" };
+  // The writer's own shape and hash rules (src/decisions.ts, src/landings.ts):
+  // ingest and rebuild refuse what no local write could have produced.
+  const problem = entity === "decision" ? decisionBodyProblem(body) : landingBodyProblem(body);
+  if (problem !== undefined) return { invalid: problem };
+  if (typedRecordId(entity, scope, body) !== id)
+    return { invalid: "id does not match its content" };
   return { entity, scope, id, body: op.payload };
 }
 

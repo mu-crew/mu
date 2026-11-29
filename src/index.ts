@@ -156,6 +156,7 @@ export {
   type Op,
   OpEntityNotSyncedError,
   OpKeyMalformedError,
+  TypedOpInvalidError,
 } from "./apply.js";
 export {
   type AttemptPlan,
@@ -609,6 +610,7 @@ export {
   taskRevision,
   taskRevisions,
 } from "./revision.js";
+export { OpConflictError } from "./segment-compare.js";
 export {
   applyIncomingOp,
   discoverPeers,

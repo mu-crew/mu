@@ -10,6 +10,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { actionContextJson } from "../src/action-context.js";
 import { applyOp, type Op, TypedOpInvalidError } from "../src/apply.js";
 import { type Db, openDb } from "../src/db.js";
+import { typedRecordId } from "../src/decisions.js";
 import { checkCheapDriftInvariant, checkDrift } from "../src/drift.js";
 import { nextHlc } from "../src/hlc.js";
 import { withCaptureSuppressed, withOpContext } from "../src/op-context.js";
@@ -81,19 +82,45 @@ const seed = (db: Db, ...ids: string[]): void => {
   for (const id of ids) addTask(db, { workstream: "demo", localId: id, title: id });
 };
 
-/** The typed writer contract (M1): reserve an HLC, insert under the intent. */
+/** A valid stored decision body (the writer's canonical form). */
+const decisionBody = (setId: string): Record<string, unknown> => ({
+  setId,
+  parents: [],
+  candidates: ["task:demo/a"],
+  dispositions: [{ ref: "task:demo/a", verdict: "keep", reason: "" }],
+  evidence: [],
+  rationale: "only arm",
+  author: "w",
+  legacyNote: null,
+});
+
+/** A valid stored landing body. */
+const landingBody = (mode: "ancestor" | "attested"): Record<string, unknown> => ({
+  completion: "001764000000000.000000.m",
+  targetRef: "refs/heads/main",
+  targetSha: HEX("c").slice(0, 40),
+  baseSha: HEX("b").slice(0, 40),
+  sourceSha: HEX(mode === "ancestor" ? "c" : "d").slice(0, 40),
+  landedSha: HEX("c").slice(0, 40),
+  mode,
+  author: "w",
+  legacyNote: null,
+});
+
+/** The typed writer contract (M1): reserve an HLC, insert under the intent.
+ *  Returns the occurrence HLC and the content id. */
 const recordTyped = (
   db: Db,
   table: "decision_sets" | "landing_receipts",
   scope: string,
-  id: string,
   body: Record<string, unknown>,
-): string => {
-  const [intent, cols] =
+): { hlc: string; id: string } => {
+  const [intent, cols, entity] =
     table === "decision_sets"
-      ? ["decision.record", "goal_key, decision_id"]
-      : ["landing.record", "unit_key, receipt_id"];
-  return withOpContext(db, { intent, actor: "w", actionContext: CTX }, () => {
+      ? (["decision.record", "goal_key, decision_id", "decision"] as const)
+      : (["landing.record", "unit_key, receipt_id", "landing"] as const);
+  const id = typedRecordId(entity, scope, body);
+  const hlc = withOpContext(db, { intent, actor: "w", actionContext: CTX }, () => {
     const hlc = nextHlc(db);
     db.prepare(`INSERT INTO ${table} (${cols}, hlc, body_json) VALUES (?, ?, ?, ?)`).run(
       scope,
@@ -103,6 +130,7 @@ const recordTyped = (
     );
     return hlc;
   });
+  return { hlc, id };
 };
 
 const peerOp = (over: Partial<Op> = {}): Op => ({
@@ -349,18 +377,18 @@ describe("one comparator on every existing (machine_id, hlc)", () => {
 describe("typed records", () => {
   it("decision and landing round-trip a segment, idempotently", async () => {
     seed(a, "goal");
-    const dh = recordTyped(a, "decision_sets", "demo/goal", HEX("a"), { setId: "s1", parents: [] });
-    const lh = recordTyped(a, "landing_receipts", "demo/goal", HEX("b"), { mode: "ancestor" });
+    const d = recordTyped(a, "decision_sets", "demo/goal", decisionBody("s1"));
+    const l = recordTyped(a, "landing_receipts", "demo/goal", landingBody("ancestor"));
     await flushSegment(a, dir);
     const r = ingestSegment(b, peerOfA());
     expect(r.defects).toEqual([]);
     expect(b.prepare("SELECT goal_key, decision_id, hlc FROM decision_sets").all()).toEqual([
-      { goal_key: "demo/goal", decision_id: HEX("a"), hlc: dh },
+      { goal_key: "demo/goal", decision_id: d.id, hlc: d.hlc },
     ]);
     expect(b.prepare("SELECT unit_key, receipt_id, hlc FROM landing_receipts").all()).toEqual([
-      { unit_key: "demo/goal", receipt_id: HEX("b"), hlc: lh },
+      { unit_key: "demo/goal", receipt_id: l.id, hlc: l.hlc },
     ]);
-    expect(ctxOf(b, dh)).toBe(actionContextJson(CTX as never));
+    expect(ctxOf(b, d.hlc)).toBe(actionContextJson(CTX as never));
     resetWatermark(b, peerOfA().watermarkKey ?? "");
     expect(ingestSegment(b, peerOfA()).defects).toEqual([]);
     expect(b.prepare("SELECT COUNT(*) AS n FROM decision_sets").get()).toEqual({ n: 1 });
@@ -377,6 +405,45 @@ describe("typed records", () => {
     );
     const prose = peerOp({ entity: "decision", intent: "log", key: "x", payload: '"hi"' });
     expect(applyOp(b, prose).changed).toBe(false);
+  });
+
+  it("ingest validates the content id and the canonical body shape (M3's validator)", () => {
+    seed(b, "goal");
+    const typed = (entity: "decision" | "landing", body: Record<string, unknown>, id?: string) =>
+      peerOp({
+        entity,
+        intent: `${entity}.record`,
+        key: `demo/goal#${id ?? typedRecordId(entity, "demo/goal", body)}`,
+        payload: JSON.stringify(body),
+      });
+    // A well-formed id that does not hash this body.
+    expect(() => applyOp(b, typed("decision", decisionBody("s1"), HEX("e")))).toThrow(
+      /does not match/,
+    );
+    expect(() => applyOp(b, typed("landing", landingBody("ancestor"), HEX("e")))).toThrow(
+      TypedOpInvalidError,
+    );
+    // An id that hashes the body, but a body no writer produces.
+    const blankRationale = { ...decisionBody("s1"), rationale: " " };
+    expect(() => applyOp(b, typed("decision", blankRationale))).toThrow(TypedOpInvalidError);
+    const unsorted = {
+      ...decisionBody("s1"),
+      candidates: ["task:demo/b", "task:demo/a"],
+      dispositions: [
+        { ref: "task:demo/b", verdict: "drop", reason: "" },
+        { ref: "task:demo/a", verdict: "keep", reason: "" },
+      ],
+    };
+    expect(() => applyOp(b, typed("decision", unsorted))).toThrow(/canonical/);
+    const shortSha = { ...landingBody("ancestor"), landedSha: "abc" };
+    expect(() => applyOp(b, typed("landing", shortSha))).toThrow(TypedOpInvalidError);
+    expect(() => applyOp(b, typed("landing", { ...landingBody("attested"), extra: 1 }))).toThrow(
+      TypedOpInvalidError,
+    );
+    expect(b.prepare("SELECT COUNT(*) AS n FROM decision_sets").get()).toEqual({ n: 0 });
+    // The valid ones project.
+    expect(applyOp(b, typed("decision", decisionBody("s1"))).changed).toBe(true);
+    expect(applyOp(b, typed("landing", landingBody("attested"))).changed).toBe(true);
   });
 
   it("an invalid typed line halts ingest at that line", async () => {
@@ -415,14 +482,14 @@ describe("typed records", () => {
 describe("rebuild and drift over typed tables", () => {
   it("rebuild projects decision_sets / landing_receipts and copies action_context; drift is clean", () => {
     seed(a, "goal");
-    const dh = recordTyped(a, "decision_sets", "demo/goal", HEX("a"), { setId: "s1" });
-    recordTyped(a, "landing_receipts", "demo/goal", HEX("b"), { mode: "attested" });
+    const d = recordTyped(a, "decision_sets", "demo/goal", decisionBody("s1"));
+    recordTyped(a, "landing_receipts", "demo/goal", landingBody("attested"));
     const out = join(tempDir, "rebuilt.db");
     const report = rebuildInto(a, { targetPath: out });
     expect(report.rebuiltRows).toMatchObject({ decision_sets: 1, landing_receipts: 1 });
     const r = openDb({ path: out });
     try {
-      expect(ctxOf(r, dh)).toBe(actionContextJson(CTX as never));
+      expect(ctxOf(r, d.hlc)).toBe(actionContextJson(CTX as never));
     } finally {
       r.close();
     }
@@ -432,7 +499,7 @@ describe("rebuild and drift over typed tables", () => {
 
   it("drift names a typed occurrence missing from live, and one the log cannot explain", () => {
     seed(a, "goal");
-    recordTyped(a, "decision_sets", "demo/goal", HEX("a"), { setId: "s1" });
+    recordTyped(a, "decision_sets", "demo/goal", decisionBody("s1"));
     withCaptureSuppressed(a, () => {
       a.prepare("DELETE FROM decision_sets").run();
       a.prepare(

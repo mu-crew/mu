@@ -249,6 +249,8 @@ describe("recordLandingReceipt", () => {
 
   it("unreadable Git is LandingGitError", () => {
     expect(() => land({ git: () => ({ status: null, stdout: "" }) })).toThrow(LandingGitError);
+    // git ran but could not read the checkout (no such dir, not a repository).
+    expect(() => land({ git: () => ({ status: 128, stdout: "" }) })).toThrow(LandingGitError);
   });
 
   it("refuses a stale completion and a dead unit", () => {

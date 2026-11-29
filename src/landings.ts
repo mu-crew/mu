@@ -230,6 +230,9 @@ class Git {
       `${oid}^{commit}`,
     ]);
     const full = r.stdout.trim().toLowerCase();
+    // --quiet: a missing object exits 1; 128 is git failing to read the
+    // checkout at all (no such directory, not a repository).
+    if (r.status === 128) throw new LandingGitError(`git cannot read a checkout at ${this.repo}`);
     if (r.status !== 0 || full === "")
       throw new LandingVerificationError(
         `${flag} ${oid} is not a commit in this checkout (missing or ambiguous)`,
@@ -298,6 +301,61 @@ function targetRefOf(target: string): `refs/heads/${string}` {
   )
     throw new TypedRecordInputError(`--target ${JSON.stringify(target)} is not a named branch`);
   return `refs/heads/${name}`;
+}
+
+const LANDING_KEYS = [
+  "author",
+  "baseSha",
+  "completion",
+  "landedSha",
+  "legacyNote",
+  "mode",
+  "sourceSha",
+  "targetRef",
+  "targetSha",
+] as const;
+const OID = /^[0-9a-f]{40}$/;
+
+/**
+ * Why a stored landing body (the wire body: the receipt minus id and unit) is
+ * not one the writer would produce, or undefined: exact keys, full lowercase
+ * OIDs, a named-branch ref, HLCs, and the mode's body-level rules. The one
+ * shape check for ingest and rebuild (src/apply.ts typedRecordOf); it needs no
+ * live unit and no Git.
+ */
+export function landingBodyProblem(body: unknown): string | undefined {
+  if (body === null || typeof body !== "object" || Array.isArray(body))
+    return "body is not a JSON object";
+  const b = body as Record<string, unknown>;
+  const keys = Object.keys(b).sort();
+  if (canonicalJson(keys) !== canonicalJson(LANDING_KEYS))
+    return `landing fields are ${LANDING_KEYS.join(", ")}`;
+  try {
+    for (const k of ["targetSha", "sourceSha", "landedSha"] as const)
+      if (typeof b[k] !== "string" || !OID.test(b[k])) return `${k} is not a full lowercase OID`;
+    if (b.baseSha !== null && (typeof b.baseSha !== "string" || !OID.test(b.baseSha)))
+      return "baseSha is not null or a full lowercase OID";
+    if (typeof b.completion !== "string") return "completion is not an HLC";
+    hlcOrFail("completion", b.completion);
+    if (b.legacyNote !== null) {
+      if (typeof b.legacyNote !== "string") return "legacyNote is not null or an HLC";
+      hlcOrFail("legacyNote", b.legacyNote);
+    }
+    if (typeof b.targetRef !== "string" || targetRefOf(b.targetRef) !== b.targetRef)
+      return "targetRef is not refs/heads/<branch>";
+  } catch (err) {
+    if (err instanceof TypedRecordInputError) return err.message;
+    throw err;
+  }
+  const authorProblem = opaqueProblem("author", b.author);
+  if (authorProblem !== undefined) return authorProblem;
+  if (b.mode === "ancestor") {
+    if (b.sourceSha !== b.landedSha) return "ancestor mode needs source = landed";
+    if (b.baseSha === null) return "ancestor mode needs a known base";
+  } else if (b.mode === "attested") {
+    if (b.sourceSha === b.landedSha) return "attested mode needs distinct source and landed";
+  } else return "mode is ancestor or attested";
+  return undefined;
 }
 
 /** The live occurrence HLC of receipt `id` under `unit`, or undefined. */
@@ -432,6 +490,7 @@ export function readLandingReceipts(db: Db, unit: TaskKey): LandingReceipt[] {
     seen.add(row.id);
     try {
       const body = JSON.parse(row.body_json) as LandingBody;
+      if (landingBodyProblem(body) !== undefined) continue;
       if (typedRecordId("landing", unit, body) !== row.id) continue;
       out.push({ id: row.id, unit, ...body });
     } catch {}

@@ -24,6 +24,7 @@ import { wireAgentCommands, wireSelfCommands } from "./cli/agents.js";
 import { openDashboardOrHelp } from "./cli/dashboard-launch.js";
 import { wireDbCommands } from "./cli/db.js";
 import { wireDbQueryCommand } from "./cli/db-query.js";
+import { wireDecisionCommands } from "./cli/decisions.js";
 import { wireDelegatesCommands } from "./cli/delegates.js";
 import { wireDoctorCommand } from "./cli/doctor.js";
 import {
@@ -39,6 +40,7 @@ import { hookArgv, hookParseFailure, wireHookCommand } from "./cli/hook.js";
 import { wireHostCommands } from "./cli/host.js";
 import { wireHumanNeededCommand } from "./cli/human-needed.js";
 import { wireInitCommand } from "./cli/init.js";
+import { wireLandingCommands } from "./cli/landings.js";
 import { wireLogCommand } from "./cli/log.js";
 import { wireNextCommand } from "./cli/next.js";
 import { wireOrchestrateCommand } from "./cli/orchestrate.js";
@@ -903,6 +905,8 @@ export function buildProgram(): Command {
   wireInitCommand(program);
   wireHumanNeededCommand(program);
   wireDelegatesCommands(program);
+  wireDecisionCommands(program);
+  wireLandingCommands(program);
   wireRebuildCommand(program);
   wireDbCommands(program);
   wireDbQueryCommand(program);

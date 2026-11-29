@@ -35,7 +35,7 @@ describe("bare verb-namespace prints --help instead of exiting silently", () => 
 
   // Every subcommand group that exists today. Adding/removing
   // namespaces requires updating this list.
-  const namespaces = ["task", "agent", "workstream"];
+  const namespaces = ["task", "agent", "workstream", "decision", "landing"];
 
   for (const ns of namespaces) {
     it(`\`mu ${ns}\` prints the namespace help block`, async () => {

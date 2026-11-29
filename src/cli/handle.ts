@@ -23,6 +23,12 @@
 
 import { type Command, CommanderError } from "commander";
 import {
+  ActionBusyError,
+  ActionConflictError,
+  ActionContextInvalidError,
+  ActionPendingError,
+} from "../action-receipts.js";
+import {
   CarrierJobKeptError,
   CarrierJobUnresolvedError,
   CarrierJobUnstoppedError,
@@ -81,6 +87,11 @@ import {
   WorkstreamNotFoundError,
 } from "../db.js";
 import {
+  DecisionHeadsConflictError,
+  TypedRecordInputError,
+  TypedRecordsUnavailableError,
+} from "../decisions.js";
+import {
   DelegateCallConflictError,
   DelegateNotFoundError,
   DelegateStateError,
@@ -109,6 +120,11 @@ import {
   HostProfileError,
 } from "../hosts.js";
 import { HumanNeededInvalidError } from "../human-needed.js";
+import {
+  LandingCompletionStaleError,
+  LandingGitError,
+  LandingVerificationError,
+} from "../landings.js";
 import { MuleDispatchStillExitingError } from "../local-loop.js";
 import { GroupIdAmbiguousError, GroupNotFoundError, LogKindReservedError } from "../logs.js";
 import { MuxError, NoMultiplexerError, PaneNotFoundError } from "../mux.js";
@@ -148,6 +164,7 @@ import {
   RemoteWorktreeConflictError,
 } from "../remote-worktree.js";
 import { RevisionMismatchError } from "../revision.js";
+import { OpConflictError } from "../segment-compare.js";
 import { syncDir } from "../segments.js";
 import { StateImportPendingError } from "../state-dir.js";
 import {
@@ -497,7 +514,11 @@ export function classifyError(err: unknown): { label: string; exitCode: number }
     // A blank reason or missing caller identity for `mu human-needed`.
     err instanceof HumanNeededInvalidError ||
     // A check's --by, brief or verdict text that cannot be recorded.
-    err instanceof CheckArgError
+    err instanceof CheckArgError ||
+    // A typed record's input (decision JSON, landing flags) or an action
+    // context of the wrong shape: nothing is written.
+    err instanceof TypedRecordInputError ||
+    err instanceof ActionContextInvalidError
   ) {
     return { label: "error", exitCode: 2 };
   }
@@ -620,7 +641,17 @@ export function classifyError(err: unknown): { label: string; exitCode: number }
     err instanceof ForgetPlanChangedError ||
     // An abbreviated group id matching several groups: the operator must
     // disambiguate. Guessing could pick the wrong group.
-    err instanceof GroupIdAmbiguousError
+    err instanceof GroupIdAmbiguousError ||
+    // A decision CAS on stale heads, a landing on a stale completion or one
+    // Git refuses, an action id taken, held or unresolved, and an op whose
+    // identity is recorded with another body (`sync --from`).
+    err instanceof DecisionHeadsConflictError ||
+    err instanceof LandingCompletionStaleError ||
+    err instanceof LandingVerificationError ||
+    err instanceof ActionConflictError ||
+    err instanceof ActionBusyError ||
+    err instanceof ActionPendingError ||
+    err instanceof OpConflictError
   ) {
     return { label: "conflict", exitCode: 4 };
   }
@@ -644,6 +675,11 @@ export function classifyError(err: unknown): { label: string; exitCode: number }
     // disagree), which is exactly that category — not a usage mistake (2)
     // and not a name collision (4).
     return { label: "drift", exitCode: 5 };
+  }
+  if (err instanceof TypedRecordsUnavailableError || err instanceof LandingGitError) {
+    // A DB without the typed-record tables, or a Git that cannot be run or
+    // read: substrate unavailable, never "no history".
+    return { label: "unavailable", exitCode: 5 };
   }
   if (err instanceof HazardFailError) {
     // Same lane as drift: a doctor `fail` row (the DB inside
@@ -1095,6 +1131,25 @@ export function handle(
       }
       process.exit(exitCode);
     }
+  };
+}
+
+/** `handle()` minus everything that touches state: no state import, no
+ *  writable open, no ambient ingest or flush. For a probe that opens its own
+ *  DB read-only (`mu decision capabilities`); its errors take the same
+ *  envelope and exit codes. */
+export function handleWithoutDb(fn: () => Promise<void>, command?: Command): () => Promise<void> {
+  return async () => {
+    let exitCode: number | undefined;
+    activeCommand = command;
+    try {
+      await fn();
+    } catch (err) {
+      exitCode = emitError(err);
+    } finally {
+      activeCommand = undefined;
+    }
+    if (exitCode !== undefined) process.exit(exitCode);
   };
 }
 

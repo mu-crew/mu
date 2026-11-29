@@ -376,6 +376,26 @@ export function canonicalDecisionBody(input: unknown, author: string): DecisionB
   return body;
 }
 
+/**
+ * Why a stored decision body (the wire body: the record minus id and goal) is
+ * not one the writer would produce, or undefined. The one shape check for
+ * local writes, ingest and rebuild (src/apply.ts typedRecordOf); it needs no
+ * live goal and no parents.
+ */
+export function decisionBodyProblem(body: unknown): string | undefined {
+  if (!isRecord(body)) return "body is not a JSON object";
+  const { author, ...input } = body;
+  if (typeof author !== "string") return "author must be a string";
+  try {
+    const canonical = canonicalDecisionBody(input, author);
+    if (canonicalJson(canonical) !== canonicalJson(body)) return "body is not in canonical form";
+  } catch (err) {
+    if (err instanceof TypedRecordInputError) return err.message;
+    throw err;
+  }
+  return undefined;
+}
+
 /** A stored body back to a DecisionSet, or null when it is malformed or its
  *  id does not match its content (never a head; listed as invalid). */
 function storedDecision(goal: TaskKey, id: string, bodyJson: string): DecisionSet | null {
