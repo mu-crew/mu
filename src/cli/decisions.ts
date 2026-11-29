@@ -5,18 +5,22 @@
 // (TaskNotFoundError), stale CAS 4, unreadable DB 5.
 //
 // `capabilities` is the one probe that must not touch state: it resolves the
-// writer's DB path, opens it READ-ONLY and never goes through `handle()`
-// (which imports state and opens the DB writable). No create, import,
-// migration, ingest or flush.
+// writer's DB path (refusing a remote workspace like the writer), opens it
+// READ-ONLY and never goes through `handle()` (which imports state and opens
+// the DB writable). No create, import, migration, ingest or flush, and no
+// `-wal`/`-shm` sidecar on a closed WAL-mode DB.
 
-import { existsSync } from "node:fs";
+import { closeSync, existsSync, openSync, readFileSync, readSync } from "node:fs";
+import Database from "better-sqlite3";
 import type { Command } from "commander";
 import type { TaskKey } from "../action-context.js";
 import { emitJson, handle, JSON_OPT, resolveEntityRef, WORKSTREAM_OPT } from "../cli.js";
-import { type Db, defaultDbPath, openDb } from "../db.js";
+import { type Db, defaultDbPath, openDb, refuseRemoteWorkspace } from "../db.js";
 import {
   type DecisionRead,
   type DecisionSetSummary,
+  type ImportLegacyResult,
+  importLegacyDecisionChain,
   listDecisionSets,
   type RecordCapabilities,
   type RecordDecisionResult,
@@ -63,6 +67,62 @@ export function decisionRecord(
   return { record: r.record, replayed: r.replayed };
 }
 
+export interface DecisionImportArgs {
+  goal: string;
+  workstream: string;
+  /** The stdin text: `{setId, revisions, expectedNoteSnapshot?}`. */
+  input: string;
+  author: string;
+  /** `--expected-note-snapshot`; else the input's `expectedNoteSnapshot`. */
+  expectedNoteSnapshot?: string;
+}
+
+const IMPORT_KEYS = ["setId", "revisions", "expectedNoteSnapshot"];
+
+/** `mu decision record <goal-id> -w <ws> --import-legacy --input - --author <name>
+ *  [--expected-note-snapshot <token>] --json`: one set's legacy chain, all or nothing. */
+export function decisionImportLegacy(
+  db: Db,
+  args: DecisionImportArgs,
+): Pick<ImportLegacyResult, "records" | "replayed"> {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(args.input);
+  } catch {
+    throw new TypedRecordInputError("--input is not valid JSON");
+  }
+  if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed))
+    throw new TypedRecordInputError(
+      "--import-legacy input is an object {setId, revisions, expectedNoteSnapshot}",
+    );
+  const o = parsed as Record<string, unknown>;
+  for (const k of Object.keys(o))
+    if (!IMPORT_KEYS.includes(k)) throw new TypedRecordInputError(`unknown import field ${k}`);
+  const inInput = o.expectedNoteSnapshot;
+  if (
+    args.expectedNoteSnapshot !== undefined &&
+    inInput !== undefined &&
+    inInput !== args.expectedNoteSnapshot
+  )
+    throw new TypedRecordInputError(
+      "--expected-note-snapshot and the input's expectedNoteSnapshot differ",
+    );
+  const token = args.expectedNoteSnapshot ?? inInput;
+  if (typeof token !== "string")
+    throw new TypedRecordInputError(
+      "--import-legacy needs the planner's note snapshot (--expected-note-snapshot or expectedNoteSnapshot)",
+    );
+  if (typeof o.setId !== "string") throw new TypedRecordInputError("setId must be a string");
+  const r = importLegacyDecisionChain(db, {
+    goal: scopeKey("goal", args.goal, args.workstream),
+    setId: o.setId,
+    revisions: o.revisions,
+    expectedNoteSnapshot: token,
+    author: args.author,
+  });
+  return { records: r.records, replayed: r.replayed };
+}
+
 /** `mu decision show <goal-id> -w <ws> --set <set-id> --json`. */
 export function decisionShow(
   db: Db,
@@ -93,16 +153,44 @@ export interface CapabilitiesReport extends RecordCapabilities {
 
 /** `mu decision capabilities --json`: read-only, never through `handle()`. */
 export function decisionCapabilities(opts: { dbPath?: string } = {}): CapabilitiesReport {
+  // The writer's path rule: a remote workspace without MU_DB_PATH has no DB.
+  if (opts.dbPath === undefined) refuseRemoteWorkspace();
   const dbPath = opts.dbPath ?? defaultDbPath();
   const segments = { segmentRead: [2, 3], segmentWrite: 3 };
   if (!existsSync(dbPath))
     return { dbPath, schema: null, capture: null, typedRecords: false, ...segments };
-  const db = openDb({ path: dbPath, readonly: true });
+  const db = closedWalDb(dbPath) ?? openDb({ path: dbPath, readonly: true });
   try {
     return { dbPath, ...readRecordCapabilities(db), ...segments };
   } finally {
     db.close();
   }
+}
+
+/**
+ * A WAL-mode DB with no `-wal` file is closed and complete in its main file,
+ * but even a read-only SQLite open would create `-wal` and `-shm` beside it
+ * (and better-sqlite3 has no `?immutable=1` URI). Read such a file into
+ * memory instead, marked rollback-mode (the in-memory VFS has no WAL);
+ * anything else (rollback mode, a live WAL) opens in place. A writer that
+ * starts mid-read can leave a torn copy: SQLite then reports it corrupt,
+ * exit 5, and a retry reads the live WAL. Null: open it normally.
+ */
+function closedWalDb(dbPath: string): Db | null {
+  if (existsSync(`${dbPath}-wal`)) return null;
+  const header = Buffer.alloc(20);
+  const fd = openSync(dbPath, "r");
+  try {
+    if (readSync(fd, header, 0, 20, 0) < 20) return null;
+  } finally {
+    closeSync(fd);
+  }
+  // Bytes 18/19: file format write/read version, 2 = WAL.
+  if (header.toString("latin1", 0, 16) !== "SQLite format 3\0" || header[18] !== 2) return null;
+  const image = readFileSync(dbPath);
+  image[18] = 1;
+  image[19] = 1;
+  return new Database(image, { readonly: true });
 }
 
 // ─── Commander wiring ─────────────────────────────────────────────────
@@ -140,20 +228,46 @@ export function wireDecisionCommands(program: Command): void {
     .description("Typed decision sets: which arms of a goal's set were kept, dropped or deferred");
   d.command("record <goal-id>")
     .description(
-      "Record one decision revision from a JSON object (setId, parents, candidates, dispositions, evidence, rationale, legacyNote). parents must name every current head ([] for a root); the same body replays; stale parents exit 4",
+      "Record a decision revision from JSON (setId, parents, candidates, dispositions, evidence, rationale, legacyNote: null); parents name every head (stale: exit 4). --import-legacy: {setId, revisions, expectedNoteSnapshot}, all or nothing",
     )
     .requiredOption("--input <json>", "the decision JSON (`-` reads stdin)")
     .requiredOption("--author <name>", "who decided")
+    .option("--import-legacy", "import one set's legacy JOIN chain (migration only)")
+    .option(
+      "--expected-note-snapshot <token>",
+      "with --import-legacy: the goal's note snapshot the plan was made against",
+    )
     .option(...WORKSTREAM_OPT)
     .option(...JSON_OPT)
     .action(function (goalId: string) {
       const opts = (this as Command).optsWithGlobals() as WsJson & {
         input: string;
         author: string;
+        importLegacy?: boolean;
+        expectedNoteSnapshot?: string;
       };
       return handle(async (db) => {
         const ref = await resolveEntityRef(db, goalId, opts, "task");
         const input = opts.input === STDIN_ARG ? await readStdinText("--input") : opts.input;
+        if (opts.importLegacy) {
+          const r = decisionImportLegacy(db, {
+            goal: ref.name,
+            workstream: ref.workstream,
+            input,
+            author: opts.author,
+            ...(opts.expectedNoteSnapshot !== undefined
+              ? { expectedNoteSnapshot: opts.expectedNoteSnapshot }
+              : {}),
+          });
+          if (opts.json) return emitJson(r);
+          const head = r.records.at(-1);
+          console.log(
+            `${r.replayed ? "replayed" : "imported"} ${r.records.length} legacy revision(s) on ${head?.goal} set ${head?.setId}`,
+          );
+          return;
+        }
+        if (opts.expectedNoteSnapshot !== undefined)
+          throw new TypedRecordInputError("--expected-note-snapshot needs --import-legacy");
         const r = decisionRecord(db, {
           goal: ref.name,
           workstream: ref.workstream,

@@ -209,11 +209,19 @@ class Git {
     return r;
   }
 
-  /** The tip of an exact ref (no DWIM), or a refusal. */
+  /** The tip of an exact ref (no DWIM), or a refusal. `--quiet` first:
+   *  a missing ref exits 1 (a refusal, 4), while 128 is git failing to read
+   *  the checkout (5); without it both exit 128. `--quiet` prints no hash,
+   *  so a second call reads it. */
   tip(ref: string): string {
+    const probe = this.exec(["show-ref", "--verify", "--quiet", ref]);
+    if (probe.status === 128)
+      throw new LandingGitError(`git cannot read a checkout at ${this.repo}`);
+    if (probe.status !== 0) throw new LandingVerificationError(`${ref} does not exist`);
     const r = this.exec(["show-ref", "--verify", "--hash", ref]);
     const oid = r.stdout.trim();
-    if (r.status !== 0 || oid === "") throw new LandingVerificationError(`${ref} does not exist`);
+    if (r.status !== 0 || oid === "")
+      throw new LandingVerificationError(`${ref} vanished during the check`);
     if (!FULL_OID_RE.test(oid)) throw new LandingVerificationError(`${ref} is not a SHA-1 commit`);
     return oid;
   }
@@ -375,7 +383,7 @@ function liveReceiptHlc(db: Db, unit: TaskKey, id: string): string | undefined {
  */
 export function recordLandingReceipt(db: Db, opts: RecordLandingOptions): RecordLandingResult {
   const { unit } = opts;
-  parseScopeKey("unit", unit);
+  const { workstream } = parseScopeKey("unit", unit);
   const authorProblem = opaqueProblem("--author", opts.author);
   if (authorProblem !== undefined) throw new TypedRecordInputError(authorProblem);
   if (!isAbsolute(opts.repo)) throw new TypedRecordInputError("--repo must be an absolute path");
@@ -422,6 +430,7 @@ export function recordLandingReceipt(db: Db, opts: RecordLandingOptions): Record
     {
       intent: "landing.record",
       actor: opts.author,
+      workstream,
       group: "new",
       ...(opts.actionContext !== undefined ? { actionContext: opts.actionContext } : {}),
     },

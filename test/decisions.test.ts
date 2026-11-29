@@ -7,25 +7,35 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { canonicalJson } from "../src/action-context.js";
+import { insertAgent } from "../src/agents.js";
 import { forget, planForget } from "../src/compact.js";
 import { type Db, openDb } from "../src/db.js";
 import {
   canonicalCandidateRef,
   canonicalDecisionBody,
   DecisionHeadsConflictError,
+  DecisionImportConflictError,
   type DecisionInput,
   forgetTypedRecords,
+  importLegacyDecisionChain,
   listDecisionSets,
+  parseScopeKey,
   readDecisionSet,
+  readGoalNoteSnapshot,
+  readNoteOpRefs,
   readRecordCapabilities,
   recordDecisionSet,
   TypedRecordInputError,
   typedRecordId,
 } from "../src/decisions.js";
 import { formatHlc } from "../src/hlc.js";
+import * as sdk from "../src/index.js";
 import { withCaptureSuppressed } from "../src/op-context.js";
-import { addTask, deleteTask } from "../src/tasks/edit.js";
-import { TaskNotFoundError } from "../src/tasks/errors.js";
+import { addNote, addTask, deleteTask } from "../src/tasks/edit.js";
+import { TaskNoteRangeError, TaskNotFoundError } from "../src/tasks/errors.js";
+import { isValidTaskId } from "../src/tasks/id.js";
+import { isValidWorkstreamName } from "../src/workstream.js";
+import { withEnv } from "./_env.js";
 import { rmFixtureDir } from "./_fs.js";
 import { legacyHardTeardown } from "./_teardown.js";
 
@@ -317,5 +327,330 @@ describe("forget and capabilities", () => {
 
   it("reports schema 15 / capture 10 / typed records", () => {
     expect(readRecordCapabilities(db)).toEqual({ schema: 15, capture: 10, typedRecords: true });
+  });
+});
+
+// ─── s4fix_records: review findings (sync #1–#5, core #6–#7) ──────────
+
+const notePuts = (task = GOAL): string[] =>
+  (
+    db
+      .prepare(
+        "SELECT hlc FROM ops WHERE entity = 'note' AND op = 'put' AND key LIKE ? ORDER BY hlc",
+      )
+      .all(`${task}#%`) as { hlc: string }[]
+  ).map((r) => r.hlc);
+
+/** A peer's copy of an existing op at another HLC (raw, capture suppressed). */
+function peerCopyOp(hlc: string, wallMs: number): string {
+  const row = db.prepare("SELECT * FROM ops WHERE hlc = ?").get(hlc) as Record<string, unknown>;
+  const at = formatHlc({ wallMs, counter: peerCounter++, machineId: "peer-machine" });
+  withCaptureSuppressed(db, () =>
+    db
+      .prepare(
+        `INSERT INTO ops (hlc, machine_id, group_id, actor, intent, entity, key, op, payload, created_at, action_context)
+         VALUES (?, 'peer-machine', 'g-peer', ?, ?, ?, ?, ?, ?, ?, 'null')`,
+      )
+      .run(
+        at,
+        row.actor,
+        row.intent,
+        row.entity,
+        String(row.key).replace(/#[^#]*$/, "#peer1"),
+        row.op,
+        row.payload,
+        row.created_at,
+      ),
+  );
+  return at;
+}
+
+describe("normal writes leave legacyNote null (sync #1)", () => {
+  it("refuses a non-null legacyNote outside the importer, writing nothing", () => {
+    addNote(db, "goal", "JOIN [v1] ...", { workstream: "demo", author: "mural" });
+    const [hlc] = notePuts();
+    expect(() => record({ legacyNote: hlc ?? null })).toThrow(TypedRecordInputError);
+    expect(() => record({ legacyNote: hlc ?? null })).toThrow(/legacyNote/);
+    expect(opCount()).toBe(0);
+  });
+});
+
+describe("readNoteOpRefs (sync #2)", () => {
+  it("returns the live note's put HLC by its ordinal", () => {
+    addNote(db, "goal", "first", { workstream: "demo", author: "a" });
+    addNote(db, "goal", "second", { workstream: "demo", author: "a" });
+    const [one, two] = notePuts();
+    expect(readNoteOpRefs(db, GOAL, 1)).toEqual([one]);
+    expect(readNoteOpRefs(db, GOAL, 2)).toEqual([two]);
+  });
+
+  it("returns EVERY surviving put of the note's fold identity, not a winner", () => {
+    addNote(db, "goal", "dup", { workstream: "demo", author: "a" });
+    const [mine] = notePuts();
+    const peer = peerCopyOp(mine ?? "", 9_000_000_000_000);
+    expect(readNoteOpRefs(db, GOAL, 1)).toEqual([mine, peer].sort());
+  });
+
+  it("drops puts a later del killed, and puts below the task horizon", () => {
+    addNote(db, "goal", "old", { workstream: "demo", author: "a" });
+    const [old] = notePuts();
+    // A peer re-put of the same identity, then the local row's del kills both.
+    peerCopyOp(old ?? "", 1);
+    db.prepare("DELETE FROM task_notes").run();
+    addNote(db, "goal", "new", { workstream: "demo", author: "a" });
+    const fresh = notePuts().at(-1);
+    expect(readNoteOpRefs(db, GOAL, 1)).toEqual([fresh]);
+    deleteTask(db, "goal", "demo", { dryRun: false });
+    addTask(db, { workstream: "demo", localId: "goal", title: "again" });
+    expect(() => readNoteOpRefs(db, GOAL, 1)).toThrow(TaskNoteRangeError);
+  });
+
+  it("a note number out of range or a dead task is exit 3", () => {
+    expect(() => readNoteOpRefs(db, GOAL, 1)).toThrow(TaskNoteRangeError);
+    expect(() => readNoteOpRefs(db, "demo/ghost", 1)).toThrow(TaskNotFoundError);
+  });
+
+  it("is exported from the SDK", () => {
+    expect(sdk.readNoteOpRefs).toBe(readNoteOpRefs);
+    expect(sdk.readGoalNoteSnapshot).toBe(readGoalNoteSnapshot);
+    expect(sdk.importLegacyDecisionChain).toBe(importLegacyDecisionChain);
+  });
+});
+
+describe("readGoalNoteSnapshot (sync #1)", () => {
+  it("is stable across reads, changes with the goal's notes, and ignores other tasks", () => {
+    const empty = readGoalNoteSnapshot(db, GOAL);
+    expect(empty).toMatch(/^[0-9a-f]{64}$/);
+    expect(readGoalNoteSnapshot(db, GOAL)).toBe(empty);
+    addTask(db, { workstream: "demo", localId: "other", title: "o" });
+    addNote(db, "other", "elsewhere", { workstream: "demo" });
+    expect(readGoalNoteSnapshot(db, GOAL)).toBe(empty);
+    addNote(db, "goal", "JOIN [v1]", { workstream: "demo", author: "mural" });
+    const one = readGoalNoteSnapshot(db, GOAL);
+    expect(one).not.toBe(empty);
+    db.prepare("DELETE FROM task_notes").run();
+    expect(readGoalNoteSnapshot(db, GOAL)).not.toBe(one);
+  });
+
+  it("writes nothing and refuses a dead goal", () => {
+    const before = (db.prepare("SELECT COUNT(*) AS n FROM ops").get() as { n: number }).n;
+    readGoalNoteSnapshot(db, GOAL);
+    expect((db.prepare("SELECT COUNT(*) AS n FROM ops").get() as { n: number }).n).toBe(before);
+    expect(() => readGoalNoteSnapshot(db, "demo/ghost")).toThrow(TaskNotFoundError);
+  });
+});
+
+describe("importLegacyDecisionChain (sync #1, core #6)", () => {
+  const rev = (legacyNote: string | null, rationale: string) => {
+    const { setId: _s, parents: _p, ...rest } = input({ rationale, legacyNote });
+    return rest;
+  };
+  let n1: string;
+  let n2: string;
+  beforeEach(() => {
+    addNote(db, "goal", "JOIN [v1] one", { workstream: "demo", author: "mural" });
+    addNote(db, "goal", "JOIN [v1] two", { workstream: "demo", author: "mural" });
+    [n1, n2] = notePuts() as [string, string];
+  });
+  const run = (over: Partial<Parameters<typeof importLegacyDecisionChain>[1]> = {}) =>
+    importLegacyDecisionChain(db, {
+      goal: GOAL,
+      setId: "s1",
+      revisions: [rev(n1, "first"), rev(n2, "second")],
+      expectedNoteSnapshot: readGoalNoteSnapshot(db, GOAL),
+      author: "mural",
+      ...over,
+    });
+
+  it("imports the whole chain oldest first, linked root -> successor, in one group", () => {
+    const r = run();
+    expect(r.replayed).toBe(false);
+    const [first, second] = r.records;
+    expect(first?.parents).toEqual([]);
+    expect(second?.parents).toEqual([first?.id]);
+    expect(r.records.map((x) => x.legacyNote)).toEqual([n1, n2]);
+    const ops = db
+      .prepare("SELECT hlc, group_id, intent FROM ops WHERE entity = 'decision' ORDER BY hlc")
+      .all() as { hlc: string; group_id: string; intent: string }[];
+    expect(ops.map((o) => o.hlc)).toEqual(r.hlcs);
+    expect(new Set(ops.map((o) => o.group_id)).size).toBe(1);
+    expect(readDecisionSet(db, GOAL, "s1")).toMatchObject({
+      state: "decided",
+      heads: [second?.id],
+    });
+  });
+
+  it("an exact completed import replays; nothing new is written", () => {
+    const first = run();
+    const again = run();
+    expect(again).toMatchObject({ replayed: true, hlcs: first.hlcs });
+    expect(again.records).toEqual(first.records);
+    expect(opCount()).toBe(2);
+  });
+
+  it("a stale note snapshot is refused (exit 4), writing nothing", () => {
+    const token = readGoalNoteSnapshot(db, GOAL);
+    addNote(db, "goal", "late JOIN", { workstream: "demo", author: "mural" });
+    let err: unknown;
+    try {
+      run({ expectedNoteSnapshot: token });
+    } catch (e) {
+      err = e;
+    }
+    expect(err).toBeInstanceOf(DecisionImportConflictError);
+    expect((err as DecisionImportConflictError).exitCode).toBe(4);
+    expect(opCount()).toBe(0);
+  });
+
+  it("competing typed history or a partial prefix is reported, never filled around", () => {
+    const native = record({ rationale: "native" });
+    expect(() => run()).toThrow(DecisionImportConflictError);
+    expect(opCount()).toBe(1);
+    // A partial prefix: only the root was imported before.
+    db.close();
+    db = openDb({ path: join(dir, "p.db") });
+    addTask(db, { workstream: "demo", localId: "goal", title: "goal" });
+    addNote(db, "goal", "JOIN [v1] one", { workstream: "demo", author: "mural" });
+    addNote(db, "goal", "JOIN [v1] two", { workstream: "demo", author: "mural" });
+    [n1, n2] = notePuts() as [string, string];
+    run({ revisions: [rev(n1, "first")] });
+    expect(() => run()).toThrow(DecisionImportConflictError);
+    expect(opCount()).toBe(1);
+    expect(native.replayed).toBe(false);
+  });
+
+  it("a mid-chain failure publishes no typed prefix", () => {
+    expect(() => run({ revisions: [rev(n1, "first"), rev(n2, "   ")] })).toThrow(
+      TypedRecordInputError,
+    );
+    expect(opCount()).toBe(0);
+    expect(readDecisionSet(db, GOAL, "s1").state).toBe("none");
+  });
+
+  it("every revision names a distinct surviving note put of the goal", () => {
+    expect(() => run({ revisions: [rev(null, "first")] })).toThrow(/legacyNote/);
+    expect(() => run({ revisions: [rev(n1, "a"), rev(n1, "b")] })).toThrow(/legacyNote/);
+    const foreign = formatHlc({ wallMs: 1, counter: 0, machineId: "nowhere" });
+    expect(() => run({ revisions: [rev(foreign, "a")] })).toThrow(/legacyNote/);
+    expect(() => run({ revisions: [] })).toThrow(TypedRecordInputError);
+    expect(opCount()).toBe(0);
+  });
+
+  it("refuses a roster change inside the chain and parents that are not the chain's", () => {
+    const other = {
+      ...rev(n2, "second"),
+      candidates: [A],
+      dispositions: [{ ref: A, verdict: "keep" as const, reason: "" }],
+    };
+    expect(() => run({ revisions: [rev(n1, "first"), other] })).toThrow(/roster/);
+    expect(() =>
+      run({ revisions: [{ ...rev(n1, "first"), parents: ["a".repeat(64)] }] as never }),
+    ).toThrow(/parents/);
+    expect(opCount()).toBe(0);
+  });
+});
+
+describe("strict ref grammar (sync #3)", () => {
+  it("task refs and scopes follow mu's workstream and task-id rules", () => {
+    for (const bad of [
+      "task:demo/a/b",
+      "task:demo/a#1",
+      "task:DEMO/x",
+      "task:demo/Bad",
+      "task:mu-x/y",
+      `task:demo/${"a".repeat(65)}`,
+    ])
+      expect(() => canonicalCandidateRef(bad), bad).toThrow(TypedRecordInputError);
+    expect(canonicalCandidateRef("task:demo/arm_b-2")).toBe("task:demo/arm_b-2");
+    expect(() => parseScopeKey("goal", "demo/a b")).toThrow(TypedRecordInputError);
+    expect(() => parseScopeKey("goal", "Demo/a")).toThrow(TypedRecordInputError);
+  });
+
+  it("agrees with isValidWorkstreamName and isValidTaskId (its restated rules)", () => {
+    const names = [
+      "a",
+      "demo",
+      "demo-2",
+      "d_x",
+      "mu-x",
+      "mu",
+      "Demo",
+      "1a",
+      "a.b",
+      "-a",
+      "a".repeat(32),
+      "a".repeat(33),
+      "a".repeat(64),
+      "a".repeat(65),
+      "",
+    ];
+    for (const ws of names)
+      for (const id of names) {
+        const ok = isValidWorkstreamName(ws) && isValidTaskId(id);
+        const parsed = (() => {
+          try {
+            parseScopeKey("goal", `${ws}/${id}`);
+            return true;
+          } catch {
+            return false;
+          }
+        })();
+        expect(parsed, `${ws}/${id}`).toBe(ok);
+      }
+  });
+});
+
+describe("unfiltered multi-lane reads (sync #5)", () => {
+  it("a lane holding only invalid revisions does not turn a single head into a conflict", () => {
+    const mine = record();
+    peerPut({
+      candidates: [A, "task:demo/arm-c"],
+      dispositions: [
+        { ref: A, verdict: "keep", reason: "" },
+        { ref: "task:demo/arm-c", verdict: "drop", reason: "" },
+      ],
+      parents: [mine.record.id],
+      rationale: "cross-lane link",
+    });
+    expect(readDecisionSet(db, GOAL, "s1")).toMatchObject({
+      state: "decided",
+      heads: [mine.record.id],
+    });
+  });
+});
+
+describe("capabilities upper bound (sync #4, core #7)", () => {
+  it("a newer schema or capture stamp than this build reports typedRecords false", () => {
+    db.prepare("UPDATE schema_version SET version = 16").run();
+    expect(readRecordCapabilities(db)).toMatchObject({ schema: 16, typedRecords: false });
+    db.prepare("UPDATE schema_version SET version = 15, capture_version = 11").run();
+    expect(readRecordCapabilities(db)).toMatchObject({ capture: 11, typedRecords: false });
+  });
+});
+
+describe("op context names the goal's workstream (sync #6)", () => {
+  it("a managed worker's decision in its own workstream is a worker op", async () => {
+    insertAgent(db, { name: "w1", workstream: "demo", paneId: "%1" });
+    const env: Record<string, string | undefined> = {
+      MU_ACTOR_SESSION: "pi:w1",
+      PI_SESSION_ID: undefined,
+      MU_MANAGED_AGENT: "1",
+      MU_WORKSTREAM: "demo",
+      MU_AGENT_NAME: "w1",
+      MU_ORCHESTRATOR: undefined,
+      MU_DELEGATE: undefined,
+    };
+    const go = async (keys: string[]): Promise<void> => {
+      const [k, ...rest] = keys;
+      if (k === undefined) {
+        record();
+        return;
+      }
+      await withEnv(k, env[k], () => go(rest));
+    };
+    await go(Object.keys(env));
+    expect(db.prepare("SELECT actor_role FROM ops WHERE entity = 'decision'").get()).toEqual({
+      actor_role: "worker",
+    });
   });
 });

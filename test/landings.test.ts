@@ -24,6 +24,7 @@ import {
 import { addTask } from "../src/tasks/edit.js";
 import { TaskNotFoundError } from "../src/tasks/errors.js";
 import { closeTask, setTaskStatus } from "../src/tasks/lifecycle.js";
+import { withEnv } from "./_env.js";
 import { rmFixtureDir } from "./_fs.js";
 import { legacyHardTeardown } from "./_teardown.js";
 
@@ -70,9 +71,13 @@ function runner(repo: FakeRepo): GitRunner {
     repo.calls.push([...args]);
     const [cmd] = args;
     if (cmd === "show-ref") {
+      const ref = String(args.at(-1));
+      // Real git: --verify --quiet prints nothing and exits 1 for a missing ref;
+      // without --quiet a missing ref exits 128, like an unreadable checkout.
+      if (args.includes("--quiet")) return { status: repo.refs.has(ref) ? 0 : 1, stdout: "" };
       repo.onShowRef?.(showRefs++);
-      const tip = repo.refs.get(String(args[3]));
-      return tip === undefined ? { status: 1, stdout: "" } : { status: 0, stdout: `${tip}\n` };
+      const tip = repo.refs.get(ref);
+      return tip === undefined ? { status: 128, stdout: "" } : { status: 0, stdout: `${tip}\n` };
     }
     if (cmd === "rev-parse") {
       const spec = String(args.at(-1))
@@ -277,5 +282,44 @@ describe("recordLandingReceipt", () => {
     forget(db, planForget(db, ["demo"]));
     expect(db.prepare("SELECT COUNT(*) AS n FROM landing_receipts").get()).toEqual({ n: 0 });
     expect(landingOps()).toBe(0);
+  });
+});
+
+describe("s4fix_records: Git.tip and op context (sync #6, #7)", () => {
+  beforeEach(() => close());
+
+  it("a missing target ref is a refusal (4); an unreadable checkout at show-ref is LandingGitError (5)", () => {
+    expect(() => land({ target: "feature" })).toThrow(LandingVerificationError);
+    const real = runner(repo);
+    const unreadableRefs: GitRunner = (d, args) =>
+      args[0] === "show-ref" ? { status: 128, stdout: "" } : real(d, args);
+    expect(() => land({ git: unreadableRefs })).toThrow(LandingGitError);
+    expect(repo.calls.some((c) => c[0] === "show-ref" && c.includes("--quiet"))).toBe(true);
+    expect(landingOps()).toBe(0);
+  });
+
+  it("stamps the unit's workstream into the op context: a managed worker's receipt is a worker op", async () => {
+    insertAgent(db, { name: "w1", workstream: "demo", paneId: "%1" });
+    const env: Record<string, string | undefined> = {
+      MU_ACTOR_SESSION: "pi:w1",
+      PI_SESSION_ID: undefined,
+      MU_MANAGED_AGENT: "1",
+      MU_WORKSTREAM: "demo",
+      MU_AGENT_NAME: "w1",
+      MU_ORCHESTRATOR: undefined,
+      MU_DELEGATE: undefined,
+    };
+    const go = async (keys: string[]): Promise<void> => {
+      const [k, ...rest] = keys;
+      if (k === undefined) {
+        land();
+        return;
+      }
+      await withEnv(k, env[k], () => go(rest));
+    };
+    await go(Object.keys(env));
+    expect(db.prepare("SELECT actor_role FROM ops WHERE entity = 'landing'").get()).toEqual({
+      actor_role: "worker",
+    });
   });
 });

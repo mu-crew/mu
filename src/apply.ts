@@ -56,7 +56,12 @@ import {
   SYNCED_ENTITIES,
   type SyncedEntity,
 } from "./db.js";
-import { decisionBodyProblem, typedRecordId } from "./decisions.js";
+import {
+  decisionBodyProblem,
+  parseScopeKey,
+  TypedRecordInputError,
+  typedRecordId,
+} from "./decisions.js";
 import {
   foldCheck,
   foldEdge,
@@ -687,9 +692,14 @@ export function typedRecordOf(
   const hash = op.key.lastIndexOf("#");
   const scope = hash > 0 ? op.key.slice(0, hash) : "";
   const id = op.key.slice(hash + 1);
-  const slash = scope.indexOf("/");
-  if (hash <= 0 || slash <= 0 || slash === scope.length - 1)
-    return { invalid: "key is not <workstream>/<task>#<id>" };
+  if (hash <= 0) return { invalid: "key is not <workstream>/<task>#<id>" };
+  // The writer's own scope rules (mu's workstream and task-id grammar).
+  try {
+    parseScopeKey("scope", scope);
+  } catch (err) {
+    if (err instanceof TypedRecordInputError) return { invalid: err.message };
+    throw err;
+  }
   if (!CONTENT_ID.test(id)) return { invalid: "id is not a lowercase sha-256" };
   let body: unknown;
   try {

@@ -5,7 +5,7 @@
 // unreadable Git/DB 5. Landing writes that reach Git are in
 // typed-records-cli.integration.test.ts (real git).
 
-import { existsSync, mkdtempSync, readdirSync, statSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import Database from "better-sqlite3";
@@ -16,11 +16,15 @@ import {
   ActionContextInvalidError,
   ActionPendingError,
 } from "../src/action-receipts.js";
+import { TypedOpInvalidError } from "../src/apply.js";
+import { decisionCapabilities } from "../src/cli/decisions.js";
 import { setStdinReaderForTests } from "../src/cli/stdin.js";
 import { classifyError } from "../src/cli.js";
-import { openDb } from "../src/db.js";
+import { openDb, RemoteWorkspaceDbError } from "../src/db.js";
 import {
   DecisionHeadsConflictError,
+  DecisionImportConflictError,
+  readGoalNoteSnapshot,
   TypedRecordInputError,
   TypedRecordsUnavailableError,
 } from "../src/decisions.js";
@@ -31,9 +35,10 @@ import {
   readLandingCompletion,
 } from "../src/landings.js";
 import { OpConflictError } from "../src/segment-compare.js";
-import { addTask } from "../src/tasks/edit.js";
+import { addNote, addTask } from "../src/tasks/edit.js";
 import { TaskNotFoundError } from "../src/tasks/errors.js";
 import { closeTask } from "../src/tasks/lifecycle.js";
+import { withEnv } from "./_env.js";
 import { rmFixtureDir } from "./_fs.js";
 import { runCli, runCliJson } from "./_runCli.js";
 
@@ -267,6 +272,8 @@ describe("classifyError: the typed-record and action error classes", () => {
     [new ActionBusyError("id"), 4],
     [new ActionPendingError("id", "detail", receipt), 4],
     [new OpConflictError("m", "h", "detail"), 4],
+    [new TypedOpInvalidError("decision", "demo/g#x", "why"), 4],
+    [new DecisionImportConflictError("demo/g", "s", "why"), 4],
     [new TypedRecordsUnavailableError("decision_sets"), 5],
     [new LandingGitError("x"), 5],
   ];
@@ -274,4 +281,124 @@ describe("classifyError: the typed-record and action error classes", () => {
     it(`${err.name} exits ${exit}`, () => {
       expect(classifyError(err).exitCode).toBe(exit);
     });
+});
+
+// ─── s4fix_records ─────────────────────────────────────────────────────
+
+describe("mu decision record --import-legacy (sync #1, core #6)", () => {
+  let notes: string[];
+  let token: string;
+  beforeEach(() => {
+    const db = openDb({ path: dbPath });
+    try {
+      addNote(db, "goal", "JOIN [v1] one", { workstream: "demo", author: "mural" });
+      addNote(db, "goal", "JOIN [v1] two", { workstream: "demo", author: "mural" });
+      notes = (
+        db
+          .prepare(
+            "SELECT hlc FROM ops WHERE entity = 'note' AND op = 'put' AND key LIKE 'demo/goal#%' ORDER BY hlc",
+          )
+          .all() as { hlc: string }[]
+      ).map((r) => r.hlc);
+      token = readGoalNoteSnapshot(db, "demo/goal");
+    } finally {
+      db.close();
+    }
+  });
+  const rev = (legacyNote: string | undefined, rationale: string) => {
+    const { setId: _s, parents: _p, ...rest } = JSON.parse(input({ legacyNote, rationale }));
+    return rest;
+  };
+  const chain = (over: Record<string, unknown> = {}) =>
+    JSON.stringify({
+      setId: "s1",
+      expectedNoteSnapshot: token,
+      revisions: [rev(notes[0], "first"), rev(notes[1], "second")],
+      ...over,
+    });
+  const importLegacy = (text: string, extra: string[] = []) => {
+    setStdinReaderForTests(async () => text);
+    return runCliJson(
+      [
+        "decision",
+        "record",
+        "goal",
+        "-w",
+        "demo",
+        "--import-legacy",
+        "--input",
+        "-",
+        "--author",
+        "mural",
+        ...extra,
+        "--json",
+      ],
+      dbPath,
+    );
+  };
+
+  it("imports the ordered chain and returns {records, replayed}; a rerun replays", async () => {
+    const r = await importLegacy(chain());
+    expect(r.exitCode ?? 0).toBe(0);
+    expect(r.data.replayed).toBe(false);
+    expect(r.data.records.map((x: { legacyNote: string }) => x.legacyNote)).toEqual(notes);
+    expect(r.data.records[1].parents).toEqual([r.data.records[0].id]);
+    const again = await importLegacy(chain());
+    expect(again.data).toEqual({ records: r.data.records, replayed: true });
+    const show = await runCliJson(
+      ["decision", "show", "goal", "-w", "demo", "--set", "s1", "--json"],
+      dbPath,
+    );
+    expect(show.data).toMatchObject({ state: "decided", heads: [r.data.records[1].id] });
+  });
+
+  it("takes the snapshot token from --expected-note-snapshot too", async () => {
+    const { expectedNoteSnapshot: _t, ...rest } = JSON.parse(chain());
+    const r = await importLegacy(JSON.stringify(rest), ["--expected-note-snapshot", token]);
+    expect(r.exitCode ?? 0).toBe(0);
+    const missing = await importLegacy(JSON.stringify(rest));
+    expect(missing.exitCode).toBe(2);
+    const clash = await importLegacy(chain(), ["--expected-note-snapshot", "0".repeat(64)]);
+    expect(clash.exitCode).toBe(2);
+  });
+
+  it("a stale snapshot token is exit 4 and writes nothing", async () => {
+    const r = await importLegacy(chain({ expectedNoteSnapshot: "0".repeat(64) }));
+    expect(r.exitCode).toBe(4);
+    expect(r.doc).toMatchObject({ error: "DecisionImportConflictError" });
+    const list = await runCliJson(["decision", "list", "goal", "-w", "demo", "--json"], dbPath);
+    expect(list.data.sets).toEqual([]);
+  });
+
+  it("a normal record with a legacyNote is exit 2", async () => {
+    const r = await record(input({ legacyNote: notes[0] }));
+    expect(r.exitCode).toBe(2);
+  });
+});
+
+describe("capabilities and unreadable DBs (sync #4, core #7)", () => {
+  it("refuses a remote workspace without MU_DB_PATH, like the writer", async () => {
+    await withEnv("MU_DB_PATH", undefined, () =>
+      withEnv("MU_REMOTE_WORKSPACE", "1", async () => {
+        expect(() => decisionCapabilities()).toThrow(RemoteWorkspaceDbError);
+      }),
+    );
+  });
+
+  it("a corrupt DB is exit 5 for capabilities and landing list", async () => {
+    const bad = join(dir, "bad.db");
+    writeFileSync(bad, "this is not a sqlite database, just bytes ".repeat(200));
+    const caps = await runCliJson(["decision", "capabilities", "--json"], bad);
+    expect(caps.exitCode).toBe(5);
+    const list = await runCliJson(["landing", "list", "unit", "-w", "demo", "--json"], bad);
+    expect(list.exitCode).toBe(5);
+  });
+
+  it("probing a closed WAL-mode DB leaves no -wal or -shm sidecar", async () => {
+    const sidecars = () => readdirSync(dir).filter((f) => /-(wal|shm)$/.test(f));
+    expect(sidecars()).toEqual([]);
+    const r = await runCliJson(["decision", "capabilities", "--json"], dbPath);
+    expect(r.data).toMatchObject({ schema: 15, capture: 10, typedRecords: true });
+    expect(sidecars()).toEqual([]);
+  });
 });

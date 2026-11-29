@@ -440,6 +440,17 @@ describe("typed records", () => {
     expect(() => applyOp(b, typed("landing", { ...landingBody("attested"), extra: 1 }))).toThrow(
       TypedOpInvalidError,
     );
+    // A scope no local write accepts (mu's name rules), even with a matching id.
+    for (const scope of ["demo/a b", "demo/a,b", "Demo/goal", "mu-x/goal", "demo/a/b"]) {
+      const body = decisionBody("s1");
+      const op = peerOp({
+        entity: "decision",
+        intent: "decision.record",
+        key: `${scope}#${typedRecordId("decision", scope, body)}`,
+        payload: JSON.stringify(body),
+      });
+      expect(() => applyOp(b, op), scope).toThrow(TypedOpInvalidError);
+    }
     expect(b.prepare("SELECT COUNT(*) AS n FROM decision_sets").get()).toEqual({ n: 0 });
     // The valid ones project.
     expect(applyOp(b, typed("decision", decisionBody("s1"))).changed).toBe(true);

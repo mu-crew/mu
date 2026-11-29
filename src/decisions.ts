@@ -27,10 +27,13 @@
 
 import { createHash } from "node:crypto";
 import { type ActionContext, canonicalJson, type TaskKey } from "./action-context.js";
-import type { Db } from "./db.js";
+import { CAPTURE_VERSION } from "./capture.js";
+
+import { CURRENT_SCHEMA_VERSION, type Db } from "./db.js";
+import { foldNotes, type LogOp, noteIdentity } from "./fold.js";
 import { compareHlc, nextHlc, parseHlc } from "./hlc.js";
 import { withCaptureSuppressed, withOpContext } from "./op-context.js";
-import { TaskNotFoundError } from "./tasks/errors.js";
+import { TaskNoteRangeError, TaskNotFoundError } from "./tasks/errors.js";
 import { qualifiedRefProblem, workstreamNameProblem } from "./workstream-scope.js";
 
 // ─── Shared typed-record plumbing (also read by src/landings.ts) ──────
@@ -67,6 +70,21 @@ export class DecisionHeadsConflictError extends Error {
   }
 }
 
+/** A legacy import found the goal's notes or the set's typed history not as
+ *  planned: a stale note snapshot, or typed history the chain does not
+ *  exactly match (competing, partial). Nothing is written. Exit 4. */
+export class DecisionImportConflictError extends Error {
+  override readonly name = "DecisionImportConflictError";
+  readonly exitCode = 4;
+  constructor(
+    readonly goal: TaskKey,
+    readonly setId: string,
+    readonly why: string,
+  ) {
+    super(`legacy import of ${goal} set ${setId}: ${why}; nothing was written`);
+  }
+}
+
 /** The largest canonical record accepted (bytes); larger is refused, never truncated. */
 export const MAX_RECORD_BYTES = 256 * 1024;
 /** The largest roster accepted. */
@@ -98,13 +116,31 @@ const fail = (msg: string): never => {
   throw new TypedRecordInputError(msg);
 };
 
-/** `ws/id` split and validated by mu's ref rules, or a TypedRecordInputError. */
+// mu's name rules, restated so this module (read by apply.ts and the SDK)
+// need not import src/workstream.ts or src/tasks/id.ts, whose import graphs
+// cycle back here. test/decisions.test.ts pins them to isValidWorkstreamName
+// and isValidTaskId.
+const WORKSTREAM_NAME_RE = /^[a-z][a-z0-9_-]{0,31}$/;
+const RESERVED_WORKSTREAM_PREFIX = "mu-";
+const TASK_ID_RE = /^[a-z][a-z0-9_-]{0,63}$/;
+const isValidWorkstreamName = (name: string): boolean =>
+  WORKSTREAM_NAME_RE.test(name) && !name.startsWith(RESERVED_WORKSTREAM_PREFIX);
+const isValidTaskId = (id: string): boolean => TASK_ID_RE.test(id);
+
+/** `ws/id` split and validated by mu's name rules (src/workstream.ts
+ *  isValidWorkstreamName, src/tasks/id.ts isValidTaskId), or a TypedRecordInputError. */
 export function parseScopeKey(what: string, key: string): { workstream: string; localId: string } {
   const slash = key.indexOf("/");
   if (slash <= 0) fail(`${what} ${JSON.stringify(key)} must be <workstream>/<task-id>`);
   const problem = qualifiedRefProblem(key) ?? workstreamNameProblem(key.slice(0, slash), what);
   if (problem !== undefined) fail(problem);
-  return { workstream: key.slice(0, slash), localId: key.slice(slash + 1) };
+  const workstream = key.slice(0, slash);
+  const localId = key.slice(slash + 1);
+  if (!isValidWorkstreamName(workstream))
+    fail(`${what} ${JSON.stringify(key)}: ${JSON.stringify(workstream)} is not a workstream name`);
+  if (!isValidTaskId(localId))
+    fail(`${what} ${JSON.stringify(key)}: ${JSON.stringify(localId)} is not a task id`);
+  return { workstream, localId };
 }
 
 /** Throw TypedRecordsUnavailableError when `table` is missing (a pre-15 DB). */
@@ -538,6 +574,8 @@ export function readDecisionSet(
   let selected: DecisionSet[];
   let foreign: DecisionSet[];
   let ev: LaneEval;
+  // Several roster lanes with a head each (unfiltered): a conflict, never a winner.
+  let multiLane = false;
   if (opts.expectedCandidates !== undefined) {
     const k = rosterKey(canonicalRoster(opts.expectedCandidates));
     selected = lanes.get(k) ?? [];
@@ -550,6 +588,8 @@ export function readDecisionSet(
   } else {
     // Several roster lanes and no roster to choose: a conflict, never a winner.
     const evs = [...lanes.values()].map(evalOf);
+    // A lane holding only invalid revisions has no head and competes with nothing.
+    multiLane = evs.filter((e) => e.heads.length > 0).length > 1;
     const flat = <K extends keyof LaneEval>(key: K) =>
       evs.flatMap((e) => e[key] as string[]).sort(ascending);
     selected = inSet;
@@ -565,7 +605,6 @@ export function readDecisionSet(
   const revisions = [...ev.members].sort(order);
   const hlcs: Record<string, string> = {};
   for (const r of revisions) hlcs[r.id] = hlcById.get(r.id) ?? "";
-  const multiLane = opts.expectedCandidates === undefined && lanes.size > 1;
   let state: DecisionRead["state"];
   let current: DecisionSet | null = null;
   if (ev.heads.length === 0) state = "none";
@@ -628,36 +667,258 @@ export interface RecordDecisionResult {
  * inserts at once; the capture trigger emits the put at that HLC.
  */
 export function recordDecisionSet(db: Db, opts: RecordDecisionOptions): RecordDecisionResult {
-  parseScopeKey("goal", opts.goal);
+  const { workstream } = parseScopeKey("goal", opts.goal);
   const body = canonicalDecisionBody(opts.input, opts.author);
+  if (body.legacyNote !== null)
+    fail("legacyNote must be null on a normal record: only --import-legacy supplies it");
   const id = typedRecordId("decision", opts.goal, body);
   const record: DecisionSet = { id, goal: opts.goal, ...body };
-  return withOpContext(
-    db,
-    {
-      intent: "decision.record",
-      actor: opts.author,
-      group: "new",
-      ...(opts.actionContext !== undefined ? { actionContext: opts.actionContext } : {}),
-    },
-    () => {
-      const read = readDecisionSet(db, opts.goal, body.setId, {
-        expectedCandidates: body.candidates,
+  return withOpContext(db, decisionContext(opts.author, workstream, opts.actionContext), () => {
+    const read = readDecisionSet(db, opts.goal, body.setId, {
+      expectedCandidates: body.candidates,
+    });
+    const existing = read.hlcById[id];
+    if (existing !== undefined) return { record, replayed: true, hlc: existing };
+    const same =
+      body.parents.length === read.heads.length &&
+      body.parents.every((p, i) => p === read.heads[i]);
+    if (!same)
+      throw new DecisionHeadsConflictError(opts.goal, body.setId, body.parents, read.heads);
+    return { record, replayed: false, hlc: insertDecision(db, opts.goal, id, body) };
+  });
+}
+
+const decisionContext = (
+  author: string,
+  workstream: string,
+  actionContext: ActionContext | null | undefined,
+) => ({
+  intent: "decision.record",
+  actor: author,
+  workstream,
+  group: "new" as const,
+  ...(actionContext !== undefined ? { actionContext } : {}),
+});
+
+/** Reserve the occurrence HLC and insert; the capture trigger emits the put. */
+function insertDecision(db: Db, goal: TaskKey, id: string, body: DecisionBody): OpHlc {
+  const hlc = nextHlc(db);
+  db.prepare(
+    "INSERT INTO decision_sets (goal_key, decision_id, hlc, body_json) VALUES (?, ?, ?, ?)",
+  ).run(goal, id, hlc, canonicalJson(body));
+  return hlc;
+}
+
+// ─── Goal notes: op refs and the snapshot token ───────────────────────
+
+/** Every note op of `task` (keys `<task>#<origin id>`), oldest first. */
+function noteOpsOf(db: Db, task: TaskKey): LogOp[] {
+  const rows = db
+    .prepare(
+      `SELECT hlc, op, key, payload FROM ops
+        WHERE entity = 'note' AND key >= ? AND key < ? ORDER BY hlc`,
+    )
+    .all(`${task}#`, `${task}$`) as LogOp[];
+  return rows.sort((a, b) => compareHlc(a.hlc, b.hlc));
+}
+
+/** The fold identity of one note put (src/fold.ts noteIdentity, as foldNotes reads it). */
+const identityOfPut = (put: LogOp): string => foldNotes([put], null).keys().next().value ?? "";
+
+/** A del payload field as foldNotes reads it (fieldsOf, then String): a
+ *  boolean is 0/1, a nested value or null is absent. */
+function delField(v: unknown): string | null {
+  if (typeof v === "boolean") return v ? "1" : "0";
+  return typeof v === "string" || typeof v === "number" ? String(v) : null;
+}
+
+/**
+ * Per fold identity, every note put that survives: above the horizon and not
+ * killed by a later `del`. The kill rule is foldNotes's (a `del` names its
+ * note by the identity it carries, created_at optional, or, bare, by the
+ * newest older put under its key); the live identities are checked against
+ * foldNotes itself.
+ */
+function survivingNotePuts(ops: readonly LogOp[], horizon: string | null): Map<string, string[]> {
+  const puts = ops.filter((o) => o.op === "put").map((o) => ({ o, id: identityOfPut(o) }));
+  const kills: { hlc: string; author: string; content: string; createdAt: string | null }[] = [];
+  for (const d of ops) {
+    if (d.op !== "del") continue;
+    let f: Record<string, unknown> = {};
+    try {
+      const v: unknown = JSON.parse(d.payload);
+      if (isRecord(v)) f = v;
+    } catch {}
+    const content = delField(f.content);
+    if (content !== null) {
+      kills.push({
+        hlc: d.hlc,
+        author: delField(f.author) ?? "",
+        content,
+        createdAt: typeof f.created_at === "string" ? f.created_at : null,
       });
-      const existing = read.hlcById[id];
-      if (existing !== undefined) return { record, replayed: true, hlc: existing };
-      const same =
-        body.parents.length === read.heads.length &&
-        body.parents.every((p, i) => p === read.heads[i]);
-      if (!same)
-        throw new DecisionHeadsConflictError(opts.goal, body.setId, body.parents, read.heads);
-      const hlc = nextHlc(db);
-      db.prepare(
-        "INSERT INTO decision_sets (goal_key, decision_id, hlc, body_json) VALUES (?, ?, ?, ?)",
-      ).run(opts.goal, id, hlc, canonicalJson(body));
-      return { record, replayed: false, hlc };
-    },
-  );
+      continue;
+    }
+    const src = puts.filter((p) => p.o.key === d.key && compareHlc(p.o.hlc, d.hlc) < 0).pop();
+    if (src === undefined) continue;
+    const [author, text, createdAt] = JSON.parse(src.id) as [string, string, string];
+    kills.push({ hlc: d.hlc, author, content: text, createdAt });
+  }
+  const live = foldNotes(ops, horizon);
+  const out = new Map<string, string[]>();
+  for (const { o, id } of puts) {
+    if (!live.has(id) || !above(o.hlc, horizon)) continue;
+    const [author, content, createdAt] = JSON.parse(id) as [string, string, string];
+    const killed = kills.some(
+      (k) =>
+        compareHlc(k.hlc, o.hlc) > 0 &&
+        k.content === content &&
+        k.author === author &&
+        (k.createdAt === null || k.createdAt === createdAt),
+    );
+    if (killed) continue;
+    const list = out.get(id);
+    if (list) list.push(o.hlc);
+    else out.set(id, [o.hlc]);
+  }
+  return out;
+}
+
+/**
+ * The put HLCs of live note `noteNumber` (1-based, the `mu task notes`
+ * ordinal) of `task`: EVERY surviving put with the note's fold identity, in
+ * HLC order, never an inferred winner. More than one means the identity was
+ * written more than once (an ambiguous legacy reference).
+ */
+export function readNoteOpRefs(db: Db, task: TaskKey, noteNumber: number): OpHlc[] {
+  const { workstream, localId } = parseScopeKey("task", task);
+  requireLiveTask(db, task);
+  const notes = db
+    .prepare(
+      `SELECT n.author, n.content, n.created_at FROM task_notes n
+         JOIN tasks t ON t.id = n.task_id JOIN workstreams w ON w.id = t.workstream_id
+        WHERE w.name = ? AND t.local_id = ? ORDER BY n.id`,
+    )
+    .all(workstream, localId) as { author: string | null; content: string; created_at: string }[];
+  const note = Number.isInteger(noteNumber) ? notes[noteNumber - 1] : undefined;
+  if (note === undefined) throw new TaskNoteRangeError(localId, noteNumber, notes.length);
+  const id = noteIdentity(note.author, note.content, note.created_at);
+  return survivingNotePuts(noteOpsOf(db, task), taskHorizon(db, task)).get(id) ?? [];
+}
+
+/**
+ * A read-only token over the goal's live note-log snapshot: the task horizon
+ * and every note op above it, by `(hlc, op, key)` (an op's identity; a
+ * compacted `del` payload does not change it). Never projected row ids or
+ * `seq`. The legacy importer rechecks it inside its write transaction.
+ */
+export function readGoalNoteSnapshot(db: Db, goal: TaskKey): string {
+  parseScopeKey("goal", goal);
+  requireLiveTask(db, goal);
+  const horizon = taskHorizon(db, goal);
+  const ops = noteOpsOf(db, goal)
+    .filter((o) => above(o.hlc, horizon))
+    .map((o) => [o.hlc, o.op, o.key]);
+  return sha256Hex(canonicalJson(["goal-notes", goal, horizon, ops]));
+}
+
+// ─── Legacy import ────────────────────────────────────────────────────
+
+/** The largest chain one import accepts. */
+const MAX_CHAIN = 512;
+
+export interface ImportLegacyOptions {
+  goal: TaskKey;
+  setId: string;
+  /** Untrusted JSON, oldest first: DecisionInput objects whose `setId` and
+   *  `parents` may be omitted (the chain links them: `[]`, then the previous
+   *  revision's id); a supplied one must equal what the chain implies.
+   *  `legacyNote` is required: a distinct surviving note put of the goal. */
+  revisions: unknown;
+  /** readGoalNoteSnapshot as the planner saw it. */
+  expectedNoteSnapshot: string;
+  author: string;
+  actionContext?: ActionContext | null;
+}
+
+export interface ImportLegacyResult {
+  /** The chain, oldest first. */
+  records: DecisionSet[];
+  /** The exact chain was already imported; nothing was written. */
+  replayed: boolean;
+  /** Each record's put occurrence (the existing ones when replayed). */
+  hlcs: OpHlc[];
+}
+
+/**
+ * `mu decision record --import-legacy`: one set's whole legacy chain, all or
+ * nothing. The chain is validated first; then, under ONE immediate
+ * transaction, the goal's note snapshot is rechecked against the planner's
+ * token, every legacyNote must be a surviving note put of the goal, and the
+ * set's live typed history must be empty (insert every revision oldest
+ * first) or exactly this chain (a replay). Anything else, a competing or
+ * partial history, is DecisionImportConflictError and nothing is written:
+ * a failed import never publishes a typed prefix.
+ */
+export function importLegacyDecisionChain(db: Db, opts: ImportLegacyOptions): ImportLegacyResult {
+  const { goal, setId, author } = opts;
+  const { workstream } = parseScopeKey("goal", goal);
+  const setProblem = opaqueProblem("setId", setId);
+  if (setProblem !== undefined) fail(setProblem);
+  if (typeof opts.expectedNoteSnapshot !== "string" || !SHA256_RE.test(opts.expectedNoteSnapshot))
+    fail("the expected note snapshot is a 64-hex token (readGoalNoteSnapshot)");
+  const revs = opts.revisions;
+  if (!Array.isArray(revs) || revs.length === 0) return fail("revisions is a nonempty array");
+  if (revs.length > MAX_CHAIN) fail(`a chain has at most ${MAX_CHAIN} revisions`);
+
+  const records: DecisionSet[] = [];
+  const bodies: DecisionBody[] = [];
+  for (const [i, raw] of revs.entries()) {
+    const at = `revision ${i + 1}`;
+    if (!isRecord(raw)) return fail(`${at} is not a JSON object`);
+    if ("setId" in raw && raw.setId !== setId) fail(`${at}: setId is not ${JSON.stringify(setId)}`);
+    const prev = records.at(-1);
+    const parents = prev === undefined ? [] : [prev.id];
+    if ("parents" in raw && canonicalJson(raw.parents) !== canonicalJson(parents))
+      fail(
+        `${at}: parents ${canonicalJson(raw.parents)} are not the chain's ${canonicalJson(parents)}`,
+      );
+    const body = canonicalDecisionBody({ ...raw, setId, parents }, author);
+    if (body.legacyNote === null) fail(`${at}: legacyNote is required on an import`);
+    if (bodies.some((b) => b.legacyNote === body.legacyNote))
+      fail(`${at}: legacyNote ${body.legacyNote} is named twice`);
+    if (prev !== undefined && rosterKey(prev.candidates) !== rosterKey(body.candidates))
+      fail(`${at}: the roster differs from the chain's (one roster per chain)`);
+    bodies.push(body);
+    records.push({ id: typedRecordId("decision", goal, body), goal, ...body });
+  }
+
+  return withOpContext(db, decisionContext(author, workstream, opts.actionContext), () => {
+    const { bySet, hlcById } = liveRevisions(db, goal);
+    if (readGoalNoteSnapshot(db, goal) !== opts.expectedNoteSnapshot)
+      throw new DecisionImportConflictError(goal, setId, "the goal's notes changed since the plan");
+    const notePuts = new Set(
+      [...survivingNotePuts(noteOpsOf(db, goal), taskHorizon(db, goal)).values()].flat(),
+    );
+    for (const r of records)
+      if (!notePuts.has(r.legacyNote as string))
+        fail(`legacyNote ${r.legacyNote} is not a surviving note put of ${goal}`);
+    const existing = new Set((bySet.get(setId) ?? []).map((r) => r.id));
+    if (existing.size > 0) {
+      const exact = existing.size === records.length && records.every((r) => existing.has(r.id));
+      if (!exact) {
+        const present = records.filter((r) => existing.has(r.id)).length;
+        throw new DecisionImportConflictError(
+          goal,
+          setId,
+          `the set already has typed history (${present} of ${records.length} chain revisions, ${existing.size - present} other)`,
+        );
+      }
+      return { records, replayed: true, hlcs: records.map((r) => hlcById.get(r.id) ?? "") };
+    }
+    const hlcs = records.map((r, i) => insertDecision(db, goal, r.id, bodies[i] as DecisionBody));
+    return { records, replayed: false, hlcs };
+  });
 }
 
 // ─── Capabilities ─────────────────────────────────────────────────────
@@ -679,11 +940,14 @@ export function readRecordCapabilities(db: Db): RecordCapabilities {
     | undefined;
   const schema = row?.version ?? null;
   const capture = row?.capture_version ?? null;
+  // Bounded above too: a newer stamp is one this build's writer refuses.
   const typedRecords =
     schema !== null &&
     schema >= 15 &&
+    schema <= CURRENT_SCHEMA_VERSION &&
     capture !== null &&
     capture >= 10 &&
+    capture <= CAPTURE_VERSION &&
     has("decision_sets") &&
     has("landing_receipts");
   return { schema, capture, typedRecords };

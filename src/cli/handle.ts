@@ -72,6 +72,7 @@ import {
   SpawnTaskStateError,
   SpawnTrustDialogError,
 } from "../agents.js";
+import { TypedOpInvalidError } from "../apply.js";
 import { CarrierStopFailedError, CarrierStopRefusedError } from "../carrier-stop.js";
 import { ChannelUnknownError } from "../channels/registry.js";
 import { CheckArgError, CheckNotFoundError } from "../checks.js";
@@ -88,6 +89,7 @@ import {
 } from "../db.js";
 import {
   DecisionHeadsConflictError,
+  DecisionImportConflictError,
   TypedRecordInputError,
   TypedRecordsUnavailableError,
 } from "../decisions.js";
@@ -645,7 +647,11 @@ export function classifyError(err: unknown): { label: string; exitCode: number }
     // A decision CAS on stale heads, a landing on a stale completion or one
     // Git refuses, an action id taken, held or unresolved, and an op whose
     // identity is recorded with another body (`sync --from`).
+    // A legacy import whose note snapshot or typed history is not as planned,
+    // and a typed op that fails the shared validator (`sync --from`).
     err instanceof DecisionHeadsConflictError ||
+    err instanceof DecisionImportConflictError ||
+    err instanceof TypedOpInvalidError ||
     err instanceof LandingCompletionStaleError ||
     err instanceof LandingVerificationError ||
     err instanceof ActionConflictError ||
@@ -685,6 +691,11 @@ export function classifyError(err: unknown): { label: string; exitCode: number }
     // Same lane as drift: a doctor `fail` row (the DB inside
     // MU_SYNC_DIR) means the substrate is unsafe to keep writing.
     return { label: "doctor", exitCode: 5 };
+  }
+  if (isSqliteUnreadable(err)) {
+    // Not a database, corrupt, or a file SQLite cannot open or read: the
+    // substrate is unavailable, never a generic failure.
+    return { label: "db unreadable", exitCode: 5 };
   }
   if (isSqliteBusy(err)) {
     // Another process held the write lock past busy_timeout (5s, set in
@@ -801,6 +812,19 @@ export function classifyError(err: unknown): { label: string; exitCode: number }
     return { label: "mux", exitCode: 5 };
   }
   return { label: "error", exitCode: 1 };
+}
+
+/** better-sqlite3's SqliteError for a DB file SQLite cannot use: not a
+ *  database, corrupt, unopenable, or an I/O error reading it. */
+function isSqliteUnreadable(err: unknown): boolean {
+  if (!(err instanceof Error) || err.name !== "SqliteError") return false;
+  const code = (err as { code?: unknown }).code;
+  return (
+    typeof code === "string" &&
+    ["SQLITE_NOTADB", "SQLITE_CORRUPT", "SQLITE_CANTOPEN", "SQLITE_IOERR"].some(
+      (c) => code === c || code.startsWith(`${c}_`),
+    )
+  );
 }
 
 /** better-sqlite3's SqliteError for a lock it could not get: SQLITE_BUSY
