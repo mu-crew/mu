@@ -236,6 +236,25 @@ export {
 } from "./db.js";
 export { CHECK_STATES, type CheckState } from "./db-checks.js";
 export {
+  type CandidateRef,
+  DecisionHeadsConflictError,
+  type DecisionId,
+  type DecisionInput,
+  type DecisionRead,
+  type DecisionSet,
+  type DecisionSetSummary,
+  listDecisionSets,
+  type OpHlc,
+  type RecordCapabilities,
+  type RecordDecisionOptions,
+  type RecordDecisionResult,
+  readDecisionSet,
+  readRecordCapabilities,
+  recordDecisionSet,
+  TypedRecordInputError,
+  TypedRecordsUnavailableError,
+} from "./decisions.js";
+export {
   DelegateCallConflictError,
   DelegateNotFoundError,
   type DelegateRequest,
@@ -394,6 +413,19 @@ export {
   LeaseJobTimeoutError,
   LeaseJobUnreadableError,
 } from "./jobs/lease.js";
+export {
+  type GitRunner,
+  LandingCompletionStaleError,
+  LandingGitError,
+  type LandingReceipt,
+  LandingVerificationError,
+  listLandingReceipts,
+  type RecordLandingOptions,
+  type RecordLandingResult,
+  readLandingCompletion,
+  readLandingReceipts,
+  recordLandingReceipt,
+} from "./landings.js";
 export { MuleDispatchStillExitingError } from "./local-loop.js";
 export {
   type CaptureIntent,

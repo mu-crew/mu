@@ -15,6 +15,7 @@
 // DB first and runs the drift check after.
 
 import type { Db } from "./db.js";
+import { forgetTypedRecords } from "./decisions.js";
 import { OPS_ENTITIES_SQL } from "./logs.js";
 import { say } from "./messages.js";
 
@@ -155,6 +156,8 @@ export function forget(db: Db, plan: ForgetPlan): { ops: number } {
       if (now?.tornDownAt !== c.tornDownAt || now.ops !== c.ops || now.bytes !== c.bytes)
         throw new ForgetPlanChangedError(c.name);
       ops += del.run({ ws: c.name }).changes;
+      // The typed projections of the scope go with its ops (no tombstone, no op).
+      forgetTypedRecords(db, c.name);
     }
   }).immediate();
   return { ops };
