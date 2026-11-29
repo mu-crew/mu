@@ -50,7 +50,10 @@ function hits(re: RegExp, allowed: (file: string) => boolean): string[] {
  * and a tmux pane-query word or pane format.
  */
 const PROBES: ReadonlyArray<readonly [string, RegExp]> = [
-  ["MuxBackend pane read", /(?<!opts)\.(paneAlive|paneResult|paneStatus|panePid|listPanes)\b/],
+  [
+    "MuxBackend pane read",
+    /(?<!opts)\.(paneAlive|paneResult|paneProgram|paneStatus|panePid|listPanes)\b/,
+  ],
   ["raw backend executor", /\b(tmux|rex)\(/],
   [
     "backend binary run by hand",
@@ -75,7 +78,14 @@ const allowed = (file: string, line: string): boolean =>
   (file === "src/reconcile.ts" && /\bmux\.listPanes\(sessionName\)/.test(line));
 
 /** The MuxBackend pane reads, as method names. */
-const PROBE_METHODS = new Set(["paneAlive", "paneResult", "paneStatus", "panePid", "listPanes"]);
+const PROBE_METHODS = new Set([
+  "paneAlive",
+  "paneResult",
+  "paneProgram",
+  "paneStatus",
+  "panePid",
+  "listPanes",
+]);
 /** The probes a backend module exports: the pane reads and the raw executors. */
 const PROBE_EXPORTS = new Set([...PROBE_METHODS, "tmux", "rex"]);
 /** The backend modules (and the barrels that re-export them), as `src/`-relative paths. */
@@ -201,6 +211,7 @@ describe("the job seam", () => {
   it("each probe form is caught, one planted line per form", () => {
     const planted: ReadonlyArray<readonly [string, string]> = [
       ["paneAlive", "if (await mux.paneAlive(agent.paneId)) return;"],
+      ["paneProgram", "const p = await mux.paneProgram?.(agent.paneId);"],
       ["paneStatus", "const s = await mux.paneStatus?.(agent.paneId);"],
       ["paneResult", "const r = await mux.paneResult(paneId);"],
       ["panePid", "const pid = await mux.panePid?.(id);"],

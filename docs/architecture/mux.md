@@ -74,7 +74,7 @@ in-progress tasks. Identity needs no mux: `$MU_AGENT_NAME` only.
 The `MuxBackend` surface is `available`, `ensureSession`,
 `killSession`, `spawnAgent`, `listPanes`, `paneAlive`, `killPane`,
 `killPaneCommand` (the argv that kills a pane by hand on the same server, for a
-diagnostic naming a pane mu could not prove gone), `capture`, `attachCommands` and `healthCheck`, plus optional `paneStatus`
+diagnostic naming a pane mu could not prove gone), `capture`, `attachCommands` and `healthCheck`, plus optional `paneProgram` and its compatibility classifier `paneStatus`
 (vtmux and Rex) and `sendToPane` (Rex only), `paneResult` (an exited pane's status, for
 remote command gates), `readCrewTags` and `writeCrewTags` (the crew tags `mu doctor` reads and `mu agent retag` rewrites), `panePid` (tmux and Rex: the pane's first process, so a close
 preview leaves the agent's own processes out of the worktree holders), `pasteToPane` and `sendKeys` (tmux:
@@ -160,8 +160,8 @@ Runtime state is read on demand and never persisted.
 | Agent | Source |
 | --- | --- |
 | pi (`expectsCtl`) | its control socket, probed in parallel for all pi agents |
-| other CLI on Rex | `paneStatus()`: the terminal's OSC 7501 records (`program_status`), only those whose `owner.pid` is the block's own program (a tool the agent runs reports into the same terminal). A blocked record wins (`kind=permission` → `needs_permission`, else `needs_input`), then the root record (`working` → `busy`, at rest → `needs_input`) |
-| other CLI on vtmux | `paneStatus()`: the pane's native OSC 7501 records, as on Rex (no murmur hooks; they carry no session or run count) |
+| other CLI on Rex | `paneStatus()`, classified from `paneProgram()`: the terminal's OSC 7501 records (`program_status`), only those whose `owner.pid` is the block's own program (a tool the agent runs reports into the same terminal). A blocked record wins (`kind=permission` → `needs_permission`, else `needs_input`), then the root record (`working` → `busy`, at rest → `needs_input`) |
+| other CLI on vtmux | `paneStatus()`, classified from `paneProgram()`: the pane's native OSC 7501 records, as on Rex (no murmur hooks; they carry no session or run count) |
 | other CLI on vanilla tmux | murmur 2.x (3.x publishes no per-pane options): one `list-panes -a` reads `@murmur_pane_state` / `@murmur_pane_since`; agents without a local option fall back to `murmur status --json` (10 s timeout), cached 10s |
 
 - ctl `idle` maps to `needs_input`. murmur maps `working` → `busy`,
@@ -175,3 +175,13 @@ Runtime state is read on demand and never persisted.
   status timed out after 10s …`, `remote snapshot stale`, `rex reports no state`, or `pane gone`.
 - `agents.status` is deprecated. Inserts write `spawning` to satisfy the
   schema; nothing reads it as runtime state.
+
+`paneProgram()` returns the winning record's `state` (`idle`, `working`,
+`blocked`, `done`, or `error`), blocked `kind`, decoded UTF-8 `msg`, and
+`sinceMs` in epoch milliseconds. Missing metadata is null. Rex uses
+`updated_at` (report arrival time); vtmux uses `pane_program_state_time`
+(seconds converted to milliseconds) and `pane_program_message` (already
+decoded). On vtmux only a permission sub-record outranks the root, excluding
+`mu/delegates`. When a different child wins vtmux's summary, only the root
+state is exposed: its kind, message and time are null. Rex keeps any owned
+blocked record ahead of the root, with permission first.

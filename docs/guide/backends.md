@@ -11,8 +11,8 @@ report OSC 7501 (see below). herdr was retired in mu 6: see
 mu on tmux wants **vtmux >= 3.8-rc3** with `set -s vtmux-program-status on`
 (and `set -s vtmux-program-resume on` for session resume). vtmux keeps the
 OSC 7501 (program status) records that pi, Claude Code and Codex emit natively,
-and mu reads them directly through `paneStatus()`, as it does on Rex. No murmur
-hooks are needed for state and the send gate; confirmed `hooks`-channel sends,
+and mu reads them through `paneProgram()` and its `paneStatus()` classifier,
+as it does on Rex. No murmur hooks are needed for state and the send gate; confirmed `hooks`-channel sends,
 `--fresh`, `mu wait` turn settles and `CLOSE:` blocks for non-pi harnesses
 still need murmur 2.x's hook entries (`murmur init`): murmur 3.x installs none
 and has no `murmur pane`.

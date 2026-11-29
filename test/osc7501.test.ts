@@ -24,6 +24,7 @@ import { readAgentStates } from "../src/channels/index.js";
 import { murmurDoctorCheck } from "../src/doctor-summary.js";
 import { setMuxForTests, tmuxBackend } from "../src/mux.js";
 import {
+  paneProgram,
   paneStatus,
   resetTmuxExecutor,
   setSleepForTests,
@@ -117,6 +118,50 @@ describe("tmux paneStatus (vtmux OSC 7501)", () => {
   it("is undefined when the pane is gone", async () => {
     setTmuxExecutor(async () => ({ stdout: "", stderr: "can't find pane: %3", exitCode: 1 }));
     expect(await paneStatus("%3")).toBeUndefined();
+  });
+});
+
+describe("tmux paneProgram", () => {
+  const program = async (fields: string) => {
+    setTmuxExecutor(async () => ok(`${fields}\n`));
+    return paneProgram("%3");
+  };
+
+  it.each(["idle", "working", "blocked", "done", "error"])(
+    "preserves %s and report metadata",
+    async (s) => {
+      // vtmux decodes the OSC base64 UTF-8 msg before exposing the format variable.
+      expect(await program(`${row({ s, k: "question" })}|héllo | 世界 `)).toEqual({
+        state: s,
+        kind: s === "blocked" ? "question" : null,
+        msg: "héllo | 世界 ",
+        sinceMs: 1700000,
+      });
+    },
+  );
+
+  it("keeps permission precedence and never borrows a sub-tool's metadata", async () => {
+    expect(
+      await program(`${row({ s: "blocked", k: "permission", id: "claude", r: "working" })}|Allow?`),
+    ).toEqual({ state: "blocked", kind: "permission", msg: "Allow?", sinceMs: 1700000 });
+    for (const id of ["cargo", "mu/delegates"]) {
+      expect(
+        await program(
+          `${row({ s: "blocked", k: id === "cargo" ? "question" : "permission", id, r: "working" })}|child`,
+        ),
+      ).toEqual({ state: "working", kind: null, msg: null, sinceMs: null });
+    }
+  });
+
+  it("returns undefined without a native record and null for missing metadata", async () => {
+    expect(await program(row({}))).toBeUndefined();
+    expect(await program(row({ s: "idle", v: "" }))).toBeUndefined();
+    expect(await program("vtmux|on|done|||||")).toEqual({
+      state: "done",
+      kind: null,
+      msg: null,
+      sinceMs: null,
+    });
   });
 });
 

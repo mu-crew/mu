@@ -54,6 +54,27 @@ export async function execMuxCall(
 /** Runtime states a mux backend can report directly for one pane. */
 export type MuxPaneStatus = "busy" | "needs_input" | "needs_permission";
 
+/** The winning OSC 7501 record, with each backend's agent/child precedence. */
+export type PaneProgramState = "idle" | "working" | "blocked" | "done" | "error";
+export interface PaneProgram {
+  state: PaneProgramState;
+  /** The blocked kind; null for other states or when unavailable. */
+  kind: string | null;
+  /** Decoded OSC 7501 text; null when unavailable. */
+  msg: string | null;
+  /** Epoch milliseconds of the state report; null when unavailable. */
+  sinceMs: number | null;
+}
+
+/** Compatibility classifier shared by both OSC readers. */
+export function paneProgramStatus(program: PaneProgram | undefined): MuxPaneStatus | undefined {
+  if (program === undefined) return undefined;
+  if (program.state === "working") return "busy";
+  return program.state === "blocked" && program.kind === "permission"
+    ? "needs_permission"
+    : "needs_input";
+}
+
 // ─── Domain types ──────────────────────────────────────────────────────
 //
 // Deliberately narrow: these carry only the fields mu actually reads.
@@ -449,7 +470,9 @@ export interface MuxBackend {
    *  guarded call; Rex: the block label). Throws on failure. A Rex session label is the
    *  workstream's, never changed per pane. */
   writeCrewTags?(pane: ActionPaneRef, tags: CrewIdentity): Promise<void>;
-  /** The pane's runtime state as the mux itself reports it, or undefined
+  /** The agent's winning OSC 7501 record; undefined when absent or unavailable. */
+  paneProgram?(pane: string | VerifiedPaneRef): Promise<PaneProgram | undefined>;
+  /** The pane's runtime state, classified from paneProgram, or undefined
    *  when the pane is gone or unclassified. vtmux and Rex (the program's
    *  OSC 7501 report): for non-pi agents. */
   paneStatus?(pane: string | VerifiedPaneRef): Promise<MuxPaneStatus | undefined>;

@@ -31,6 +31,8 @@ export {
   muxByName,
   NoMultiplexerError,
   PaneNotFoundError,
+  type PaneProgram,
+  type PaneProgramState,
   type PaneResult,
   RexError,
   resetMux,

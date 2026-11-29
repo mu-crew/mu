@@ -4,7 +4,7 @@
 // test/tmux.integration.test.ts.
 
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { vtmuxPaneStatus } from "../src/jobs/view.js";
+import { vtmuxPaneProgram, vtmuxPaneStatus } from "../src/jobs/view.js";
 import { TmuxPaneBirthError } from "../src/mux/pane-ref.js";
 import { attachShellLine, tmuxBackend } from "../src/mux.js";
 import {
@@ -780,6 +780,30 @@ describe("paneStatus fencing", () => {
   it("reports nothing for a verified pane when another server answers (a recycled %N)", async () => {
     setTmuxExecutor(withServerIdentity(async () => vtmux(), "9999|1800000000"));
     expect(await paneStatus(fakePane("%15"))).toBeUndefined();
+  });
+
+  it("vtmuxPaneProgram fences records and treats probe failures as unavailable", async () => {
+    setTmuxExecutor(
+      withServerIdentity(
+        async () => ({
+          stdout: "vtmux|on|done||||1700|ready\n",
+          stderr: "",
+          exitCode: 0,
+        }),
+        "9999|1800000000",
+      ),
+    );
+    expect(await vtmuxPaneProgram(tmuxBackend, "%15", FAKE_SERVER_IDENTITY)).toBeUndefined();
+    expect(await vtmuxPaneProgram(tmuxBackend, "%15")).toEqual({
+      state: "done",
+      kind: null,
+      msg: "ready",
+      sinceMs: 1700000,
+    });
+    setTmuxExecutor(async () => {
+      throw new Error("probe failed");
+    });
+    expect(await vtmuxPaneProgram(tmuxBackend, "%15")).toBeUndefined();
   });
 
   it("vtmuxPaneStatus fences a row's pane to its recorded server", async () => {

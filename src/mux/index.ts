@@ -24,6 +24,8 @@ export {
   type MuxPaneStatus,
   NoMultiplexerError,
   PaneNotFoundError,
+  type PaneProgram,
+  type PaneProgramState,
   type PaneResult,
   type SendOptions,
   type SendWarning,

@@ -42,7 +42,9 @@ import {
   type MuxHealth,
   type MuxPane,
   type MuxPaneStatus,
+  type PaneProgram,
   type PaneResult,
+  paneProgramStatus,
   type SpawnAgentPaneOptions,
 } from "./types.js";
 
@@ -637,11 +639,11 @@ export async function panePid(paneId: string): Promise<number | undefined> {
  * the block's own program wrote count: a tool the agent runs (cargo, brew)
  * reports into the same terminal and must not speak for the agent. Of
  * those, a blocked record wins (permission over the rest), else the root
- * record. At rest (idle, done, error) reads as waiting on a human.
+ * record. Preserves the winning state and its report metadata.
  * Undefined when the block is gone or the agent reported
  * nothing.
  */
-export async function paneStatus(paneId: string): Promise<MuxPaneStatus | undefined> {
+export async function paneProgram(paneId: string): Promise<PaneProgram | undefined> {
   const sessionId = await blockSession(paneId);
   if (sessionId === undefined) return undefined;
   const [reply, process] = await Promise.all([
@@ -654,11 +656,28 @@ export async function paneStatus(paneId: string): Promise<MuxPaneStatus | undefi
     .filter(isRecord)
     .filter((r) => !isRecord(r.owner) || r.owner.pid === agentPid);
   const blocked = records.filter((r) => r.state === "blocked");
-  if (blocked.some((r) => r.kind === "permission")) return "needs_permission";
-  if (blocked.length > 0) return "needs_input";
-  const root = records.find((r) => r.id === undefined || r.id === "");
-  if (root === undefined) return undefined;
-  return root.state === "working" ? "busy" : "needs_input";
+  const winner =
+    blocked.find((r) => r.kind === "permission") ??
+    blocked[0] ??
+    records.find((r) => r.id === undefined || r.id === "");
+  if (winner === undefined) return undefined;
+  const state = winner.state;
+  // Rex specifies unknown future states as idle; msg is already decoded UTF-8.
+  const sinceMs = typeof winner.updated_at === "string" ? Date.parse(winner.updated_at) : NaN;
+  return {
+    state:
+      state === "working" || state === "blocked" || state === "done" || state === "error"
+        ? state
+        : "idle",
+    kind: state === "blocked" && typeof winner.kind === "string" ? winner.kind : null,
+    msg: typeof winner.msg === "string" ? winner.msg : null,
+    sinceMs: Number.isFinite(sinceMs) ? sinceMs : null,
+  };
+}
+
+/** Compatibility classification of the winning paneProgram record. */
+export async function paneStatus(paneId: string): Promise<MuxPaneStatus | undefined> {
+  return paneProgramStatus(await paneProgram(paneId));
 }
 
 /** How long a TUI gets to take a paste before the Enter that submits it. */
@@ -836,6 +855,7 @@ export const rexBackend: MuxBackend = Object.freeze({
 
   attachCommands,
 
+  paneProgram,
   paneStatus,
   sendToPane,
   currentSessionName,

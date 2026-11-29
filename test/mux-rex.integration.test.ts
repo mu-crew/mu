@@ -14,6 +14,7 @@ import {
   killSession,
   listPanes,
   paneAlive,
+  paneProgram,
   paneResult,
   paneStatus,
   resetRexExecutor,
@@ -123,10 +124,16 @@ describeIfRex("rex integration (private Rex server)", () => {
   it("reads the agent's own OSC 7501 status, not a child tool's", async () => {
     const pane = await spawnIn(
       "status",
-      String.raw`printf '\033]7501;state=blocked:kind=permission:app=fake\033\\'; exec sleep 60`,
+      String.raw`printf '\033]7501;state=blocked:kind=permission:app=fake:msg=aMOpbGxvIHx8\033\\'; exec sleep 60`,
     );
     await pollUntil(async () => (await paneStatus(pane)) === "needs_permission", {
       description: "blocked report never read",
+    });
+    expect(await paneProgram(pane)).toEqual({
+      state: "blocked",
+      kind: "permission",
+      msg: "héllo ||",
+      sinceMs: expect.any(Number),
     });
     const tool = await spawnIn(
       "tool",

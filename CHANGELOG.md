@@ -13,6 +13,10 @@ Older releases, one file per major: [5](docs/history/CHANGELOG-5.md),
 
 ## [Unreleased]
 
+### Added
+
+- `MuxBackend.paneProgram()` exposes the winning OSC 7501 record on vtmux and Rex: state, blocked kind, decoded message and report time. `paneStatus()` keeps its existing classification and backend precedence through this reader.
+
 ### Fixed
 
 - **Rex worker tabs are muted when several app clients are connected.** `rex do client.tab.mute` needs a client and refuses to pick one when two app clients (for example a second machine) are attached, so the mute from 6.0.2 failed silently and every new worker tab pinged on turn completion. On that refusal mu now mutes the tab on each app client with `-C <client>`.

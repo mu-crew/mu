@@ -12,6 +12,7 @@ import {
   killSession,
   listPanes,
   paneAlive,
+  paneProgram,
   paneResult,
   paneStatus,
   RexError,
@@ -413,7 +414,7 @@ describe("rex panes", () => {
 
 describe("rex paneStatus (OSC 7501 records)", () => {
   const AGENT = { pid: 7, name: "pi" };
-  const status = async (records: unknown[]) => {
+  const status = async (records: unknown[], detailed = false) => {
     mux?.restore();
     mux = installMux("rex", async (args) => {
       const input = JSON.parse(args[3] ?? "{}") as { method?: string };
@@ -421,7 +422,7 @@ describe("rex paneStatus (OSC 7501 records)", () => {
       const reply = input.method === "process" ? { child: AGENT, foreground: AGENT } : { records };
       return { stdout: json(reply), stderr: "", exitCode: 0 };
     });
-    return paneStatus(BID);
+    return detailed ? paneProgram(BID) : paneStatus(BID);
   };
 
   it("maps the root record and blocked kinds", async () => {
@@ -451,6 +452,55 @@ describe("rex paneStatus (OSC 7501 records)", () => {
         { id: "x", state: "blocked", kind: "permission", owner: { pid: 99, name: "cargo" } },
       ]),
     ).toBe("busy");
+  });
+
+  it.each(["idle", "working", "blocked", "done", "error"])(
+    "preserves %s, decoded UTF-8 msg and ISO time",
+    async (state) => {
+      expect(
+        await status(
+          [{ state, kind: "question", msg: "héllo | 世界", updated_at: "2026-11-29T12:00:00Z" }],
+          true,
+        ),
+      ).toEqual({
+        state,
+        kind: state === "blocked" ? "question" : null,
+        msg: "héllo | 世界",
+        sinceMs: 1795953600000,
+      });
+    },
+  );
+
+  it("returns the winning owned blocked record, permission first", async () => {
+    expect(
+      await status(
+        [
+          { state: "working", msg: "root" },
+          { id: "q", state: "blocked", kind: "question", msg: "question" },
+          { id: "p", state: "blocked", kind: "permission", msg: "Allow?", owner: AGENT },
+          { id: "tool", state: "blocked", kind: "permission", msg: "tool", owner: { pid: 99 } },
+        ],
+        true,
+      ),
+    ).toEqual({ state: "blocked", kind: "permission", msg: "Allow?", sinceMs: null });
+    expect(await status([{ id: "q", state: "blocked", kind: "question" }], true)).toEqual({
+      state: "blocked",
+      kind: "question",
+      msg: null,
+      sinceMs: null,
+    });
+  });
+
+  it("leaves absent, tool-only and non-root records unclassified", async () => {
+    expect(await status([], true)).toBeUndefined();
+    expect(await status([{ state: "idle", owner: { pid: 99 } }], true)).toBeUndefined();
+    expect(await status([{ id: "tool", state: "working" }], true)).toBeUndefined();
+    expect(await status([{ state: "idle", updated_at: "bad" }], true)).toEqual({
+      state: "idle",
+      kind: null,
+      msg: null,
+      sinceMs: null,
+    });
   });
 
   it("asks the terminal for program_status in the block's own session", async () => {

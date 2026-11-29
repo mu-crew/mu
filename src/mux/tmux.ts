@@ -41,7 +41,9 @@ import {
   type MuxPane,
   type MuxPaneStatus,
   PaneNotFoundError,
+  type PaneProgram,
   type PaneResult,
+  paneProgramStatus,
   type SessionKillTarget,
   type SpawnAgentPaneOptions,
 } from "./types.js";
@@ -710,43 +712,54 @@ export async function paneResult(ref: string | VerifiedPaneRef): Promise<PaneRes
 }
 
 /**
- * The agent's state as OSC 7501 reports it through vtmux (`#{pane_program_*}`),
- * mapped as Rex's `paneStatus` is. Undefined on a tmux without vtmux, with
- * `vtmux-program-status` off, for a pane that reported nothing, or when the
- * pane or server is gone. Only the root record speaks for the agent: when a
- * sub-tool's record wins the summary (`pane_program_id` set), the root's own
- * state is read and its kind is unknown.
+ * The agent's OSC 7501 record through vtmux. Only a permission sub-record
+ * outranks the root; mu/delegates never does. When a child wins the summary
+ * but the root speaks, vtmux exposes only the root state, so its other fields
+ * are null. pane_program_message is already decoded; state_time is epoch seconds.
  */
-export async function paneStatus(
-  ref: string | VerifiedPaneRef,
-): Promise<MuxPaneStatus | undefined> {
+export async function paneProgram(ref: string | VerifiedPaneRef): Promise<PaneProgram | undefined> {
   if (typeof ref === "string" && !isValidPaneId(ref)) return undefined;
   const result = await execOnPane(ref, (id) => [
     "display-message",
     "-t",
     id,
     "-p",
-    "#{vtmux_version}|#{vtmux-program-status}|#{pane_program_state}|#{pane_program_kind}|#{pane_program_id}|#{pane_program_root_state}|#{pane_program_state_time}",
+    "#{vtmux_version}|#{vtmux-program-status}|#{pane_program_state}|#{pane_program_kind}|#{pane_program_id}|#{pane_program_root_state}|#{pane_program_state_time}|#{pane_program_message}",
   ]);
-  // Another server holds the id now: its pane is not the row's, and reports nothing for it.
   if (result.foreign) return undefined;
   if (result.exitCode !== 0) {
     if (/can't find pane|pane not found|no current target/i.test(result.stderr)) return undefined;
     if (NO_SERVER_RE.test(result.stderr)) return undefined;
     throw new TmuxError(result.args, result.stderr, result.stdout, result.exitCode);
   }
-  const [version, enabled, state, kind, id, rootState] = result.stdout.trim().split("|");
+  const [version, enabled, state, kind, id, rootState, time, ...message] = result.stdout
+    .replace(/\r?\n$/, "")
+    .split("|");
   if (!version || (enabled !== "on" && enabled !== "1")) return undefined;
-  // A permission prompt is a blocked sub-record while the root keeps working (Claude, Codex):
-  // it outranks the root, as in Rex. mu's own delegates record is only a "waiting" hint.
-  if (state === "blocked" && kind === "permission" && id !== "mu/delegates") {
-    return "needs_permission";
-  }
-  const root = id === "" ? state : rootState;
-  if (root === "blocked") return "needs_input";
-  if (root === "working") return "busy";
-  if (root === "idle" || root === "done" || root === "error") return "needs_input";
-  return undefined;
+  const selected =
+    id === "" || (state === "blocked" && kind === "permission" && id !== "mu/delegates");
+  const root = selected ? state : rootState;
+  if (
+    root !== "idle" &&
+    root !== "working" &&
+    root !== "blocked" &&
+    root !== "done" &&
+    root !== "error"
+  )
+    return undefined;
+  return {
+    state: root,
+    kind: selected && root === "blocked" ? kind || null : null,
+    msg: selected ? message.join("|") || null : null,
+    sinceMs: selected && time !== undefined && /^\d+$/.test(time) ? Number(time) * 1000 : null,
+  };
+}
+
+/** Compatibility classification of paneProgram; undefined without a native record. */
+export async function paneStatus(
+  ref: string | VerifiedPaneRef,
+): Promise<MuxPaneStatus | undefined> {
+  return paneProgramStatus(await paneProgram(ref));
 }
 
 /** The pid of the pane's first process; undefined when the pane or server is gone. */
@@ -1132,6 +1145,7 @@ export const tmuxBackend: MuxBackend = Object.freeze({
   paneAlive,
   paneResult,
   panePid,
+  paneProgram,
   paneStatus,
   serverIdentity,
   paneOnServer,
