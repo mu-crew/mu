@@ -286,8 +286,15 @@ export function rebuildInto(source: Db, opts: RebuildOptions): RebuildReport {
 
     const machineLocalLost: MachineLocalLoss[] = [];
     for (const table of UNREBUILDABLE_TABLES) {
-      const row = source.prepare(`SELECT COUNT(*) AS n FROM ${table}`).get() as { n: number };
-      if (row.n > 0) machineLocalLost.push({ table, rows: row.n });
+      let n = 0;
+      try {
+        const row = source.prepare(`SELECT COUNT(*) AS n FROM ${table}`).get() as { n: number };
+        n = row.n;
+      } catch (e) {
+        // Additive machine-local tables (hook_turns, hook_acks, ...) may not exist in older v14 read-only DBs.
+        if (!/no such table/i.test(e instanceof Error ? e.message : String(e))) throw e;
+      }
+      if (n > 0) machineLocalLost.push({ table, rows: n });
     }
     return { identity, opRows, peerRows, machineLocalLost };
   });

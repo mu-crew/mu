@@ -41,6 +41,8 @@ export interface AnchorRecord {
   orchestrator: boolean;
   /** `<origin host>/<origin pane key>` for a remote worker (D11); null locally. */
   remote_key: string | null;
+  /** Resolved local mu DB path so cleared-env hooks (muse) open the spawning DB. */
+  db_path?: string | null;
 }
 
 /**

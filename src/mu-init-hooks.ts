@@ -48,11 +48,11 @@ export function isMuWrittenHook(command: unknown, h: Harness): boolean {
   );
 }
 
-/** True for any command that runs `mu hook stop`, however it is spelled. */
-function runsMuHookStop(command: unknown): boolean {
-  return (
-    typeof command === "string" && /(^|[\s/;&|(])mu\s+hook\s+(?:stop|record)(\s|$)/.test(command)
-  );
+/** True for any command that runs the expected `mu hook <verb> <harness>`, however it is spelled. */
+function runsMuHook(command: unknown, verb: "stop" | "record", h: Harness): boolean {
+  if (typeof command !== "string") return false;
+  const name = h.replace(RE_SPECIAL, "\\$&");
+  return new RegExp(`(^|[\\s/;&|(])mu\\s+hook\\s+${verb}\\s+${name}(\\s|$)`).test(command);
 }
 
 /** How a config file nests its handlers: Claude Code's `hooks.<Event>[].hooks[]` (codex too), or cursor's flat `hooks.<event>[]`. */
@@ -131,10 +131,11 @@ function planHookEvent(h: Harness, root: Json, event: string, command: string): 
       : entries
           .filter((g): g is Json => isObject(g) && Array.isArray(g.hooks))
           .map((group) => ({ group, list: group.hooks as unknown[] }));
+  const expectedVerb: "stop" | "record" = command.startsWith("mu hook record ") ? "record" : "stop";
   for (const { list } of lists) {
     for (const handler of list) {
       if (!isObject(handler) || isMuWrittenHook(handler.command, h)) continue;
-      if (runsMuHookStop(handler.command)) plan.foreign ??= String(handler.command);
+      if (runsMuHook(handler.command, expectedVerb, h)) plan.foreign ??= String(handler.command);
     }
   }
   let kept: Json | undefined;
@@ -285,8 +286,10 @@ export function installHook(h: Harness, path: string): Pick<InitItem, "state" | 
 
 /** The config directory whose presence says the harness is set up here, where its variable moves it. */
 export function setupPath(h: Harness, home: string, env: NodeJS.ProcessEnv): string | undefined {
-  const dir = homeHookConfig(h)?.split("/")[0];
-  return dir === undefined ? undefined : harnessHomePath(h, dir, home, env);
+  const rel = homeHookConfig(h);
+  if (rel === undefined) return undefined;
+  const dir = dirname(rel);
+  return dir === "." ? undefined : harnessHomePath(h, dir, home, env);
 }
 
 export function isSetUp(h: Harness, home: string, env: NodeJS.ProcessEnv): boolean {

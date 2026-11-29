@@ -172,24 +172,12 @@ export function openDb(options: OpenDbOptions = {}): Db {
   const path = options.path ?? defaultDbPath();
   refuseUserDbDuringTests(path);
   refusePendingStateImport(path);
-  mkdirSync(dirname(path), { recursive: true });
+  if (!options.readonly) mkdirSync(dirname(path), { recursive: true });
 
   const db = new Database(path, { readonly: options.readonly ?? false });
+  db.pragma("busy_timeout = 5000");
 
   if (!options.readonly) {
-    // Wait up to 5s for a competing writer's lock instead of throwing
-    // SQLITE_BUSY immediately. Every `mu` invocation is a separate
-    // short-lived process and a parallel fan-out (`for n in …; do mu
-    // agent spawn … & done`) opens the same DB from N processes at
-    // once — without this, the losers of a write-lock race die with
-    // 'database is locked' and roll back their agent. WAL handles
-    // concurrent readers; busy_timeout handles concurrent writers.
-    // busy_timeout only covers a lock taken at BEGIN, so every write
-    // transaction runs as `db.transaction(fn).immediate()` (or `BEGIN
-    // IMMEDIATE`). A deferred one that reads first and then writes gets
-    // SQLITE_BUSY_SNAPSHOT at once if another process committed in
-    // between, and busy_timeout does not retry that.
-    db.pragma("busy_timeout = 5000");
     // The capture triggers need unixepoch('subsec') (SQLite 3.42): below
     // it every HLC would be zero-time. Refuse before touching the file.
     const sqliteVersion = (db.prepare("SELECT sqlite_version() AS v").get() as { v: string }).v;

@@ -17,6 +17,8 @@
 import { type Command, CommanderError } from "commander";
 import { emitJson, JSON_OPT, parseSeconds } from "../cli.js";
 import { openDb } from "../db.js";
+import { isHarness } from "../harnesses.js";
+import { hookAgent, readProcessTable } from "../hook-chain.js";
 import {
   runRecordHook,
   runStopHook,
@@ -77,8 +79,17 @@ export async function hookStop(
     } catch {
       return { decision: "allow", why: "the hook payload is not JSON" };
     }
-    await importStateIfDue();
-    const db = openDb();
+    let anchorDbPath: string | undefined;
+    if (
+      process.env.MU_DB_PATH === undefined &&
+      process.env.MU_STATE_DIR === undefined &&
+      isHarness(harness)
+    ) {
+      const who = hookAgent(harness, { table: readProcessTable(), env: process.env });
+      if (who.ok && who.agent.dbPath) anchorDbPath = who.agent.dbPath;
+    }
+    if (anchorDbPath === undefined) await importStateIfDue();
+    const db = anchorDbPath !== undefined ? openDb({ path: anchorDbPath }) : openDb();
     try {
       if (recordOnly) {
         runRecordHook(db, harness, payload);

@@ -25,14 +25,16 @@ interface StoredRecord extends TurnRecord {
 }
 
 function read(db: Db, key: PaneKey): StoredRecord | undefined {
+  const clause = key.identity === null ? "identity IS NULL" : "identity = ?";
+  const args = key.identity === null ? [key.paneId] : [key.paneId, key.identity];
   return db
     .prepare(`SELECT rowid AS rowId, identity, generation_settled AS generationSettled, session_id AS sessionId, turns,
     last_text AS lastText, last_text_turn AS lastTextTurn, updated_at AS updatedAt,
     generation_id AS generationId, pending_generation_id AS pendingGenerationId,
     pending_text AS pendingText FROM hook_turns
-    WHERE pane_id = ? AND (identity IS NULL OR ? IS NULL OR identity = ?)
-    ORDER BY identity IS ? DESC, updated_at DESC, rowid DESC LIMIT 1`)
-    .get(key.paneId, key.identity, key.identity, key.identity) as StoredRecord | undefined;
+    WHERE pane_id = ? AND ${clause}
+    ORDER BY updated_at DESC, rowid DESC LIMIT 1`)
+    .get(...args) as StoredRecord | undefined;
 }
 
 /** Compare sessionId as well as turns: a new session starts at zero until
@@ -60,77 +62,101 @@ function text(value: unknown): string | null {
   return typeof value === "string" && value !== "" ? value : null;
 }
 
-function update(db: Db, key: PaneKey, payload: unknown, stop: boolean, settled: boolean): void {
+export interface RecordedTurn {
+  sessionId: string;
+  turns: number;
+}
+
+function update(
+  db: Db,
+  key: PaneKey,
+  payload: unknown,
+  stop: boolean,
+  settled: boolean,
+): RecordedTurn | undefined {
   const p = payloadOf(payload);
   const sessionId = text(p.session_id);
-  if (sessionId === null) return;
-  db.transaction(() => {
-    const old = read(db, key);
-    const row: StoredRecord =
-      old?.sessionId === sessionId
-        ? old
-        : {
-            rowId: old?.rowId ?? null,
-            identity: old?.identity ?? key.identity,
-            generationSettled: 0,
-            sessionId,
-            turns: 0,
-            lastText: null,
-            lastTextTurn: null,
-            updatedAt: 0,
-            generationId: null,
-            pendingGenerationId: null,
-            pendingText: null,
-          };
-    row.identity = key.identity ?? row.identity;
-    const generation = text(p.generation_id);
-    if (stop) {
-      if (settled) row.turns += 1;
-      row.generationId = generation;
-      row.generationSettled = settled ? 1 : 0;
-      const direct = typeof p.last_assistant_message === "string" ? p.last_assistant_message : null;
-      const pending =
-        generation !== null && row.pendingGenerationId === generation ? row.pendingText : null;
-      if (direct !== null || pending !== null) {
-        row.lastText = direct ?? pending;
-        row.lastTextTurn = settled ? row.turns : null;
+  if (sessionId === null) return undefined;
+  const generation = text(p.generation_id);
+  // Validate recordText payloads before touching row state so a malformed or
+  // generation-less response cannot reset the active session.
+  if (!stop && (generation === null || typeof p.text !== "string")) return undefined;
+  return db
+    .transaction((): RecordedTurn | undefined => {
+      const old = read(db, key);
+      // A late afterAgentResponse from an older/other session must never reset an active session.
+      if (!stop && old !== undefined && old.sessionId !== sessionId && old.turns > 0) {
+        return undefined;
       }
-      if (pending !== null) {
-        row.pendingText = null;
-        row.pendingGenerationId = null;
+      const row: StoredRecord =
+        old?.sessionId === sessionId
+          ? old
+          : {
+              rowId: old?.rowId ?? null,
+              identity: key.identity,
+              generationSettled: 0,
+              sessionId,
+              turns: 0,
+              lastText: null,
+              lastTextTurn: null,
+              updatedAt: 0,
+              generationId: null,
+              pendingGenerationId: null,
+              pendingText: null,
+            };
+      row.identity = key.identity;
+      if (stop) {
+        if (settled) row.turns += 1;
+        row.generationId = generation;
+        row.generationSettled = settled ? 1 : 0;
+        const direct =
+          typeof p.last_assistant_message === "string" ? p.last_assistant_message : null;
+        const pending =
+          generation !== null && row.pendingGenerationId === generation ? row.pendingText : null;
+        if (direct !== null || pending !== null) {
+          row.lastText = direct ?? pending;
+          row.lastTextTurn = settled ? row.turns : null;
+        }
+        if (pending !== null) {
+          row.pendingText = null;
+          row.pendingGenerationId = null;
+        }
+      } else if (generation !== null && typeof p.text === "string") {
+        if (generation === row.generationId) {
+          row.lastText = p.text;
+          row.lastTextTurn = row.generationSettled ? row.turns : null;
+        } else {
+          row.pendingGenerationId = generation;
+          row.pendingText = p.text;
+        }
       }
-    } else if (generation !== null && typeof p.text === "string") {
-      if (generation === row.generationId) {
-        row.lastText = p.text;
-        row.lastTextTurn = row.generationSettled ? row.turns : null;
-      } else {
-        row.pendingGenerationId = generation;
-        row.pendingText = p.text;
-      }
-    }
-    row.updatedAt = Date.now();
-    db.prepare(`INSERT INTO hook_turns (rowid, pane_id, identity, session_id, turns, last_text,
+      row.updatedAt = Date.now();
+      const res = db
+        .prepare(`INSERT INTO hook_turns (rowid, pane_id, identity, session_id, turns, last_text,
       last_text_turn, generation_id, generation_settled, pending_generation_id, pending_text, updated_at)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(rowid) DO UPDATE SET identity=excluded.identity, session_id=excluded.session_id,
       turns=excluded.turns, last_text=excluded.last_text, last_text_turn=excluded.last_text_turn,
       generation_id=excluded.generation_id, generation_settled=excluded.generation_settled,
       pending_generation_id=excluded.pending_generation_id,
-      pending_text=excluded.pending_text, updated_at=excluded.updated_at`).run(
-      row.rowId,
-      key.paneId,
-      row.identity,
-      sessionId,
-      row.turns,
-      row.lastText,
-      row.lastTextTurn,
-      row.generationId,
-      row.generationSettled,
-      row.pendingGenerationId,
-      row.pendingText,
-      row.updatedAt,
-    );
-  }).immediate();
+      pending_text=excluded.pending_text, updated_at=excluded.updated_at`)
+        .run(
+          row.rowId,
+          key.paneId,
+          row.identity,
+          sessionId,
+          row.turns,
+          row.lastText,
+          row.lastTextTurn,
+          row.generationId,
+          row.generationSettled,
+          row.pendingGenerationId,
+          row.pendingText,
+          row.updatedAt,
+        );
+      return res.changes > 0 ? { sessionId, turns: row.turns } : undefined;
+    })
+    .immediate();
 }
 
 /** A blocked Stop updates text but continues the current turn. Never fails a hook. */
@@ -139,11 +165,12 @@ export function recordStop(
   key: PaneKey,
   payload: unknown,
   opts: { settled?: boolean } = {},
-): void {
+): RecordedTurn | undefined {
   try {
-    update(db, key, payload, true, opts.settled !== false);
+    return update(db, key, payload, true, opts.settled !== false);
   } catch {
     /* best effort */
+    return undefined;
   }
 }
 

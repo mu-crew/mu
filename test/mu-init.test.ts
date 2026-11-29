@@ -745,4 +745,23 @@ describe("mu init: CLAUDE_CONFIG_DIR and CODEX_HOME", () => {
       muHookCommand("codex"),
     ]);
   });
+
+  it("does not treat ~/.config alone as muse being installed, and does not let wrong-verb foreign hooks suppress muse record", () => {
+    mkdirSync(at(".config"));
+    const r1 = runInit({ home, packageRoot: root });
+    expect(state(r1, "hooks").muse).toBe("skipped");
+    expect(existsSync(at(".config", "muse", "settings.json"))).toBe(false);
+    // A wrong-verb foreign hook (`mu hook stop muse`) must NOT suppress `mu hook record muse`.
+    write(
+      [".config", "muse", "settings.json"],
+      JSON.stringify({
+        hooks: { Stop: [{ hooks: [{ type: "command", command: "/opt/bin/mu hook stop muse" }] }] },
+      }),
+    );
+    const r2 = runInit({ home, packageRoot: root });
+    expect(state(r2, "hooks").muse).toBe("written");
+    const cmds = grouped(JSON.parse(read(".config", "muse", "settings.json")), "Stop");
+    expect(cmds).toContain("/opt/bin/mu hook stop muse");
+    expect(cmds).toContain(muHookCommand("muse"));
+  });
 });

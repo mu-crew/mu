@@ -40,7 +40,7 @@ import { withEnv } from "./_env.js";
 import { type FakeHarness, fakeHarness } from "./_fake-harness.js";
 import { rmFixtureDir } from "./_fs.js";
 import { installMux, type MuxHarness } from "./_mux.js";
-import { freshMockState, type MockState, mockTmux } from "./_verbs-mock.js";
+import { FAKE_SERVER_IDENTITY, freshMockState, type MockState, mockTmux } from "./_verbs-mock.js";
 
 let dir: string;
 let cwd: string;
@@ -439,6 +439,7 @@ describe("hooksTurnFailure: the last turn failed, and nothing happened since", (
       name: "w",
       workstreamName: "d",
       paneId: "%1",
+      paneIdentity: FAKE_SERVER_IDENTITY,
       incarnation: 1,
       cli: "claude",
       gateToken: null,
@@ -491,7 +492,7 @@ describe("hooksTurnFailure: the last turn failed, and nothing happened since", (
     fake.emit("prompt_submitted");
     fake.emit("turn_failed", { message: "one", now: 1_700_000_005_000 });
     // Marked at 0 settled turns.
-    writeErrorAck(db, { paneId: "%1", identity: null }, 1_700_000_005_000, 0);
+    writeErrorAck(db, { paneId: "%1", identity: FAKE_SERVER_IDENTITY }, 1_700_000_005_000, 0);
     expect(await hooksTurnFailure(target())).toBeUndefined();
     // A turn settled and a new one failed within the same second: it is new.
     fake.emit("prompt_submitted", { now: 1_700_000_005_100 });

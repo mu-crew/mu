@@ -34,6 +34,7 @@
 import type { Db } from "../src/db.js";
 import { setProcessTableReaderForTests } from "../src/hook-chain.js";
 import { recordStop, recordText } from "../src/hook-record.js";
+import { FAKE_SERVER_IDENTITY } from "./_verbs-mock.js";
 
 interface Record7501 {
   state: "working" | "idle" | "blocked" | "error";
@@ -122,7 +123,16 @@ export function fakeHarness(root: string, paneId: string, sessionId: string, db:
   let generation: string | null = null;
   let crashed = false;
   let reads = 0;
-  const key = { paneId, identity: null };
+  const keyFor = (): { paneId: string; identity: string | null } => {
+    try {
+      const row = db
+        .prepare("SELECT pane_identity FROM agents WHERE pane_id = ? ORDER BY id DESC LIMIT 1")
+        .get(paneId) as { pane_identity: string | null } | undefined;
+      return { paneId, identity: row === undefined ? FAKE_SERVER_IDENTITY : row.pane_identity };
+    } catch {
+      return { paneId, identity: null };
+    }
+  };
   const buffers = new Map<string, string>();
 
   const set = (
@@ -169,10 +179,10 @@ export function fakeHarness(root: string, paneId: string, sessionId: string, db:
         if (gen !== null && gen === generation) {
           // A named turn that already ended takes only its late text.
           if (text !== undefined)
-            recordText(db, key, { session_id: sid, generation_id: gen, text });
+            recordText(db, keyFor(), { session_id: sid, generation_id: gen, text });
           break;
         }
-        recordStop(db, key, {
+        recordStop(db, keyFor(), {
           session_id: sid,
           ...(text !== undefined ? { last_assistant_message: text } : {}),
           ...(gen !== null ? { generation_id: gen } : {}),

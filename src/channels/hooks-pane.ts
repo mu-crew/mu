@@ -10,7 +10,12 @@ import { statSync } from "node:fs";
 
 import { type Db, defaultDbPath, openDb } from "../db.js";
 import { HARNESS_TABLE, type Harness, harnessOfCli } from "../harnesses.js";
-import { harnessFromArgs, type ProcessTable, readProcessTableCached } from "../hook-chain.js";
+import {
+  harnessFromArgs,
+  oneShot,
+  type ProcessTable,
+  readProcessTableCached,
+} from "../hook-chain.js";
 import { readTurnRecord, sentSinceSpawn, type TurnRecord } from "../hook-record.js";
 import { viewPid, vtmuxPaneProgram } from "../jobs/view.js";
 import { activeMux } from "../mux/detect.js";
@@ -77,6 +82,7 @@ async function harnessAlive(
   paneId: string,
   identity: string | null,
   expected: Harness | undefined,
+  fresh = false,
 ): Promise<boolean> {
   if (expected === undefined) return true;
   let pid: number | undefined;
@@ -86,15 +92,26 @@ async function harnessAlive(
     return true;
   }
   if (pid === undefined) return true;
-  const table = await readProcessTableCached();
+  let table = await readProcessTableCached({ fresh });
   if (table === null) return true;
+  // A pane pid newer than the cached table must not be misread as crashed: refresh once.
+  if (!fresh && !table.has(pid)) {
+    table = await readProcessTableCached({ fresh: true });
+    if (table === null) return true;
+  }
   const seen = new Set<number>();
   const queue = [pid];
   for (let next = queue.shift(); next !== undefined; next = queue.shift()) {
     if (seen.has(next)) continue;
     seen.add(next);
     const row = table.get(next);
-    if (row !== undefined && harnessFromArgs(row.args) === expected) return true;
+    if (
+      row !== undefined &&
+      harnessFromArgs(row.args) === expected &&
+      !oneShot(expected, row.args)
+    ) {
+      return true;
+    }
     queue.push(...children(table, next));
   }
   return false;
@@ -106,12 +123,18 @@ function expectedAgent(
   paneId: string,
   identity: string | null,
 ):
-  | { harness: Harness | undefined; name: string; workstreamName: string; createdAt: string }
+  | {
+      harness: Harness | undefined;
+      host: string | null;
+      name: string;
+      workstreamName: string;
+      createdAt: string;
+    }
   | undefined {
   try {
     const row = db
       .prepare(
-        `SELECT a.cli, a.command, a.name, a.created_at AS createdAt, w.name AS workstreamName
+        `SELECT a.cli, a.command, a.host, a.name, a.created_at AS createdAt, w.name AS workstreamName
          FROM agents a JOIN workstreams w ON w.id = a.workstream_id WHERE a.pane_id = ?
          AND (a.pane_identity IS NULL OR ? IS NULL OR a.pane_identity = ?) ORDER BY a.id DESC LIMIT 1`,
       )
@@ -119,6 +142,7 @@ function expectedAgent(
       | {
           cli: string;
           command: string | null;
+          host: string | null;
           name: string;
           createdAt: string;
           workstreamName: string;
@@ -127,6 +151,7 @@ function expectedAgent(
     if (row === undefined) return undefined;
     return {
       harness: harnessOfCli(row.cli, row.command ?? undefined),
+      host: row.host,
       name: row.name,
       workstreamName: row.workstreamName,
       createdAt: row.createdAt,
@@ -272,8 +297,9 @@ function turnDb(db: Db | undefined): Db | { why: string } {
       closeQuietly(ownDb.db);
       ownDb = undefined;
     }
-    const opened = openDb({ path, readonly: true });
+    // Stat BEFORE open so a replacement between stat and open fails safe (reopens on next call).
     const st = statSync(path);
+    const opened = openDb({ path, readonly: true });
     ownDb = { path, db: opened, dev: st.dev, ino: st.ino };
     return opened;
   } catch (e) {
@@ -301,6 +327,7 @@ export async function readHooksPaneResult(
   paneId: string,
   identity?: string | null,
   db?: Db,
+  opts: { freshProcessTable?: boolean } = {},
 ): Promise<HooksPaneRead> {
   const key = identity ?? null;
   let mux: Awaited<ReturnType<typeof activeMux>>;
@@ -328,17 +355,19 @@ export async function readHooksPaneResult(
   }
   const agent = expectedAgent(source, paneId, key);
   const expected = agent?.harness;
-  // Rex drops a record whose owner pid is gone (its own filter); vtmux keeps it.
-  const crashed = mux.name === "tmux" && !(await harnessAlive(paneId, key, expected));
-  // "No session yet" is a first-prompt harness before mu's first CONFIRMED send only: after it,
-  // an idle record with no turn row is an interrupted first turn (no Stop fires), a pane like any
-  // idle one. An unconfirmed first send leaves it so (it may still be starting, or at a dialog).
+  // Compute sentBefore BEFORE awaiting harnessAlive so a concurrent DB reopen cannot close `source`.
   const noSessionYet =
     turn === undefined &&
     agent !== undefined &&
     expected !== undefined &&
     HARNESS_TABLE[expected].startupSessionStart === "first-prompt" &&
     sentBefore(source, agent) === false;
+  // Rex drops a record whose owner pid is gone (its own filter); vtmux keeps it.
+  // Remote workers run ssh locally, so never check the local process tree for a remote harness.
+  const crashed =
+    mux.name === "tmux" &&
+    agent?.host === null &&
+    !(await harnessAlive(paneId, key, expected, opts.freshProcessTable === true));
   return { pane: hooksPaneOf(program, turn, { crashed, noSessionYet }), why: undefined };
 }
 
@@ -462,13 +491,16 @@ export function busyFlip(before: HooksPane | undefined, after: HooksPane | undef
  * confirms (two can settle before the first poll).
  */
 export function runStarted(before: HooksPane | undefined, after: HooksPane | undefined): boolean {
-  if (before === undefined) return false;
+  if (before === undefined || after === undefined) return false;
+  if (after.attention.includes("crashed")) return false;
   if (busyFlip(before, after)) return true;
-  if (after === undefined || after.runCount === null || after.runCount < 1) return false;
-  // Zero turns before: any settled turn is new, two can finish before the first poll.
-  if (before.runCount === null) return true;
+  if (after.runCount === null || after.runCount < 1) return false;
+  // A forced send while a turn is already running cannot be confirmed by that running turn's
+  // own Stop (+1): require a subsequent settled turn (+2) in the same session, or a new session.
+  const needed = busy(before) ? 2 : 1;
+  if (before.runCount === null) return after.runCount >= needed;
   if (after.sessionId !== before.sessionId) return true;
-  return after.runCount > before.runCount;
+  return after.runCount >= before.runCount + needed;
 }
 
 /** True when `after` carries an event `before` had not: a newer update, or a changed state. */

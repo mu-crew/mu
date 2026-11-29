@@ -49,12 +49,16 @@ describe("hook turn recorder", () => {
       });
     },
   );
-  it("fences server identities, with null matching either side", () => {
+  it("fences server identities strictly: null never matches or overwrites a verified server row", () => {
     recordStop(db, key, { session_id: "s" });
     expect(readTurnRecord(db, { ...key, identity: "server-b" })).toBeUndefined();
-    expect(readTurnRecord(db, { ...key, identity: null })?.turns).toBe(1);
-    recordStop(db, { ...key, identity: null }, { session_id: "s" });
-    expect(readTurnRecord(db, key)?.turns).toBe(2);
+    expect(readTurnRecord(db, { ...key, identity: null })).toBeUndefined();
+    recordStop(db, { ...key, identity: null }, { session_id: "other" });
+    expect(readTurnRecord(db, key)).toMatchObject({ sessionId: "s", turns: 1 });
+    expect(readTurnRecord(db, { ...key, identity: null })).toMatchObject({
+      sessionId: "other",
+      turns: 1,
+    });
   });
   it.each(["text-first", "stop-first"])("pairs cursor text %s by generation id", (order) => {
     const payload = fixtures.cursorText;
@@ -83,17 +87,26 @@ describe("hook turn recorder", () => {
       pendingText: null,
     });
   });
-  it("a new text-only session starts at zero and never borrows the previous answer", () => {
-    recordStop(db, key, { session_id: "old", last_assistant_message: "old answer" });
-    recordText(db, key, { session_id: "new", generation_id: "g", text: "new answer" });
+  it("a late or generation-less recordText from another session never resets an active session", () => {
+    recordStop(db, key, { session_id: "active", last_assistant_message: "active answer" });
+    recordText(db, key, { session_id: "stale", text: "no gen" });
+    recordText(db, key, { session_id: "stale", generation_id: "g", text: "stale answer" });
     expect(readTurnRecord(db, key)).toMatchObject({
+      sessionId: "active",
+      turns: 1,
+      lastText: "active answer",
+    });
+    // A brand-new pane with no settled turns can still stage text before its first Stop.
+    const fresh = { paneId: "%99", identity: "server-a" };
+    recordText(db, fresh, { session_id: "new", generation_id: "g", text: "first answer" });
+    expect(readTurnRecord(db, fresh)).toMatchObject({
       sessionId: "new",
       turns: 0,
       lastText: null,
-      pendingText: "new answer",
+      pendingText: "first answer",
     });
-    recordStop(db, key, { session_id: "new", generation_id: "different" });
-    expect(readTurnRecord(db, key)).toMatchObject({ turns: 1, lastText: null });
+    recordStop(db, fresh, { session_id: "new", generation_id: "different" });
+    expect(readTurnRecord(db, fresh)).toMatchObject({ turns: 1, lastText: null });
   });
   it("two servers can both record their own %3 pane", () => {
     const a = { paneId: "%3", identity: "a" };
@@ -113,10 +126,14 @@ describe("hook turn recorder", () => {
     });
   });
 
-  it("a null identity writes a new session into the row it read", () => {
+  it("a null identity keeps its own isolated row without clobbering a verified server row", () => {
     recordStop(db, key, { session_id: "s" });
     recordStop(db, { ...key, identity: null }, { session_id: "new" });
-    expect(readTurnRecord(db, key)).toMatchObject({ sessionId: "new", turns: 1 });
+    expect(readTurnRecord(db, key)).toMatchObject({ sessionId: "s", turns: 1 });
+    expect(readTurnRecord(db, { ...key, identity: null })).toMatchObject({
+      sessionId: "new",
+      turns: 1,
+    });
   });
 
   it("late cursor text from a blocked Stop does not belong to the last settled turn", () => {

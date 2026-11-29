@@ -106,6 +106,8 @@ export async function interruptAgent(
       wasBusy: r.wasBusy,
       ...(r.stopped !== undefined ? { stopped: r.stopped } : {}),
       ...(r.ack !== undefined ? { ack: r.ack } : {}),
+      ...(r.runs !== undefined ? { runs: r.runs } : {}),
+      ...(r.ack === "confirmed" ? { at: new Date().toISOString() } : {}),
     },
     await resolveActorIdentity(),
   );

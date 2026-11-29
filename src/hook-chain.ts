@@ -102,9 +102,13 @@ let inflight: Promise<Map<number, ProcessRow> | null> | undefined;
  * caller within `TABLE_TTL_MS`: a poll loop pays one `ps` per ~2 s. null when unreadable.
  * A test reader (`setProcessTableReaderForTests`) answers directly and is never cached.
  */
-export async function readProcessTableCached(): Promise<Map<number, ProcessRow> | null> {
+export async function readProcessTableCached(
+  opts: { fresh?: boolean } = {},
+): Promise<Map<number, ProcessRow> | null> {
   if (tableForTests !== null) return tableForTests();
-  if (cached !== undefined && Date.now() - cached.at < TABLE_TTL_MS) return cached.table;
+  if (opts.fresh !== true && cached !== undefined && Date.now() - cached.at < TABLE_TTL_MS) {
+    return cached.table;
+  }
   inflight ??= (async () => {
     try {
       const r = await execFileCapture(
@@ -249,6 +253,7 @@ export interface HookAnchor {
   cli: string;
   orchestrator: boolean;
   remote_key: string | null;
+  db_path?: string | null;
 }
 
 /** An anchor for `row` whose start time matches, or null. */
@@ -280,6 +285,7 @@ export function parseHookAnchor(raw: string, row: ProcessRow): HookAnchor | null
     cli,
     orchestrator: r.orchestrator === true,
     remote_key: text(r.remote_key),
+    ...(text(r.db_path) !== null ? { db_path: text(r.db_path) } : {}),
   };
 }
 
@@ -301,6 +307,8 @@ export interface HookAgent {
   orchestrator: boolean;
   /** Where the identity came from. */
   source: "anchor" | "env";
+  /** Resolved mu DB path recorded in the local anchor (for cleared-env hooks like muse). */
+  dbPath?: string;
 }
 
 export type HookAgentResult =
@@ -348,6 +356,7 @@ export function hookAgent(
           workstream: a.workstream,
           orchestrator: a.orchestrator,
           source: "anchor",
+          ...(a.db_path ? { dbPath: a.db_path } : {}),
         },
       };
     }

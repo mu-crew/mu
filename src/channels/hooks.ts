@@ -205,10 +205,13 @@ async function gateAndPaste(
   if (remote !== undefined && !remote.ok) {
     throw new AgentSendGateError(name, workstreamName, "unknown", unread(remote));
   }
-  const { pane: before, why } = await readHooksPaneResult(paneId, t.agent.paneIdentity, t.db);
+  const { pane: before, why } = await readHooksPaneResult(paneId, t.agent.paneIdentity, t.db, {
+    freshProcessTable: true,
+  });
   const gate = sendGate(before, Date.now(), staleMs(), why);
-  // A paste into a dialog would answer it with the text: never, --force or not.
-  if (!gate.ok && (gate.state === "blocked" || !force)) {
+  // A paste into a dialog would answer it with the text, and a paste into a crashed pane
+  // reaches the shell: never, --force or not.
+  if (!gate.ok && (gate.state === "blocked" || before?.attention.includes("crashed") || !force)) {
     const passes =
       gate.state === "unknown" &&
       firstPrompt &&
@@ -391,9 +394,10 @@ interface Stopped {
 /** True when `after` shows the turn `before` was running has stopped, by an event since. */
 function stoppedSince(before: HooksPane, after: HooksPane | undefined): boolean {
   // A record that left `working` is stopped even with no turn row (activity null): a first-prompt
-  // harness's interrupted first turn records no Stop.
+  // harness's interrupted first turn records no Stop. A crashed harness never confirms an interrupt.
   return (
     after !== undefined &&
+    !after.attention.includes("crashed") &&
     (after.activity === "stopped" || after.activity === null) &&
     eventArrived(before, after)
   );
@@ -767,6 +771,9 @@ function follow(
         misses = 0;
         if (opts.inc !== undefined && pane.sessionId !== null && pane.sessionId !== opts.inc) {
           throw restarted(pane.sessionId);
+        }
+        if (pane.attention.includes("crashed")) {
+          return lost("its harness crashed");
         }
         if (pane.blocked !== null && pane.activity === "running") {
           return paneObservation(agent, pane);

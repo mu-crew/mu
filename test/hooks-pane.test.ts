@@ -202,10 +202,11 @@ describe("acks: a busy flip or a turns rise", () => {
     expect(runStarted(undefined, at("working"))).toBe(false);
   });
 
-  it("a forced send into a busy pane shows no flip, only a rise", () => {
+  it("a forced send into a busy pane is not confirmed by the already-running turn's own Stop (+1), only by a subsequent turn (+2)", () => {
     const busy = at("working");
     expect(runStarted(busy, at("working"))).toBe(false);
-    expect(runStarted(busy, at("idle", { turns: 3 }))).toBe(true);
+    expect(runStarted(busy, at("idle", { turns: 3 }))).toBe(false);
+    expect(runStarted(busy, at("idle", { turns: 4 }))).toBe(true);
   });
 
   it("a baseline with no turn row reads as zero turns: any settled turn confirms (two can finish before the first poll)", () => {

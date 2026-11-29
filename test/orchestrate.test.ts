@@ -190,7 +190,7 @@ describe("anchors: a hook harness starts through the wrapper (spec D3)", () => {
     expect(cmd.endsWith(" mu-anchor 'claude --permission-mode acceptEdits'")).toBe(true);
     expect(cmd).toContain(anchorDir());
     expect(cmd).toContain(
-      '{"agent_name":"worker-1","workstream":"auth","role":"worker","cli":"claude","orchestrator":false,"remote_key":null,"start_time":',
+      `{"agent_name":"worker-1","workstream":"auth","role":"worker","cli":"claude","orchestrator":false,"remote_key":null,"db_path":${JSON.stringify(dbPath)},"start_time":`,
     );
     expect(paneEnv("worker-1").MU_AGENT_CLI).toBe("claude");
     // The row keeps the command the user asked for.

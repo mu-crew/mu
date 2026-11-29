@@ -47,7 +47,7 @@ import {
   type ProcessTable,
   readProcessTable,
 } from "./hook-chain.js";
-import { readTurnRecord, recordStop, recordText } from "./hook-record.js";
+import { type RecordedTurn, recordStop, recordText } from "./hook-record.js";
 import { closeNudgeText, keepDrivingRule } from "./nudge-text.js";
 import { listTasksByOwner } from "./tasks/queries.js";
 import { consumedEvents, eventLine, owedLine, recs } from "./wait-event-text.js";
@@ -319,7 +319,11 @@ export async function runStopHook(
   });
   if (!who.ok) return { decision: "allow", why: `not a mu pane agent (${who.reason})` };
   const agent = who.agent;
+  // Capture the agent row before any decision wait so a concurrent replacement
+  // of the same name cannot receive this Stop's turn record or CLOSE.
+  const initialRow = getAgent(db, agent.name, agent.workstream);
   let decision: StopDecision | undefined;
+  let recorded: RecordedTurn | undefined;
   try {
     if (env.MU_NUDGE === "0") {
       decision = { decision: "allow", why: "MU_NUDGE=0" };
@@ -353,17 +357,25 @@ export async function runStopHook(
   } finally {
     try {
       const row = getAgent(db, agent.name, agent.workstream);
-      if (row !== undefined) {
-        recordStop(db, { paneId: row.paneId, identity: row.paneIdentity ?? null }, payload, {
-          settled: decision?.decision !== "block",
-        });
+      if (
+        row !== undefined &&
+        (initialRow === undefined || row.incarnation === initialRow.incarnation)
+      ) {
+        recorded = recordStop(
+          db,
+          { paneId: row.paneId, identity: row.paneIdentity ?? null },
+          payload,
+          {
+            settled: decision?.decision !== "block",
+          },
+        );
       }
     } catch {
       /* recording must not change the Stop decision */
     }
   }
   if (decision.decision === "allow" && decision.why === "close-block") {
-    const applied = await applyStopClose(db, agent, p);
+    const applied = await applyStopClose(db, agent, p, recorded, initialRow?.incarnation);
     const close = p.lastText === null ? undefined : parseCloseBlock(p.lastText);
     decision = {
       decision: "allow",
@@ -492,16 +504,24 @@ async function workerStop(
  * Never throws: what it did, in words. Anything it cannot establish is left to
  * the wait.
  */
-async function applyStopClose(db: Db, agent: HookAgent, p: StopPayload): Promise<string> {
+async function applyStopClose(
+  db: Db,
+  agent: HookAgent,
+  p: StopPayload,
+  recorded: RecordedTurn | undefined,
+  expectedIncarnation: number | undefined,
+): Promise<string> {
   try {
     if (p.sessionId === null || p.lastText === null) return "no session id; the wait applies it";
     const row = getAgent(db, agent.name, agent.workstream);
     if (row === undefined) return "no agents row; the wait applies it";
+    if (expectedIncarnation !== undefined && row.incarnation !== expectedIncarnation) {
+      return "agent was replaced before CLOSE applied";
+    }
     if (row.channel !== "hooks" || row.host !== null) {
       return "not a local hooks agent; its orchestrator applies it";
     }
-    const turn = readTurnRecord(db, { paneId: row.paneId, identity: row.paneIdentity ?? null });
-    if (turn === undefined || turn.sessionId !== p.sessionId || turn.turns < 1) {
+    if (recorded === undefined || recorded.sessionId !== p.sessionId || recorded.turns < 1) {
       return "no recorded turn in this session; the wait applies it";
     }
     const res = applySettledClose(db, {
@@ -509,7 +529,7 @@ async function applyStopClose(db: Db, agent: HookAgent, p: StopPayload): Promise
       agent: agent.name,
       agentId: row.incarnation,
       incarnation: p.sessionId,
-      runs: turn.turns,
+      runs: recorded.turns,
       lastText: p.lastText,
       settled: true,
     });

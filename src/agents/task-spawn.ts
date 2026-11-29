@@ -537,17 +537,19 @@ async function drive(
         // best-effort, as in spawnAgent's own rollback
       }
     }
+    // Atomically mark the receipt unsent AND release the retry's error mark so a crash
+    // between the two writes can never leave the original failure permanently acknowledged.
     try {
-      transitionReceipt(db, taskId, key, "unsent", {
-        detail: err instanceof Error ? err.message : String(err),
-      });
+      db.transaction(() => {
+        transitionReceipt(db, taskId, key, "unsent", {
+          detail: err instanceof Error ? err.message : String(err),
+        });
+        if (keep && agent !== undefined) {
+          clearErrorAck(db, { paneId: agent.paneId, identity: agent.paneIdentity ?? null });
+        }
+      }).immediate();
     } catch {
       // the original error matters more
-    }
-    // A retry that delivered nothing gives the failure it answered back (hooks' error mark):
-    // the next scan retries it.
-    if (keep && agent !== undefined) {
-      clearErrorAck(db, { paneId: agent.paneId, identity: agent.paneIdentity ?? null });
     }
     throw err;
   };

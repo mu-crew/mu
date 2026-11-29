@@ -729,8 +729,8 @@ describe("hook-stop: runStopHook", () => {
     });
   });
 
-  it.each([undefined, "other"])(
-    "leaves CLOSE to the wait when the recorder has %s instead of this session",
+  it.each([undefined, "other", "w-s1"])(
+    "leaves CLOSE to the wait when the recorder write is skipped and DB has %s",
     async (session) => {
       await hooksWorker();
       if (session !== undefined)
