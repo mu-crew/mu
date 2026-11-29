@@ -679,7 +679,7 @@ describe("segments", () => {
       const lines = linesOf(path);
       const first = lines[0];
       if (first === undefined) throw new Error("need a line");
-      lines[0] = first.replace(`{"v":${SEGMENT_FORMAT_VERSION},`, '{"v":3,');
+      lines[0] = first.replace(`{"v":${SEGMENT_FORMAT_VERSION},`, '{"v":4,');
       writeFileSync(path, `${lines.join("\n")}\n`);
 
       const peer = peersFor(b)[0];

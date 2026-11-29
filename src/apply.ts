@@ -30,6 +30,12 @@
 //   edge put / del   that edge.
 //   check put / del  that check (and a task coming into or going out of
 //                    existence re-folds its checks, like its notes).
+//   decision put     one occurrence row in decision_sets, and landing put
+//   landing put      one in landing_receipts (typed records, schema 15),
+//                    only under the reserved intent. Rows are occurrences,
+//                    never folded or deleted here: live reads filter them by
+//                    the task horizon. The same entity name without the
+//                    reserved intent is historic prose: log-only.
 //
 // PROVENANCE IS THE LOG
 // ---------------------
@@ -85,6 +91,10 @@ export interface Op {
   op: "put" | "del";
   /** JSON object of ONLY the fields this op touched. */
   payload: string;
+  /** `ops.action_context`: canonical JSON (`null` = explicit no context),
+   *  or null/absent for a legacy source that carried no such field. Not a
+   *  projection input. */
+  actionContext?: string | null;
 }
 
 /** Thrown when an op names an entity this build KNOWS is machine-local
@@ -113,6 +123,21 @@ export class OpKeyMalformedError extends Error {
   ) {
     super(`malformed ${entity} key: ${JSON.stringify(key)}`);
     this.name = "OpKeyMalformedError";
+  }
+}
+
+/** Thrown when an op under a reserved typed intent (`decision.record`,
+ *  `landing.record`) is not a typed record: not a put, a key that is not
+ *  `<ws>/<task>#<lowercase sha-256>`, or a body that is not a JSON object.
+ *  Ingest reports it as a line defect (`invalid-typed-op`) and stops there. */
+export class TypedOpInvalidError extends Error {
+  constructor(
+    readonly entity: string,
+    readonly key: string,
+    readonly reason: string,
+  ) {
+    super(`invalid ${entity} record ${JSON.stringify(key)}: ${reason}`);
+    this.name = "TypedOpInvalidError";
   }
 }
 
@@ -631,6 +656,76 @@ function syncDependents(db: Db, log: Log, taskKey: string): boolean {
   return changed;
 }
 
+// ─── Typed records (decision / landing) ───────────────────────────────
+
+/** Per typed entity: its projection table, scope and id columns, and the
+ *  reserved intent that makes an op of that entity a typed record. */
+const TYPED_TABLES = {
+  decision: { table: "decision_sets", scope: "goal_key", id: "decision_id" },
+  landing: { table: "landing_receipts", scope: "unit_key", id: "receipt_id" },
+} as const;
+type TypedEntity = keyof typeof TYPED_TABLES;
+
+const CONTENT_ID = /^[0-9a-f]{64}$/;
+
+/** True for an op that is a typed record: a typed entity under its
+ *  reserved intent. Anything else under those entity names is prose. */
+export function isTypedRecordOp(op: { entity: string; intent?: string | null }): boolean {
+  return Object.hasOwn(TYPED_TABLES, op.entity) && op.intent === `${op.entity}.record`;
+}
+
+/** The shape check every typed-record path shares (local write, ingest,
+ *  rebuild): a put, keyed `<task-key>#<content id>`, with an object body.
+ *  It needs no parent, live scope, checkout or agent to be present. */
+export function typedRecordOf(
+  op: Op,
+): { entity: TypedEntity; scope: string; id: string; body: string } | { invalid: string } {
+  const entity = op.entity as TypedEntity;
+  if (op.op !== "put") return { invalid: "typed records are put-only" };
+  const hash = op.key.lastIndexOf("#");
+  const scope = hash > 0 ? op.key.slice(0, hash) : "";
+  const id = op.key.slice(hash + 1);
+  const slash = scope.indexOf("/");
+  if (hash <= 0 || slash <= 0 || slash === scope.length - 1)
+    return { invalid: "key is not <workstream>/<task>#<id>" };
+  if (!CONTENT_ID.test(id)) return { invalid: "id is not a lowercase sha-256" };
+  let body: unknown;
+  try {
+    body = JSON.parse(op.payload);
+  } catch {
+    return { invalid: "body is not JSON" };
+  }
+  if (body === null || typeof body !== "object" || Array.isArray(body))
+    return { invalid: "body is not a JSON object" };
+  return { entity, scope, id, body: op.payload };
+}
+
+/** Record one typed-record occurrence. A duplicate delivery of the same op
+ *  adds no witness: the HLC is part of the key. WHERE NOT EXISTS, not
+ *  INSERT OR IGNORE: the table's collision guard aborts the latter. */
+function insertTypedRecord(
+  db: Db,
+  rec: { entity: TypedEntity; scope: string; id: string; body: string },
+  hlc: string,
+): boolean {
+  const { table, scope, id } = TYPED_TABLES[rec.entity];
+  return (
+    prepareCached(
+      db,
+      `INSERT INTO ${table} (${scope}, ${id}, hlc, body_json)
+       SELECT @scope, @id, @hlc, json(@body)
+        WHERE NOT EXISTS (SELECT 1 FROM ${table} WHERE ${scope} = @scope AND ${id} = @id AND hlc = @hlc)`,
+    ).run({ scope: rec.scope, id: rec.id, hlc, body: rec.body }).changes > 0
+  );
+}
+
+function applyTyped(db: Db, op: Op): ApplyResult {
+  if (!isTypedRecordOp(op)) return { changed: false, appliedFields: [] };
+  const rec = typedRecordOf(op);
+  if ("invalid" in rec) throw new TypedOpInvalidError(op.entity, op.key, rec.invalid);
+  return { changed: insertTypedRecord(db, rec, op.hlc), appliedFields: [] };
+}
+
 // ─── Per-entity application ───────────────────────────────────────────
 
 function applyWorkstream(db: Db, log: Log, op: Op): ApplyResult {
@@ -729,11 +824,9 @@ export function applyOp(db: Db, op: Op): ApplyResult {
             return applyNote(db, log, op);
           case "check":
             return applyCheck(db, log, op);
-          // Typed records: recorded in ops by the caller; their projection
-          // into decision_sets / landing_receipts lands with sync v3 (M4).
           case "decision":
           case "landing":
-            return { changed: false, appliedFields: [] };
+            return applyTyped(db, op);
           default:
             return applyEdge(db, log, op);
         }
@@ -774,6 +867,26 @@ export function projectLog(db: Db): number {
         for (const key of noteTasks) if (syncNotes(db, log, key)) written += 1;
         for (const key of keys("check")) if (syncCheck(db, log, key)) written += 1;
         for (const key of keys("edge")) if (syncEdge(db, log, key)) written += 1;
+        // Typed records: every valid occurrence; an invalid one stays log-only.
+        const typed = prepareCached(
+          db,
+          `SELECT hlc, machine_id, group_id, intent, entity, key, op, payload FROM ops
+            WHERE (entity = 'decision' AND intent = 'decision.record')
+               OR (entity = 'landing' AND intent = 'landing.record')`,
+        ).all() as {
+          hlc: string;
+          machine_id: string;
+          group_id: string;
+          intent: string;
+          entity: string;
+          key: string;
+          op: "put" | "del";
+          payload: string;
+        }[];
+        for (const r of typed) {
+          const rec = typedRecordOf({ ...r, machineId: r.machine_id, groupId: r.group_id });
+          if (!("invalid" in rec) && insertTypedRecord(db, rec, r.hlc)) written += 1;
+        }
         return written;
       })
       .immediate(),

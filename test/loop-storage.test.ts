@@ -1074,8 +1074,8 @@ describe("segments: kind and wave ride v2 lines", () => {
     expect(d.ok && JSON.parse(d.payloadText)).toEqual({ [field]: "x" });
   });
 
-  it("schema 13 is still segment format 2", () => {
-    expect(SEGMENT_FORMAT_VERSION).toBe(2);
+  it("schema 13's fields need no new format (v2, still read; v3 adds only actionContext)", () => {
+    expect(SEGMENT_FORMAT_VERSION).toBe(3);
   });
 });
 

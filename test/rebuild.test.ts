@@ -731,6 +731,8 @@ describe("rebuildInto", () => {
       expect(report.opsProjected).toBeGreaterThan(0);
       expect(Object.keys(report.rebuiltRows).sort()).toEqual([
         "checks",
+        "decision_sets",
+        "landing_receipts",
         "ops",
         "task_edges",
         "task_notes",

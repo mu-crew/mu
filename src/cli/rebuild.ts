@@ -40,6 +40,7 @@ export async function cmdRebuild(
       logOnly: report.logOnlyByEntity,
       rebuiltRows: report.rebuiltRows,
       machineLocalLost: report.machineLocalLost,
+      actionJournalLost: report.actionJournalLost,
       swapCommand: swapCommand(report.targetPath),
     });
     return;
@@ -47,7 +48,15 @@ export async function cmdRebuild(
 
   console.log(`Rebuilt ${pc.bold(report.targetPath)} from ${report.opsCopied} ops`);
   const rows = report.rebuiltRows;
-  const shape = ["workstreams", "tasks", "task_edges", "task_notes", "checks"]
+  const shape = [
+    "workstreams",
+    "tasks",
+    "task_edges",
+    "task_notes",
+    "checks",
+    "decision_sets",
+    "landing_receipts",
+  ]
     .map((t) => `${rows[t] ?? 0} ${t}`)
     .join(", ");
   console.log(pc.dim(`  projected ${report.opsProjected} ops -> ${shape}`));
@@ -77,6 +86,20 @@ export async function cmdRebuild(
       ),
     );
     console.log(pc.dim("  Re-spawn agents once you have swapped the DB in."));
+  }
+  // Not "safe to retry": the rebuilt DB cannot tell a retried action id
+  // from a new one, so a retry may do the action a second time.
+  if (report.actionJournalLost > 0) {
+    console.log(
+      pc.yellow(
+        `  action journal lost: ${report.actionJournalLost} action receipts. The rebuilt DB cannot replay those --action-id values;`,
+      ),
+    );
+    console.log(
+      pc.yellow(
+        "  retrying one there starts a new attempt and may repeat its effect. Check the outcome first.",
+      ),
+    );
   }
 
   console.log(pc.dim(`  swap it in: ${swapCommand(report.targetPath)}`));

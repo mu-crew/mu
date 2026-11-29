@@ -73,12 +73,18 @@ import {
 import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve, sep } from "node:path";
 import { isMainThread } from "node:worker_threads";
-import { applyOp, type Op, OpEntityNotSyncedError } from "./apply.js";
+import { type Op, OpEntityNotSyncedError, TypedOpInvalidError } from "./apply.js";
 import { compareStrings } from "./compare.js";
 import { type Db, prepareCached, SYNCED_ENTITIES } from "./db.js";
 import { refuseDevBuildSync } from "./dev-build.js";
 import { locksDir, withFileLock } from "./file-lock.js";
-import { receiveHlc } from "./hlc.js";
+import {
+  actionContextColumn,
+  applyIncomingOp,
+  compareRecorded,
+  OpConflictError,
+  publishPredicate,
+} from "./segment-compare.js";
 import {
   decodeLine,
   encodeSegmentLine,
@@ -105,6 +111,7 @@ import {
 import { type Sha256State, sha256Digest, sha256Initial, sha256Update } from "./sha256-resumable.js";
 import { assertSyncDirV2, SyncDirMovedError } from "./sync-dir-guard.js";
 
+export { applyIncomingOp } from "./segment-compare.js";
 export {
   type DecodeResult,
   decodeLine,
@@ -115,7 +122,6 @@ export {
   type SegmentDefectKind,
   type SegmentLine,
 } from "./segment-line.js";
-
 export { manifestSeal, readManifest, type SegmentManifest } from "./segment-manifest.js";
 export { segmentCaughtUp } from "./segment-resume.js";
 
@@ -551,6 +557,8 @@ function flushLocked(
 }
 
 const SYNCED_ENTITIES_SQL = SYNCED_ENTITIES.map((e) => `'${e}'`).join(", ");
+/** What a flush publishes (and `countUnpublishedOps` counts). */
+const PUBLISHED_SQL = publishPredicate(SYNCED_ENTITIES_SQL);
 
 /**
  * This machine's synced ops newer than `since`, encoded as segment
@@ -582,10 +590,11 @@ function pendingLines(
   const from = since ?? "";
   const rows = prepareCached(
     db,
-    `SELECT hlc, machine_id, group_id, intent, actor, entity, key, op, payload
+    `SELECT hlc, machine_id, group_id, intent, actor, entity, key, op, payload,
+            ${actionContextColumn(db)}
        FROM ops INDEXED BY idx_ops_machine_entity_hlc
       WHERE machine_id = @machineId
-        AND entity IN (${SYNCED_ENTITIES_SQL})
+        AND ${PUBLISHED_SQL}
         AND hlc > @from
       ORDER BY hlc`,
   ).all({ machineId, from }) as Array<{
@@ -598,6 +607,7 @@ function pendingLines(
     key: string;
     op: string;
     payload: string;
+    action_context: string | null;
   }>;
 
   const lines: string[] = [];
@@ -615,6 +625,7 @@ function pendingLines(
         key: row.key,
         op: row.op === "del" ? "del" : "put",
         payload: row.payload,
+        actionContext: row.action_context,
       }),
     );
     lastHlc = row.hlc;
@@ -735,7 +746,7 @@ export function countUnpublishedOps(
   const row = prepareCached(
     db,
     `SELECT COUNT(*) AS n FROM ops INDEXED BY idx_ops_machine_entity_hlc
-      WHERE machine_id = @machineId AND entity IN (${SYNCED_ENTITIES_SQL}) AND hlc > @from`,
+      WHERE machine_id = @machineId AND ${PUBLISHED_SQL} AND hlc > @from`,
   ).get({ machineId, from: lastHlc ?? "" }) as { n: number };
   return row.n;
 }
@@ -1241,24 +1252,18 @@ export function ingestSegment(
         key: decoded.line.key,
         op: decoded.line.op,
         payload: decoded.payloadText,
+        actionContext: decoded.actionContext,
       };
 
       // LAYER 3: monotonic hlc. Structural, zero extra bytes. Catches
       // reordering, duplication, and silent mid-file truncation.
-      if (previousHlc !== null && decoded.line.hlc <= previousHlc) {
-        // ... unless we have this exact op already, in which case the
-        // peer re-appended a block it had already written and there is
-        // nothing to reorder: an identical op carries identical state,
-        // so skipping it cannot produce a state neither machine had.
-        if (isAlreadyRecorded(db, op)) {
-          defects.push({
-            kind: "duplicate-op",
-            line: lineNo,
-            detail: `hlc ${decoded.line.hlc} re-delivered — skipped`,
-          });
-          watermark = lineNo;
-          continue;
-        }
+      // ... unless we have this op already, in which case the peer
+      // re-appended a block it had already written and there is nothing to
+      // reorder. The shared comparator (src/segment-compare.ts) decides
+      // "this op" below: identical is skipped, anything else under a
+      // recorded identity is an `op-conflict`.
+      const redelivered = previousHlc !== null && decoded.line.hlc <= previousHlc;
+      if (redelivered && compareRecorded(db, op).kind === "absent") {
         defects.push({
           kind: "non-monotonic-hlc",
           line: lineNo,
@@ -1272,6 +1277,18 @@ export function ingestSegment(
         const result = applyIncomingOp(db, op);
         if (result.changed) changed += 1;
       } catch (err) {
+        // Caught at the line boundary, so the good prefix and its
+        // watermark still commit: an identity conflict or a malformed
+        // typed record halts here, like damage, and is reported.
+        if (err instanceof OpConflictError || err instanceof TypedOpInvalidError) {
+          defects.push({
+            kind: err instanceof OpConflictError ? "op-conflict" : "invalid-typed-op",
+            line: lineNo,
+            detail: err.message,
+          });
+          truncatedAt = lineNo;
+          break;
+        }
         if (err instanceof OpEntityNotSyncedError) {
           // A peer sent something that must never cross a machine
           // boundary (a pane id, an absolute path). Report it as a
@@ -1297,6 +1314,17 @@ export function ingestSegment(
           continue;
         }
         throw err;
+      }
+      if (redelivered) {
+        // An identical op carries identical state, so skipping it cannot
+        // produce a state neither machine had.
+        defects.push({
+          kind: "duplicate-op",
+          line: lineNo,
+          detail: `hlc ${decoded.line.hlc} re-delivered — skipped`,
+        });
+        watermark = lineNo;
+        continue;
       }
 
       applied += 1;
@@ -1328,74 +1356,6 @@ export function ingestSegment(
     defects,
     truncatedAt,
   };
-}
-
-/**
- * Is this exact op already in our `ops` table?
- *
- * `UNIQUE (machine_id, hlc)` is the op's identity everywhere else in
- * the system — it is what makes `applyIncomingOp` idempotent and
- * "re-read from zero" a safe universal repair — so it is the identity
- * used here too. Entity and key are matched as well so a hlc collision
- * between genuinely different ops (which the UNIQUE constraint would
- * itself refuse) can never be mistaken for a re-delivery.
- */
-function isAlreadyRecorded(db: Db, op: Op): boolean {
-  const row = prepareCached(
-    db,
-    `SELECT 1 FROM ops
-        WHERE machine_id = @machineId AND hlc = @hlc
-          AND entity = @entity AND key = @key AND op = @op
-        LIMIT 1`,
-  ).get({
-    machineId: op.machineId,
-    hlc: op.hlc,
-    entity: op.entity,
-    key: op.key,
-    op: op.op,
-  });
-  return row !== undefined;
-}
-
-/**
- * Apply ONE incoming op and record it in the local `ops` table.
- *
- * The shared tail of every ingest path — segment ingest above, and the
- * `mu sync --from <peer.db>` reader in `src/sync.ts`, which is a
- * different READER over the same apply semantics. Extracted so the two
- * cannot drift: a second copy of "advance the clock, apply, record" is
- * how one of them silently stops advancing the clock.
- *
- * Three steps, in this order:
- *   1. `receiveHlc` BEFORE applying, so anything we mint afterwards
- *      sorts above the peer's op.
- *   2. `applyOp`, which is capture-suppressed (no echo op is minted).
- *   3. Record the op locally so it survives, participates in
- *      provenance, and can be re-flushed by rebuild. INSERT OR IGNORE
- *      makes this idempotent via UNIQUE (machine_id, hlc) — the
- *      property that lets "re-read from zero" be the universal repair.
- */
-export function applyIncomingOp(db: Db, op: Op): { changed: boolean } {
-  receiveHlc(db, op.hlc);
-  const result = applyOp(db, op);
-  prepareCached(
-    db,
-    `INSERT OR IGNORE INTO ops
-       (hlc, machine_id, group_id, actor, intent, entity, key, op, payload, created_at)
-     VALUES (@hlc, @machineId, @groupId, @actor, @intent, @entity, @key, @op, @payload, @createdAt)`,
-  ).run({
-    hlc: op.hlc,
-    machineId: op.machineId,
-    groupId: op.groupId,
-    actor: op.actor ?? null,
-    intent: op.intent ?? null,
-    entity: op.entity,
-    key: op.key,
-    op: op.op,
-    payload: op.payload,
-    createdAt: new Date().toISOString(),
-  });
-  return { changed: result.changed };
 }
 
 // ─── the two halves, together ─────────────────────────────────────────

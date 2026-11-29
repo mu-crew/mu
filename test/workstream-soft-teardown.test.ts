@@ -26,6 +26,7 @@ import {
   flushSegment,
   ingestSegment,
   localMachineId,
+  SEGMENT_FORMAT_VERSION,
   segmentPath,
 } from "../src/segments.js";
 import { addNote, addTask } from "../src/tasks/edit.js";
@@ -680,7 +681,7 @@ describe("sync", () => {
     expect(() => listTasks(db, "ws")).toThrow(WorkstreamTornDownError);
   });
 
-  it("a soft teardown ships as v2 lines carrying torn_down_at; a peer ingests it and hides the workstream", async () => {
+  it("a soft teardown ships as current-format lines carrying torn_down_at; a peer ingests it and hides the workstream", async () => {
     const sync = join(dir, "sync");
     mkdirSync(sync, { recursive: true });
     seed("ws");
@@ -690,7 +691,7 @@ describe("sync", () => {
       .split("\n")
       .filter(Boolean);
     const decoded = lines.map((l) => decodeLine(l));
-    expect(decoded.every((d) => d.ok && d.line.v === 2)).toBe(true);
+    expect(decoded.every((d) => d.ok && d.line.v === SEGMENT_FORMAT_VERSION)).toBe(true);
     expect(lines.some((l) => l.includes('"torn_down_at":"'))).toBe(true);
 
     const other = openDb({ path: join(dir, "peer.db") });

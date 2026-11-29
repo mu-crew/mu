@@ -62,7 +62,7 @@
 
 import { existsSync, mkdirSync, rmSync, statSync } from "node:fs";
 import { dirname } from "node:path";
-import { projectLog } from "./apply.js";
+import { isTypedRecordOp, projectLog } from "./apply.js";
 import { type Db, openDb, SYNCED_ENTITIES } from "./db.js";
 import { compareHlc, type Hlc, parseHlc } from "./hlc.js";
 import { say } from "./messages.js";
@@ -116,6 +116,10 @@ export interface RebuildReport {
   rebuiltRows: Record<string, number>;
   /** Tables that cannot be rebuilt, with the row counts being lost. */
   machineLocalLost: MachineLocalLoss[];
+  /** Tagged-action receipts (`action_receipts`) the rebuild drops. The
+   *  rebuilt DB has no record of those action ids: a retry under one is a
+   *  fresh attempt there, not a replay, and may repeat its effect. */
+  actionJournalLost: number;
   /** The machine identity carried across, so the rebuilt DB remains the
    *  SAME peer rather than becoming a new one. */
   machineId: string;
@@ -172,9 +176,12 @@ const LOG_ONLY_ENTITIES = new Set(["message", "event", "broadcast"]);
 /** Ops that `applyOp` knows how to project into a portable table. This
  *  is the intersection of "synced" and "has a table", which excludes
  *  'message' even though it is in SYNCED_ENTITIES. */
-function isProjectable(entity: string): boolean {
-  if (LOG_ONLY_ENTITIES.has(entity)) return false;
-  return (SYNCED_ENTITIES as readonly string[]).includes(entity);
+function isProjectable(row: { entity: string; intent: string | null }): boolean {
+  if (LOG_ONLY_ENTITIES.has(row.entity)) return false;
+  // A typed entity projects only under its reserved intent; prose under
+  // that name is history, copied and never projected.
+  if (row.entity === "decision" || row.entity === "landing") return isTypedRecordOp(row);
+  return (SYNCED_ENTITIES as readonly string[]).includes(row.entity);
 }
 
 interface RawOpRow {
@@ -191,6 +198,7 @@ interface RawOpRow {
   actor_session: string | null;
   actor_anchor: string | null;
   actor_role: string | null;
+  action_context: string | null;
 }
 
 export interface RebuildOptions {
@@ -260,7 +268,7 @@ export function rebuildInto(source: Db, opts: RebuildOptions): RebuildReport {
     const opsCols = new Set(
       (source.prepare("PRAGMA table_info(ops)").all() as { name: string }[]).map((c) => c.name),
     );
-    const prov = ["actor_session", "actor_anchor", "actor_role"]
+    const prov = ["actor_session", "actor_anchor", "actor_role", "action_context"]
       .map((c) => (opsCols.has(c) ? c : `NULL AS ${c}`))
       .join(", ");
     const opRows = source
@@ -288,16 +296,19 @@ export function rebuildInto(source: Db, opts: RebuildOptions): RebuildReport {
     }>;
 
     const machineLocalLost: MachineLocalLoss[] = [];
+    // A read-only source from before a table existed (action_receipts is
+    // schema 15; hook_turns and hook_acks are additive) has nothing of it to lose.
+    const tables = new Set(
+      (
+        source.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all() as {
+          name: string;
+        }[]
+      ).map((t) => t.name),
+    );
     for (const table of UNREBUILDABLE_TABLES) {
-      let n = 0;
-      try {
-        const row = source.prepare(`SELECT COUNT(*) AS n FROM ${table}`).get() as { n: number };
-        n = row.n;
-      } catch (e) {
-        // Additive machine-local tables (hook_turns, hook_acks, ...) may not exist in older v14 read-only DBs.
-        if (!/no such table/i.test(e instanceof Error ? e.message : String(e))) throw e;
-      }
-      if (n > 0) machineLocalLost.push({ table, rows: n });
+      if (!tables.has(table)) continue;
+      const row = source.prepare(`SELECT COUNT(*) AS n FROM ${table}`).get() as { n: number };
+      if (row.n > 0) machineLocalLost.push({ table, rows: row.n });
     }
     return { identity, opRows, peerRows, machineLocalLost };
   });
@@ -342,9 +353,9 @@ export function rebuildInto(source: Db, opts: RebuildOptions): RebuildReport {
     const insertOp = target.prepare(
       `INSERT OR IGNORE INTO ops
          (hlc, machine_id, group_id, actor, intent, entity, key, op, payload, created_at,
-          actor_session, actor_anchor, actor_role)
+          actor_session, actor_anchor, actor_role, action_context)
        VALUES (@hlc, @machineId, @groupId, @actor, @intent, @entity, @key, @op, @payload, @createdAt,
-               @actorSession, @actorAnchor, @actorRole)`,
+               @actorSession, @actorAnchor, @actorRole, @actionContext)`,
     );
     const insertPeer = target.prepare(
       `INSERT OR REPLACE INTO sync_peers (machine_id, last_applied_seq, last_seen_at)
@@ -384,8 +395,10 @@ export function rebuildInto(source: Db, opts: RebuildOptions): RebuildReport {
             actorSession: row.actor_session,
             actorAnchor: row.actor_anchor,
             actorRole: row.actor_role,
+            // As stored: a legacy NULL stays NULL, explicit context is kept.
+            actionContext: row.action_context,
           });
-          if (isProjectable(row.entity)) opsProjected += 1;
+          if (isProjectable(row)) opsProjected += 1;
           else logOnlyByEntity[row.entity] = (logOnlyByEntity[row.entity] ?? 0) + 1;
         }
         // Move the clock past the newest copied op, whatever the carried
@@ -413,7 +426,16 @@ export function rebuildInto(source: Db, opts: RebuildOptions): RebuildReport {
     replay.immediate();
 
     const rebuiltRows: Record<string, number> = {};
-    for (const table of ["workstreams", "tasks", "task_edges", "task_notes", "checks", "ops"]) {
+    for (const table of [
+      "workstreams",
+      "tasks",
+      "task_edges",
+      "task_notes",
+      "checks",
+      "decision_sets",
+      "landing_receipts",
+      "ops",
+    ]) {
       const row = target.prepare(`SELECT COUNT(*) AS n FROM ${table}`).get() as { n: number };
       rebuiltRows[table] = row.n;
     }
@@ -426,6 +448,7 @@ export function rebuildInto(source: Db, opts: RebuildOptions): RebuildReport {
       logOnlyByEntity,
       rebuiltRows,
       machineLocalLost,
+      actionJournalLost: machineLocalLost.find((l) => l.table === "action_receipts")?.rows ?? 0,
       machineId: identity.machine_id,
     };
   } finally {

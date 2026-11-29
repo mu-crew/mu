@@ -111,7 +111,7 @@ export interface CheapDriftReport {
 /**
  * Every live row must have at least one op naming its natural key.
  *
- * Four indexed NOT EXISTS scans, no rebuild, no temp file: ~10 ms on a
+ * Indexed NOT EXISTS scans, one per portable table, no rebuild, no temp file: ~10 ms on a
  * 2.3k-task, 10.7k-note, 67k-op DB. Cheap enough to run on every `mu
  * doctor` and the TUI slow tick.
  *
@@ -202,6 +202,23 @@ export function checkCheapDriftInvariant(db: Db): CheapDriftReport {
                SELECT 1 FROM ops o
                 WHERE o.entity = 'check' AND o.key = w.name || '/' || t.local_id || '#' || c.id)`,
     },
+    // Typed records (schema 15): each row is one put OCCURRENCE, so the op
+    // must match its HLC as well as its key. Reported as `<key>@<hlc>`.
+    ...(
+      [
+        ["decision_sets", "decision", "goal_key", "decision_id"],
+        ["landing_receipts", "landing", "unit_key", "receipt_id"],
+      ] as const
+    ).map(([table, entity, scope, id]) => ({
+      table,
+      sql: `SELECT r.${scope} || '#' || r.${id} || '@' || r.hlc AS key
+              FROM ${table} r
+             WHERE NOT EXISTS (
+               SELECT 1 FROM ops o
+                WHERE o.entity = '${entity}' AND o.key = r.${scope} || '#' || r.${id}
+                  AND o.hlc = r.hlc AND o.op = 'put' AND o.intent = '${entity}.record')
+             ORDER BY 1`,
+    })),
   ];
 
   for (const probe of probes) {
@@ -257,6 +274,9 @@ const COMPARED: Record<string, readonly string[]> = {
   task_notes: ["author", "content", "created_at", "kind"],
   task_edges: ["created_at"],
   checks: ["checker", "brief", "verdict", "state", "created_at", "updated_at"],
+  // Occurrence rows: the key names (scope, id, hlc); the body must match.
+  decision_sets: ["body"],
+  landing_receipts: ["body"],
 };
 
 /** SELECTs that project each portable table to (key, ...COMPARED) so
@@ -297,6 +317,13 @@ const SNAPSHOT_SQL: Record<string, string> = {
              FROM checks c
              JOIN tasks t ON t.id = c.task_id
              JOIN workstreams w ON w.id = t.workstream_id`,
+  // json(): the live row holds the writer's text, the rebuild the op's.
+  decision_sets: `SELECT goal_key || '#' || decision_id || '@' || hlc AS key,
+                         json(body_json) AS body
+                    FROM decision_sets`,
+  landing_receipts: `SELECT unit_key || '#' || receipt_id || '@' || hlc AS key,
+                            json(body_json) AS body
+                       FROM landing_receipts`,
 };
 
 type Row = Record<string, string | number | null>;

@@ -50,10 +50,11 @@
 
 import { existsSync, statSync } from "node:fs";
 import Database from "better-sqlite3";
-import type { Op } from "./apply.js";
+import { isTypedRecordOp, type Op } from "./apply.js";
 import { CURRENT_SCHEMA_VERSION, type Db, SYNCED_ENTITIES } from "./db.js";
 import { say } from "./messages.js";
 import { isJsonMode } from "./output.js";
+import { actionContextColumn } from "./segment-compare.js";
 import {
   applyIncomingOp,
   discoverPeers,
@@ -479,7 +480,8 @@ export function ingestFromDb(db: Db, path: string): IngestFromDbResult {
     }
     const rows = source
       .prepare(
-        `SELECT hlc, machine_id, group_id, actor, intent, entity, key, op, payload
+        `SELECT hlc, machine_id, group_id, actor, intent, entity, key, op, payload,
+                ${actionContextColumn(source as unknown as Db)}
            FROM ops
           WHERE machine_id != ?
           ORDER BY hlc`,
@@ -494,6 +496,7 @@ export function ingestFromDb(db: Db, path: string): IngestFromDbResult {
       key: string;
       op: string;
       payload: string;
+      action_context: string | null;
     }>;
 
     const synced = new Set<string>(SYNCED_ENTITIES);
@@ -502,7 +505,10 @@ export function ingestFromDb(db: Db, path: string): IngestFromDbResult {
     let skippedLocal = 0;
     const run = db.transaction(() => {
       for (const row of rows) {
-        if (!synced.has(row.entity)) {
+        // Prose under a typed entity name is not published by a flush; read the same.
+        const prose =
+          (row.entity === "decision" || row.entity === "landing") && !isTypedRecordOp(row);
+        if (!synced.has(row.entity) || prose) {
           skippedLocal += 1;
           continue;
         }
@@ -516,7 +522,11 @@ export function ingestFromDb(db: Db, path: string): IngestFromDbResult {
           key: row.key,
           op: row.op === "del" ? "del" : "put",
           payload: row.payload,
+          actionContext: row.action_context,
         };
+        // The same comparator and validation as a segment line. An identity
+        // conflict or a malformed typed record throws, and the snapshot
+        // ingest stays atomic: nothing from this source commits.
         const result = applyIncomingOp(db, op);
         read += 1;
         if (result.changed) changed += 1;

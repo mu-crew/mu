@@ -356,9 +356,9 @@ describe("the check fold", () => {
     expect(rows(db)).toEqual([]);
   });
 
-  it("check syncs, and a check op rides a segment line of the unchanged format", () => {
+  it("check syncs, and a check op rides a segment line of the current format", () => {
     expect(SYNCED_ENTITIES).toContain("check");
-    expect(SEGMENT_FORMAT_VERSION).toBe(2);
+    expect(SEGMENT_FORMAT_VERSION).toBe(3);
     const d = decodeLine(encodeSegmentLine({ ...VERDICT, actor: null, intent: null }));
     expect(d.ok && JSON.parse(d.payloadText)).toEqual(JSON.parse(VERDICT.payload));
   });

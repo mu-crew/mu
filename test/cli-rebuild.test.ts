@@ -9,6 +9,7 @@
 import { existsSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import Database from "better-sqlite3";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { rmFixtureDir } from "./_fs.js";
 import { runCli, runCliJson } from "./_runCli.js";
@@ -115,6 +116,37 @@ describe("mu rebuild", () => {
     expect(stdout).toMatch(/1 agents/);
     expect(stdout).toContain("no capture triggers");
     expect(stdout).toContain("Re-spawn agents");
+  });
+
+  it("reports a lost action journal without calling old action ids retryable", async () => {
+    await seed();
+    // `mu sql --write` refuses the protected journal; write it as the SDK would.
+    const raw = new Database(dbPath);
+    raw
+      .prepare(
+        `INSERT INTO action_receipts (action_id, verb, target_key, request_sha, action_context,
+                                      state, created_at, updated_at)
+         VALUES ('0b6c6b6e-6f43-4a0e-9d5c-1d8f3e0a2b11', 'task.note', 'demo/a', 'sha', 'null',
+                 'done', datetime('now'), datetime('now'))`,
+      )
+      .run();
+    raw.close();
+
+    const out = target();
+    const { stdout } = await runCli(["rebuild", out], dbPath);
+    expect(stdout).toContain("action journal lost: 1 action receipts");
+    expect(stdout).toContain("may repeat its effect");
+    expect(stdout).not.toMatch(/safe to retry/i);
+
+    const json = await runCliJson(["rebuild", target(), "--json"], dbPath);
+    const parsed = json.data as {
+      actionJournalLost: number;
+      machineLocalLost: { table: string; rows: number }[];
+      rebuiltRows: Record<string, number>;
+    };
+    expect(parsed.actionJournalLost).toBe(1);
+    expect(parsed.machineLocalLost).toContainEqual({ table: "action_receipts", rows: 1 });
+    expect(parsed.rebuiltRows).toMatchObject({ decision_sets: 0, landing_receipts: 0 });
   });
 
   it("exits 4 when the target already exists, and --force overrides", async () => {

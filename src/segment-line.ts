@@ -3,15 +3,20 @@
 // public names. Pure: no filesystem, no DB.
 
 import { crc32 } from "node:zlib";
+import { canonicalJson } from "./action-context.js";
 
 /** The segment line format this build WRITES. Bumped only on a breaking
- *  shape change. */
-export const SEGMENT_FORMAT_VERSION = 2;
+ *  shape change. v3 (sync v3, schema 15) adds the required `actionContext`
+ *  field (object or null) immediately before `payload`. */
+export const SEGMENT_FORMAT_VERSION = 3;
 
-/** The line versions this build READS. The version is checked per line,
- *  and a line of any other version (v1 included) is REFUSED rather than
- *  guessed at. */
-export const SEGMENT_READ_VERSIONS: readonly number[] = [2];
+/** The line versions this build READS. The version is checked per line (a
+ *  file may mix v2 and v3), and a line of any other version (v1 included)
+ *  is REFUSED rather than guessed at. */
+export const SEGMENT_READ_VERSIONS: readonly number[] = [2, 3];
+
+/** The first line version that carries `actionContext`. */
+const CONTEXT_VERSION = 3;
 
 /** One serialized op, as it appears on a line of a segment. */
 export interface SegmentLine {
@@ -24,6 +29,8 @@ export interface SegmentLine {
   entity: string;
   key: string;
   op: "put" | "del";
+  /** v3: the declared action context (object or null). Absent on a v2 line. */
+  actionContext?: unknown;
   payload: unknown;
   crc: string;
 }
@@ -37,7 +44,11 @@ export type SegmentDefectKind =
   | "unknown-version"
   | "malformed-shape"
   | "entity-not-synced"
-  | "duplicate-op";
+  | "duplicate-op"
+  /** An op whose (machine_id, hlc) is already recorded with another body. */
+  | "op-conflict"
+  /** A put under a reserved typed intent whose key or body is not a typed record. */
+  | "invalid-typed-op";
 
 export interface SegmentDefect {
   kind: SegmentDefectKind;
@@ -57,9 +68,12 @@ export interface SegmentDefect {
  * two machines (or two Node versions) cannot disagree about the bytes and
  * produce a spurious mismatch. `payload` is embedded as its stored JSON
  * TEXT, verbatim, for the same reason: re-serializing a parsed object
- * risks key reordering and number reformatting.
+ * risks key reordering and number reformatting. A v3 line inserts the
+ * canonical JSON of `actionContext` between `op` and the payload; a v2
+ * line's bytes are unchanged.
  */
 function canonicalBytes(line: Omit<SegmentLine, "crc">, payloadText: string): string {
+  const context = line.v >= CONTEXT_VERSION ? [canonicalJson(line.actionContext ?? null)] : [];
   return [
     String(line.v),
     line.hlc,
@@ -70,6 +84,7 @@ function canonicalBytes(line: Omit<SegmentLine, "crc">, payloadText: string): st
     line.entity,
     line.key,
     line.op,
+    ...context,
     payloadText,
   ].join("\u001f"); // Unit Separator: cannot occur in any of these fields
 }
@@ -134,10 +149,14 @@ export function encodeSegmentLine(
     key: string;
     op: "put" | "del";
     payload: string;
+    /** `ops.action_context` as stored: canonical JSON text, or SQL NULL
+     *  (a legacy op). A v3 line writes both as their value (NULL as null). */
+    actionContext?: string | null;
   },
   /** Test seam: forge a line of another version (the crc covers `v`). */
   version: number = SEGMENT_FORMAT_VERSION,
 ): string {
+  const withContext = version >= CONTEXT_VERSION;
   const base: Omit<SegmentLine, "crc"> = {
     v: version,
     hlc: op.hlc,
@@ -148,6 +167,7 @@ export function encodeSegmentLine(
     entity: op.entity,
     key: op.key,
     op: op.op,
+    ...(withContext ? { actionContext: storedContextValue(op.actionContext ?? null) } : {}),
     payload: null, // replaced below; kept out of the crc input shape
   };
   const payloadText = payloadTextFor(op.payload);
@@ -165,14 +185,34 @@ export function encodeSegmentLine(
     base.intent,
   )},"actor":${JSON.stringify(base.actor)},"entity":${JSON.stringify(
     base.entity,
-  )},"key":${JSON.stringify(base.key)},"op":${JSON.stringify(
-    base.op,
-  )},"payload":${payloadText},"crc":${JSON.stringify(crc)}}`;
+  )},"key":${JSON.stringify(base.key)},"op":${JSON.stringify(base.op)},${
+    withContext ? `"actionContext":${canonicalJson(base.actionContext ?? null)},` : ""
+  }"payload":${payloadText},"crc":${JSON.stringify(crc)}}`;
+}
+
+/** A stored `action_context` as the value a v3 line carries: its JSON
+ *  object, else null (SQL NULL, JSON null, or unparsable text). */
+function storedContextValue(text: string | null): unknown {
+  if (text === null) return null;
+  try {
+    const v: unknown = JSON.parse(text);
+    return v !== null && typeof v === "object" && !Array.isArray(v) ? v : null;
+  } catch {
+    return null;
+  }
 }
 
 /** Outcome of decoding one line. */
 export type DecodeResult =
-  | { ok: true; line: SegmentLine; payloadText: string }
+  | {
+      ok: true;
+      line: SegmentLine;
+      payloadText: string;
+      /** What `ops.action_context` stores for this op: canonical JSON (`null`
+       *  for an explicit no-context v3 line), or null for a v2 line (legacy
+       *  absence: the writer carried no such field). */
+      actionContext: string | null;
+    }
   | { ok: false; kind: SegmentDefectKind; detail: string; version?: number };
 
 /**
@@ -233,11 +273,24 @@ export function decodeLine(
   if (!("payload" in obj)) {
     return { ok: false, kind: "malformed-shape", detail: "missing 'payload'" };
   }
+  const withContext = obj.v >= CONTEXT_VERSION;
+  let contextText: string | null = null;
+  if (withContext) {
+    const ctx = obj.actionContext;
+    if (ctx === undefined || (ctx !== null && (typeof ctx !== "object" || Array.isArray(ctx)))) {
+      return {
+        ok: false,
+        kind: "malformed-shape",
+        detail: "v3 line needs 'actionContext' (object or null)",
+      };
+    }
+    contextText = canonicalJson(ctx);
+  }
 
   // Recover the payload's ORIGINAL text from the raw line so the crc is
   // computed over the same bytes the writer covered. Re-serializing the
   // parsed value could reorder keys and would false-positive.
-  const payloadText = extractPayloadText(raw);
+  const payloadText = extractPayloadText(raw, contextText);
   if (payloadText === null) {
     return { ok: false, kind: "malformed-shape", detail: "could not locate payload text" };
   }
@@ -252,6 +305,7 @@ export function decodeLine(
     entity: obj.entity as string,
     key: obj.key as string,
     op: opKind,
+    ...(withContext ? { actionContext: obj.actionContext } : {}),
     payload: obj.payload,
     crc: obj.crc as string,
   };
@@ -265,7 +319,12 @@ export function decodeLine(
       detail: `crc ${line.crc} != computed ${expected} (bit rot?)`,
     };
   }
-  return { ok: true, line, payloadText: storedPayloadFor(line, payloadText) };
+  return {
+    ok: true,
+    line,
+    payloadText: storedPayloadFor(line, payloadText),
+    actionContext: contextText,
+  };
 }
 
 /**
@@ -299,9 +358,24 @@ function looksComplete(raw: string): boolean {
 
 /** Slice out the raw `"payload":<json>` text, between its key and the
  *  trailing `,"crc":`. Written by `encodeSegmentLine`, so the anchors are
- *  exact rather than heuristic. */
-function extractPayloadText(raw: string): string | null {
-  const start = raw.indexOf('"payload":');
+ *  exact rather than heuristic. On a v3 line the payload key must follow
+ *  the canonical `actionContext` text directly: a context object may hold
+ *  any key, so the first `"payload":` in the line is not an anchor. */
+function extractPayloadText(raw: string, contextText: string | null): string | null {
+  let start: number;
+  if (contextText === null) {
+    start = raw.indexOf('"payload":');
+  } else {
+    const ctxKey = '"actionContext":';
+    const at = raw.indexOf(ctxKey);
+    if (
+      at < 0 ||
+      raw.slice(at + ctxKey.length, at + ctxKey.length + contextText.length) !== contextText
+    )
+      return null;
+    start = at + ctxKey.length + contextText.length + 1; // past the ','
+    if (!raw.startsWith('"payload":', start)) return null;
+  }
   if (start < 0) return null;
   const end = raw.lastIndexOf(',"crc":');
   if (end <= start) return null;

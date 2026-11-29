@@ -313,13 +313,13 @@ describe("mu sync (CLI)", () => {
       .split("\n")
       .filter((l) => l !== "");
     const last = lines.length;
-    lines[last - 1] = (lines[last - 1] ?? "").replace('{"v":2,', '{"v":3,');
+    lines[last - 1] = (lines[last - 1] ?? "").replace('{"v":3,', '{"v":4,');
     writeFileSync(path, `${lines.join("\n")}\n`, "utf8");
     const bytes = readFileSync(path);
 
     const { stdout } = await runCli(["sync"], lap);
     expect(stdout).toContain(
-      `segment ${path} has a v3 line written by a newer mu; upgrade mu on this machine`,
+      `segment ${path} has a v4 line written by a newer mu; upgrade mu on this machine`,
     );
     expect(readFileSync(path).equals(bytes)).toBe(true);
   });

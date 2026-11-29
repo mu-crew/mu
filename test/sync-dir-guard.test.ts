@@ -45,7 +45,7 @@ const op = (machineId: string) => ({
 
 /** A v1 line: v2's bytes with the version rewritten (the guard reads only `v`). */
 const v1Line = (o: ReturnType<typeof op>): string =>
-  encodeSegmentLine(o).replace('{"v":2,', '{"v":1,');
+  encodeSegmentLine(o, 2).replace('{"v":2,', '{"v":1,');
 
 /** A 3.x peer's segment: v1 lines. */
 const writeV1 = (name = "3xpeer.jsonl"): void =>

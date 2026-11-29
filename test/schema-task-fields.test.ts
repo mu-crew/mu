@@ -31,6 +31,7 @@ import {
   flushSegment,
   ingestSegment,
   localMachineId,
+  SEGMENT_FORMAT_VERSION,
   segmentPath,
 } from "../src/segments.js";
 import { addBlockEdge } from "../src/tasks/edges.js";
@@ -524,7 +525,7 @@ describe("new fields only ride v2 segment lines", () => {
     expect(decodeLine(encodeSegmentLine(sample({ [field]: 1 }))).ok).toBe(true);
   });
 
-  it("flush writes the new fields on v2 lines and a peer ingests them", async () => {
+  it("flush writes the new fields on current-format lines and a peer ingests them", async () => {
     const dir = join(tempDir, "sync");
     mkdirSync(dir, { recursive: true });
     ensureWorkstream(db, "d");
@@ -541,7 +542,7 @@ describe("new fields only ride v2 segment lines", () => {
       .split("\n")
       .filter(Boolean);
     const decoded = lines.map((l) => decodeLine(l));
-    expect(decoded.every((d) => d.ok && d.line.v === 2)).toBe(true);
+    expect(decoded.every((d) => d.ok && d.line.v === SEGMENT_FORMAT_VERSION)).toBe(true);
     const text = lines.join("\n");
     for (const f of ["scored", "dispatch_host", "kind", "torn_down_at"])
       expect(text).toContain(`"${f}"`);
