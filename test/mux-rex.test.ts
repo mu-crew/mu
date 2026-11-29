@@ -264,6 +264,69 @@ describe("rex spawnAgent", () => {
     });
   });
 
+  const CLIENTS = json({
+    clients: [
+      { client_id: "client:aaa", info: { kind: "app", label: "mini" } },
+      { client_id: "client:bbb" },
+      { client_id: "client:ccc", info: { kind: "app", label: "laptop" } },
+    ],
+  });
+  const AMBIGUOUS = {
+    stdout: "",
+    stderr: "Error: client target default is ambiguous: multiple app clients are connected",
+    exitCode: 1,
+  };
+
+  it("mutes the tab on every app client when the default client is ambiguous", async () => {
+    mux = installMux("rex", [
+      ["api call session.list", SESSIONS],
+      ["api call session.view", VIEW(["_mu"])],
+      ["api call session.new_window", json({ window_id: WID, block_ids: [BID] })],
+      ["do client.tab.mute", AMBIGUOUS],
+      ["client ls --json", CLIENTS],
+      ["-C client:aaa do client.tab.mute", { stdout: "", stderr: "", exitCode: 0 }],
+      ["-C client:ccc do client.tab.mute", { stdout: "", stderr: "", exitCode: 0 }],
+    ]);
+    await withEnv("SHELL", "/bin/zsh", async () => {
+      expect(await spawnAgent(opts)).toBe(BID);
+    });
+    const mutes = mux.calls.filter((c) => c.includes("client.tab.mute"));
+    expect(mutes).toEqual([
+      ["do", "client.tab.mute", "muted=true", `window_id=${WID}`],
+      ["-C", "client:aaa", "do", "client.tab.mute", "muted=true", `window_id=${WID}`],
+      ["-C", "client:ccc", "do", "client.tab.mute", "muted=true", `window_id=${WID}`],
+    ]);
+  });
+
+  it("keeps spawning when muting fails on one client of several", async () => {
+    mux = installMux("rex", [
+      ["api call session.list", SESSIONS],
+      ["api call session.view", VIEW(["_mu"])],
+      ["api call session.new_window", json({ window_id: WID, block_ids: [BID] })],
+      ["do client.tab.mute", AMBIGUOUS],
+      ["client ls --json", CLIENTS],
+      ["-C client:aaa do client.tab.mute", { stdout: "", stderr: "gone", exitCode: 1 }],
+      ["-C client:ccc do client.tab.mute", { stdout: "", stderr: "", exitCode: 0 }],
+    ]);
+    await withEnv("SHELL", "/bin/zsh", async () => {
+      expect(await spawnAgent(opts)).toBe(BID);
+    });
+    expect(mux.calls.filter((c) => c[0] === "-C").length).toBe(2);
+  });
+
+  it("does not list clients unless the bare mute was ambiguous", async () => {
+    mux = installMux("rex", [
+      ["api call session.list", SESSIONS],
+      ["api call session.view", VIEW(["_mu"])],
+      ["api call session.new_window", json({ window_id: WID, block_ids: [BID] })],
+      ["do client.tab.mute", { stdout: "", stderr: "", exitCode: 0 }],
+    ]);
+    await withEnv("SHELL", "/bin/zsh", async () => {
+      await spawnAgent(opts);
+    });
+    expect(mux.calls.some((c) => c[0] === "client")).toBe(false);
+  });
+
   it("splits an existing window, and arms retention at creation", async () => {
     mux = installMux("rex", [
       ["api call session.list", SESSIONS],

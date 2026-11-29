@@ -436,11 +436,40 @@ export async function spawnAgent(opts: SpawnAgentPaneOptions): Promise<string> {
   // Best-effort: fails fast when no Rex app client is connected.
   const targetWindow = asString(created.window_id);
   if (windowId === undefined && targetWindow !== undefined && opts.env.MU_ORCHESTRATOR !== "1") {
-    await rex(["do", "client.tab.mute", "muted=true", `window_id=${targetWindow}`]).catch(
-      () => undefined,
-    );
+    await muteTab(targetWindow);
   }
   return paneId;
+}
+
+/** `rex do` refuses a client action when several app clients are connected and none is named. */
+const AMBIGUOUS_CLIENT = /client target .* is ambiguous|multiple app clients are connected/i;
+
+/**
+ * Mute a new worker/delegate tab. A client action needs a client: `rex do` picks the app
+ * client only when exactly one is connected, so with two (a second machine attached to the same
+ * server) the bare call fails, and used to be swallowed, leaving the tab unmuted. On that
+ * refusal, mute the tab on every app client, one `-C <client>` call each. Best-effort throughout:
+ * a missing client or a failed call never fails the spawn.
+ */
+async function muteTab(windowId: string): Promise<void> {
+  const mute = ["do", "client.tab.mute", "muted=true", `window_id=${windowId}`];
+  try {
+    await rex(mute);
+    return;
+  } catch (err) {
+    if (!(err instanceof RexError) || !AMBIGUOUS_CLIENT.test(err.stderr)) return;
+  }
+  let clients: unknown[];
+  try {
+    clients = asArray(JSON.parse(await rex(["client", "ls", "--json"])).clients);
+  } catch {
+    return;
+  }
+  for (const c of clients) {
+    if (!isRecord(c) || !isRecord(c.info) || c.info.kind !== "app") continue;
+    const id = asString(c.client_id);
+    if (id !== undefined) await rex(["-C", id, ...mute]).catch(() => undefined);
+  }
 }
 
 /** A session label murmur reads as a workstream: `mu-<ws>`. */
