@@ -80,7 +80,6 @@ import {
   type SpawnAgentOptions,
   type SpawnedAgent,
   type StagedWorktree,
-  speaksMuCtl,
 } from "./spawn.js";
 import { withSpawnLock } from "./spawn-lock.js";
 import { launchCommand } from "./spawn-presets.js";
@@ -97,9 +96,9 @@ import {
   carrierViewOf,
   isCommandGate,
   JobSpecUnsupportedError,
-  onHooksChannel,
   refuseCarrierViewMux,
   refuseUnhonoured,
+  remoteChannelOf,
   requireHostSpawn,
 } from "./spawn-remote.js";
 import { rollbackSpawn } from "./spawn-rollback.js";
@@ -157,12 +156,7 @@ async function refuse(
   }
   const cli = opts.cli ?? "pi";
   const command = opts.command ?? cli;
-  if (speaksMuCtl(cli, command)) return { channel: "ctl", ctl: true, hooks: false };
-  // Only a hook harness emits the hooks a remote `hooks` channel reads (as a template spawn).
-  const harness = harnessOfCli(cli, command);
-  return onHooksChannel(mux, harness)
-    ? { channel: "hooks", ctl: false, hooks: true }
-    : { channel: "mux", ctl: false, hooks: false };
+  return remoteChannelOf(mux, cli, command);
 }
 
 /**

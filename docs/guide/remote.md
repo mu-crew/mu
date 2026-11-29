@@ -26,8 +26,8 @@ covers the remote loop and the shared profile grammar.
    muse, install it and log it in there yourself. A remote hook harness is not
    driven yet (see below). The host needs no mu DB: a remote worker
    cannot run `mu task` verbs. Ask it to end with a `CLOSE:` block. For
-   `ctl` and `hooks` workers, `mu wait` applies it on settle; `mu agent wait`
-   does not. Without that channel support, read the report, re-run the
+   `ctl` workers, `mu wait` applies it on settle (remote `hooks` is unavailable
+   until the mu-on-PATH rework); `mu agent wait` does not. Without that channel support, read the report, re-run the
    evidence and close the task yourself.
 2. For pi workers, allow unix-socket forwards in the host's sshd:
    `AllowStreamLocalForwarding yes`.

@@ -27,7 +27,7 @@ import {
   writeRemoteBriefFile,
 } from "../src/agents/hooks-brief.js";
 import { getReceipt, requestSha, reserveReceipt } from "../src/agents/receipts.js";
-import { onHooksChannel } from "../src/agents/spawn-remote.js";
+import { onHooksChannel, remoteChannelOf } from "../src/agents/spawn-remote.js";
 import {
   getAgent,
   RemoteBriefTooLargeError,
@@ -51,7 +51,7 @@ import { INC, withHello } from "./_ctl-ext.js";
 import { type FakeHarness, fakeHarness } from "./_fake-harness.js";
 import { type FakeRemoteNode, fakeRemoteNode } from "./_fake-remote-node.js";
 import { rmFixtureDir } from "./_fs.js";
-import { installMux, type MuxHarness } from "./_mux.js";
+import { installMux, type MuxHarness, rexSendExecutor } from "./_mux.js";
 import { runCliJson } from "./_runCli.js";
 import { freshMockState, mockTmux } from "./_verbs-mock.js";
 
@@ -122,6 +122,16 @@ describe("the one rule that puts a hook harness on hooks", () => {
     expect(onHooksChannel(muxByName("rex"), "claude")).toBe(false);
     expect(onHooksChannel(muxByName("tmux"), "pi")).toBe(false);
     expect(onHooksChannel(muxByName("tmux"), undefined)).toBe(false);
+  });
+
+  it("remoteChannelOf puts ctl-speaking mixes on ctl ahead of hooks, matching spawn.ts", () => {
+    const tmuxMux = muxByName("tmux");
+    const rexMux = muxByName("rex");
+    expect(remoteChannelOf(tmuxMux, "claude", "pi-meta").channel).toBe("ctl");
+    expect(remoteChannelOf(tmuxMux, "pi", "claude --model opus").channel).toBe("ctl");
+    expect(remoteChannelOf(tmuxMux, "claude", "claude").channel).toBe("hooks");
+    expect(remoteChannelOf(rexMux, "claude", "claude").channel).toBe("mux");
+    expect(remoteChannelOf(tmuxMux, "custom", "custom-agent").channel).toBe("mux");
   });
 });
 
@@ -249,6 +259,105 @@ describe("a remote claude worker and a remote pi worker on one host (spec D17)",
     } finally {
       if (server.listening) await new Promise<void>((r) => server.close(() => r()));
     }
+  });
+
+  it.each([
+    ["--cli claude --command pi-meta", { cli: "claude", command: "pi-meta" }],
+    ["no --cli with --command claude", { command: "claude --model opus" }],
+  ])(
+    "a ctl-speaking mix (%s) on a remote host spawns on ctl, not refused as remote hooks",
+    async (_label, mix) => {
+      const server = createServer((c) => {
+        const dec = new LineDecoder();
+        c.setEncoding("utf8");
+        c.on("error", () => {});
+        c.on("data", (chunk: string) => {
+          for (const line of dec.push(chunk)) {
+            const r = JSON.parse(line) as { op: string };
+            const idle = { v: 1, ok: true, state: "idle", since: 1, runs: 0, pending: false };
+            c.end(encode(withHello(r, idle)));
+          }
+        });
+      });
+      const tmux = mockTmux(freshMockState()).executor;
+      mux.restore();
+      mux = installMux("tmux", async (args) => {
+        const res = fake.tmux(args) ?? (await tmux(args));
+        if (["new-session", "new-window"].includes(args[0] ?? "") && args.includes("mix-1")) {
+          const sock = readlinkSync(ctlSocketPath("auth", "mix-1", dir));
+          mkdirSync(dirname(sock), { recursive: true });
+          await new Promise<void>((r) => server.listen(sock, () => r()));
+        }
+        return res;
+      });
+      try {
+        const out = await spawnForTask(db, {
+          task: "t1",
+          text: "ctl mix brief",
+          spawn: { name: "mix-1", workstream: "auth", host: "dev", cwd: remoteCwd, ...mix },
+        });
+        expect(out).toMatchObject({ state: "sent", replay: false });
+        expect(out.receipt).toMatchObject({ transport: "ctl", incarnation: INC });
+        expect(getAgent(db, "mix-1", "auth")).toMatchObject({ host: "dev", channel: "ctl" });
+        const rk = db.prepare("SELECT remote_key FROM agents WHERE name = 'mix-1'").get() as {
+          remote_key: string | null;
+        };
+        expect(rk.remote_key).toBeNull();
+      } finally {
+        if (server.listening) await new Promise<void>((r) => server.close(() => r()));
+      }
+    },
+  );
+
+  it("a template-host remote claude task spawn on Rex still spawns as a mux worker", async () => {
+    const SID = "session:01a00000-0000-7000-8000-000000000001";
+    const WID = "window:01a00000-0000-7000-8000-000000000002";
+    const BID = "block:01a00000-0000-7000-8000-000000000003";
+    const sent: string[] = [];
+    const rexSend = rexSendExecutor(sent);
+    mux.restore();
+    mux = installMux("rex", async (args) => {
+      const cmd = args.join(" ");
+      if (cmd.startsWith("api call session.list")) {
+        return {
+          stdout: JSON.stringify({ sessions: [{ session_id: SID, label: "mu-auth" }] }),
+          stderr: "",
+          exitCode: 0,
+        };
+      }
+      if (cmd.startsWith("api call session.view")) {
+        return {
+          stdout: JSON.stringify({ windows: [{ window_id: WID, label: "_mu", blocks: [] }] }),
+          stderr: "",
+          exitCode: 0,
+        };
+      }
+      if (cmd.startsWith("api call session.new_window")) {
+        return {
+          stdout: JSON.stringify({ window_id: WID, block_ids: [BID] }),
+          stderr: "",
+          exitCode: 0,
+        };
+      }
+      if (cmd.startsWith("do client.tab.mute")) {
+        return { stdout: "", stderr: "", exitCode: 0 };
+      }
+      return rexSend(args);
+    });
+    const out = await spawnForTask(db, {
+      task: "t1",
+      text: "rex remote claude brief",
+      spawn: { name: "rex-c1", workstream: "auth", cli: "claude", host: "dev", cwd: remoteCwd },
+    });
+    expect(out).toMatchObject({ state: "sent", replay: false });
+    expect(out.receipt).toMatchObject({ transport: "mux" });
+    expect(getAgent(db, "rex-c1", "auth")).toMatchObject({ host: "dev", channel: "mux" });
+    const rk = db.prepare("SELECT remote_key FROM agents WHERE name = 'rex-c1'").get() as {
+      remote_key: string | null;
+    };
+    expect(rk.remote_key).toBeNull();
+    expect(getTask(db, "t1", "auth")?.ownerName).toBe("rex-c1");
+    expect(sent.join("")).toContain("rex remote claude brief");
   });
 });
 

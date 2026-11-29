@@ -257,15 +257,23 @@ export function sentSinceSpawn(
   opts: { confirmed?: boolean } = {},
 ): boolean {
   const prefix = `agent send ${agent.name} (`;
+  if (opts.confirmed !== true) {
+    return (
+      db
+        .prepare(
+          `SELECT 1 FROM ops WHERE entity = 'agent' AND key = ? AND intent = 'agent.send'
+             AND created_at >= ? AND substr(payload, 1, ?) = ? LIMIT 1`,
+        )
+        .get(agent.workstreamName, agent.createdAt, prefix.length, prefix) !== undefined
+    );
+  }
   const rows = db
     .prepare(
       `SELECT payload FROM ops WHERE entity = 'agent' AND key = ? AND intent = 'agent.send'
-         AND created_at >= ? AND substr(payload, 1, ?) = ?`,
+         AND created_at >= ? AND substr(payload, 1, ?) = ? AND instr(payload, 'ack=confirmed') > 0`,
     )
     .all(agent.workstreamName, agent.createdAt, prefix.length, prefix) as { payload: string }[];
-  return opts.confirmed === true
-    ? rows.some((r) => sendField(r.payload, "ack") === "confirmed")
-    : rows.length > 0;
+  return rows.some((r) => sendField(r.payload, "ack") === "confirmed");
 }
 
 /**

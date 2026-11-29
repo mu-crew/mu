@@ -8,6 +8,7 @@ import {
   readTurnRecord,
   recordStop,
   recordText,
+  sentSinceSpawn,
   writeErrorAck,
 } from "../src/hook-record.js";
 
@@ -172,5 +173,32 @@ describe("error acknowledgement (hook_acks)", () => {
   it("a write that cannot be made says false, never throws", () => {
     db.exec("DROP TABLE hook_acks");
     expect(writeErrorAck(db, key, 1)).toBe(false);
+  });
+});
+
+describe("sentSinceSpawn", () => {
+  const agent = { name: "w1", workstreamName: "auth", createdAt: "2026-11-29T10:00:00Z" };
+  let seq = 0;
+  const insertOp = (payload: string, createdAt = "2026-11-29T10:00:01Z") => {
+    seq += 1;
+    db.prepare(
+      `INSERT INTO ops (hlc, machine_id, group_id, entity, key, op, intent, payload, actor, created_at)
+         VALUES (?, 'test', 'g1', 'agent', 'auth', 'put', 'agent.send', ?, 'test', ?)`,
+    ).run(`0000000000000-000${seq}-test`, payload, createdAt);
+  };
+
+  it("distinguishes any send from a confirmed send and ignores near-miss ack values", () => {
+    expect(sentSinceSpawn(db, agent)).toBe(false);
+    expect(sentSinceSpawn(db, agent, { confirmed: true })).toBe(false);
+
+    insertOp("agent send w1 (mode=send ack=unknown runs=0, 5 bytes)");
+    expect(sentSinceSpawn(db, agent)).toBe(true);
+    expect(sentSinceSpawn(db, agent, { confirmed: true })).toBe(false);
+
+    insertOp("agent send w1 (mode=send ack=confirmed_extra runs=0, 5 bytes)");
+    expect(sentSinceSpawn(db, agent, { confirmed: true })).toBe(false);
+
+    insertOp("agent send w1 (mode=interrupt ack=confirmed, 5 bytes)");
+    expect(sentSinceSpawn(db, agent, { confirmed: true })).toBe(true);
   });
 });

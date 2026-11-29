@@ -99,7 +99,7 @@ export const ADDED_COLUMNS: readonly (readonly [table: string, column: string, d
   // spawn: every verb reads it from the row, never from the env (src/channels).
   ["agents", "channel", "TEXT"],
   // A remote hook-harness worker's key on its node, `<origin host>/<pane key>` (spec D11, machine-local):
-  // `murmur pane --remote <key>` reads its state there.
+  // identifies the worker on its host (remote hooks: unavailable until the mu-on-PATH rework).
   ["agents", "remote_key", "TEXT"],
   // The tmux server a local pane was spawned on, `<server pid>|<start time>`: tmux pane ids restart per
   // server, so a pane counts as the agent's only on that server. NULL: a row older than the column.

@@ -48,6 +48,23 @@ export function onHooksChannel(
   );
 }
 
+/**
+ * The channel a `--host` worker of `cli`/`command` is on, decided once for every caller (the
+ * up-front task-spawn refusal, the spawn's remote key and row, a plugin kind's built-in
+ * channel): a worker that speaks mu's control socket is `ctl` (checked first, as the row is),
+ * else a hook harness on a backend that anchors and pastes is `hooks`, else `mux`.
+ */
+export function remoteChannelOf(
+  mux: Pick<MuxBackend, "anchorsPanes" | "pasteToPane">,
+  cli: string,
+  command: string,
+): { channel: "ctl" | "hooks" | "mux"; ctl: boolean; hooks: boolean } {
+  if (speaksMuCtl(cli, command)) return { channel: "ctl", ctl: true, hooks: false };
+  return onHooksChannel(mux, harnessOfCli(cli, command))
+    ? { channel: "hooks", ctl: false, hooks: true }
+    : { channel: "mux", ctl: false, hooks: false };
+}
+
 /** The remote repo of a `--host` spawn: `--root`, else the profile's default. */
 function remoteRoot(opts: SpawnAgentOptions, profile: HostProfile): { root?: string } {
   const root = opts.root ?? profile.repo ?? undefined;

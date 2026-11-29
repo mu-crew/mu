@@ -109,9 +109,9 @@ import {
 import {
   admitRemoteSpawn,
   isCommandGate,
-  onHooksChannel,
   pluginKindOf,
   refuseRemoteSpawnMux,
+  remoteChannelOf,
   requireHostSpawn,
   requireMuleWorkspace,
 } from "./spawn-remote.js";
@@ -743,13 +743,16 @@ async function spawnPreparedAgent(
         remote_key: null,
       });
     };
-    // A hook harness worker on a host (spec D11): its hooks on that node write to
-    // murmur's remote area under this key (in its anchor and its env), and mu
-    // reads them there through the profile's exec template (src/channels/hooks-remote.ts).
-    // Fixed before the pane exists: it travels in the launch command. pi keeps ctl,
-    // a command gate runs no harness.
+    // A hook harness worker on a host (spec D11): the key is its identity in its anchor and
+    // its env (the node-side read is not built: src/channels/hooks-remote.ts, u6). Fixed
+    // before the pane exists: it travels in the launch command. pi and anything that speaks
+    // ctl keep ctl, a command gate runs no harness.
     const remoteKey =
-      profile !== undefined && gateToken === undefined && harness !== undefined && harness !== "pi"
+      profile !== undefined &&
+      gateToken === undefined &&
+      harness !== undefined &&
+      harness !== "pi" &&
+      !speaksMuCtl(cli, command)
         ? newRemoteKey(opts.workstream, opts.name)
         : undefined;
     const remoteAnchored = (cmd: string, key: string): string =>
@@ -836,10 +839,12 @@ async function spawnPreparedAgent(
         // `scratch` is never `workstream init`-ed: ensure its session (with
         // the placeholder `_mu` window) so it outlives its last agent.
         if (isScratchWorkstream(opts.workstream)) await mux.ensureSession(session);
-        // A remote hook harness worker is on `hooks` where the local pane is
-        // one mu pastes into and murmur can relay to (tmux); elsewhere it stays on `mux`.
+        // A remote hook harness worker is on `hooks` where the local pane is one mu pastes
+        // into (tmux); elsewhere it stays on `mux` (`remoteChannelOf`).
         const hooksKey =
-          remoteKey !== undefined && onHooksChannel(mux, harness) ? remoteKey : undefined;
+          remoteKey !== undefined && remoteChannelOf(mux, cli, command).hooks
+            ? remoteKey
+            : undefined;
         // The pi fallback (spec D15): a local pi on tmux, asked for with MU_PI_CHANNEL=hooks,
         // is on `hooks`. Its pane gets the variable too, so murmur's pi extension writes
         // inbox events and never opens its store. mu's extension still serves ctl (the
@@ -966,7 +971,7 @@ async function spawnPreparedAgent(
           reservation: carrier?.token,
           // A hook harness on a backend that anchors and pastes (tmux) is on `hooks`:
           // locally, or remotely with its remote key (spec D11).
-          hooks: (!profile || hooksKey !== undefined) && onHooksChannel(mux, harness),
+          hooks: (!profile || hooksKey !== undefined) && remoteChannelOf(mux, cli, command).hooks,
           piHooks,
           ...(hooksKey !== undefined ? { remoteKey: hooksKey } : {}),
           // Pane ids restart per tmux server: the row owns this pane only on this one.

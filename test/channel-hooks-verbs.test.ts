@@ -609,7 +609,7 @@ describe("last text of a turn that ended before the read", () => {
     const t = live("codex");
     // The send's own time (taken before its paste), then the turn fails before any read.
     const sentAt = Date.now() - 5_000;
-    const sent = { ...t, sent: { at: sentAt, runs: 3 } };
+    const sent = { ...t, sent: { at: sentAt, runs: 3, ack: "confirmed" } };
     fake.emit("prompt_submitted", { now: sentAt + 1_000 });
     fake.emit("turn_failed", { message: "overloaded", now: sentAt + 2_000 });
     const failed = await hooksChannel.lastRun(sent, { afterRuns: 3, ms: 50 });
@@ -627,7 +627,7 @@ describe("last text of a turn that ended before the read", () => {
     fake.emit("prompt_submitted", { now: sentAt - 20_000 });
     fake.emit("turn_failed", { message: "old", now: sentAt - 10_000 });
     const old = await hooksChannel.lastRun(
-      { ...t, sent: { at: sentAt, runs: 3 } },
+      { ...t, sent: { at: sentAt, runs: 3, ack: "confirmed" } },
       { afterRuns: 3, ms: 50 },
     );
     expect(old).toMatchObject({ settled: false });
@@ -645,11 +645,59 @@ describe("last text of a turn that ended before the read", () => {
     const sent = await deliver(t, "again", {});
     expect(sent.ack).toBe("confirmed");
     expect(fake.errorAt()).toBeUndefined();
-    const same = { ...t, sent: { at: failedAt + 500, runs: sent.runsBefore ?? 3 } };
+    const same = {
+      ...t,
+      sent: { at: failedAt + 500, runs: sent.runsBefore ?? 3, ack: "confirmed" },
+    };
     const w = await hooksChannel.watch(same, signal(), { afterRuns: sent.runsBefore ?? 3 });
     expect(w?.initial.status).toBe("busy");
     fake.emit("turn_stopped", { text: "the answer" });
     expect(await w?.settled).toMatchObject({ settled: true, lastText: "the answer" });
+  });
+
+  describe("an error record in the send's own second (follow's floor)", () => {
+    const second = () => Math.floor(Date.now() / 1000) * 1000 - 10_000;
+
+    it("a turn settled past the baseline while the old error record stays: it settles on the turn's text, not as a failure", async () => {
+      const t = live("codex");
+      const s = second();
+      // The Stop recorder and the OSC record are independent writes: the turn's Stop is in
+      // hook_turns, and the pane still shows the older error from the send's second.
+      fake.emit("prompt_submitted", { now: s - 1_000 });
+      fake.emit("turn_stopped", { text: "the answer" });
+      fake.emit("turn_failed", { message: "old", now: s + 100 });
+      const sent = { ...t, sent: { at: s + 500, runs: 3, ack: "confirmed" } };
+      const w = await hooksChannel.watch(sent, signal(), { afterRuns: 3 });
+      const r = await w?.settled;
+      expect(r).toMatchObject({ settled: true, runs: 4, lastText: "the answer" });
+      expect(r?.lastError).toBeUndefined();
+    });
+
+    it("a confirmed send whose turn failed in that second, before the first read, settles with its error", async () => {
+      const t = live("codex");
+      const s = second();
+      fake.emit("prompt_submitted", { now: s + 200 });
+      fake.emit("turn_failed", { message: "overloaded", now: s + 800 });
+      const sent = { ...t, sent: { at: s + 500, runs: 3, ack: "confirmed" } };
+      const w = await hooksChannel.watch(sent, signal(), { afterRuns: 3 });
+      expect(await w?.settled).toMatchObject({ settled: true, lastError: "overloaded" });
+    });
+
+    it("an unconfirmed send, or a baseline that is not the send's own, never seeds an error as this turn's", async () => {
+      const t = live("codex");
+      const s = second();
+      fake.emit("prompt_submitted", { now: s - 1_000 });
+      fake.emit("turn_failed", { message: "old", now: s + 100 });
+      for (const sent of [
+        { at: s + 500, runs: 3, ack: "unknown" },
+        { at: s + 500, runs: 3 },
+        { at: s + 500, runs: 1, ack: "confirmed" },
+      ]) {
+        const r = await hooksChannel.lastRun({ ...t, sent }, { afterRuns: 3, ms: 50 });
+        expect(r).toMatchObject({ settled: false });
+        expect(r?.lastError).toBeUndefined();
+      }
+    });
   });
 
   it("a failed turn over before the read, with no send time to tell it by, is the recovery's: unsettled", async () => {

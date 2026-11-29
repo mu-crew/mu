@@ -125,9 +125,9 @@ export interface RemoteSnapshot {
   activity: string | null;
   lastText: string | null;
   /**
-   * The run of the turn that wrote `lastText`, as murmur on the node names it
-   * (`last_text_run`); null: no turn of the session has. undefined: a murmur
-   * there too old to name it.
+   * The settled-turn count of the turn that wrote `lastText` (remote hooks:
+   * unavailable until the mu-on-PATH rework in u6); null: no turn of the
+   * session has.
    */
   lastTextRun?: number | null;
   /** False after an interrupt mu wrote that no harness event has confirmed. */
@@ -141,11 +141,9 @@ export interface RemoteSnapshot {
   /** The `error` attention's message, when the worker carries one. */
   error: string | null;
   /**
-   * Whether `lastText` is the last ended turn's own: `lastTextRun` is
-   * `runCount`, or, from a murmur that does not name it, mu saw the
-   * `turn_stopped` that carried it arrive in run `runCount` of `sessionId`.
-   * False when that turn ended without text (an interrupt, a failure) and
-   * murmur kept an earlier turn's, or when neither can tell.
+   * Whether `lastText` belongs to the last ended turn (`lastTextRun` matches
+   * `runCount`); false when that turn ended without text (an interrupt or
+   * failure) or when the reader cannot tell (remote hooks: u6).
    */
   textTied: boolean;
   /** The events this read applied (and relayed), oldest first. */
@@ -258,7 +256,7 @@ export interface SentFacts {
   channelAck?: ChannelSendReply["ack"];
   runs?: number;
   incarnation?: string;
-  ack?: "confirmed" | "unknown" | "sent";
+  ack?: "confirmed" | "unknown";
   runCount?: number;
   runsBefore?: number;
   sessionId?: string;
@@ -389,13 +387,11 @@ export type SendResult = {
   /** A plugin channel only: its reply's normalized ack, as the plugin gave it (plugins spec D9). */
   channelAck?: "exact" | "acknowledged" | "none";
   /**
-   * hooks only: `confirmed` when the agent's `run_count` rose (or a new
-   * session started a run) within `MU_SEND_ACK_MS` of the paste, else
-   * `unknown`. An `unknown` send is never resent. A remote worker's paste is
-   * `sent`: its node is read again only by the next wait or send gate, which
-   * confirms it (spec D11).
+   * hooks only: `confirmed` when the pane flipped busy or its settled-turn
+   * count rose within `MU_SEND_ACK_MS` of the paste, else `unknown`. An
+   * `unknown` send is never resent.
    */
-  ack?: "confirmed" | "unknown" | "sent";
+  ack?: "confirmed" | "unknown";
   /** hooks only: the agent's settled-turn count at the ack, else the one the gate read before the paste. */
   runCount?: number;
   /**
@@ -527,7 +523,7 @@ export type InterruptResult = {
   /**
    * Settled runs before the text's run started: the `mu agent wait
    * --after-runs` baseline for the run the text starts. On hooks, set only
-   * when the paste was confirmed (its `run_count` less one).
+   * when the paste was confirmed (the settled-turn baseline read at the gate).
    */
   runs?: number;
   /** ctl only: the id the interrupt carried: `mu agent check <agent> <msgId>` asks whether it landed. */
@@ -539,8 +535,8 @@ export type InterruptResult = {
   /** When the agent was busy: `confirmed` when its channel saw the stop (hooks: its own record left `working`), else `unconfirmed` (a plugin channel's). */
   stopped?: "confirmed" | "unconfirmed";
   /** hooks only: the text's paste, confirmed by a busy flip or a turn rise as a send is (SendResult.ack). */
-  ack?: "confirmed" | "unknown" | "sent";
-  /** hooks only: the agent's `run_count` at the ack, else the one read before the paste. */
+  ack?: "confirmed" | "unknown";
+  /** hooks only: the agent's settled-turn count at the ack, else the one read before the paste. */
   runCount?: number;
   /** hooks only: the harness session the run count belongs to. */
   sessionId?: string;

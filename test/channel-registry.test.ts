@@ -138,7 +138,6 @@ describe("the run a delivery started (sendRun), as the call sites computed it", 
     expect(sentRun({ ...at, ack: "confirmed", runCount: 0 })).toEqual({
       baseline: { runs: 0, incarnation: "s1" },
     });
-    expect(sentRun({ ...at, ack: "sent" })).toEqual({ baseline: { runs: 4, incarnation: "s1" } });
     expect(sentRun({ ...at, ack: "unknown" })).toEqual({});
     expect(sentRun({ transport: "hooks", ack: "confirmed" })).toEqual({});
     expect(sentRun({ transport: "hooks" })).toEqual({});

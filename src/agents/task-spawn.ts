@@ -57,7 +57,6 @@ import {
 } from "../channels/index.js";
 import type { Db } from "../db.js";
 import { delegateSessionDir } from "../delegates.js";
-import { harnessOfCli } from "../harnesses.js";
 import { clearErrorAck } from "../hook-record.js";
 import { resolveHost } from "../host-provider.js";
 import { LOCAL_LOOP_TRANSPORT, remoteLoopHost } from "../hosts.js";
@@ -112,7 +111,7 @@ import {
   type StagedWorktree,
 } from "./spawn.js";
 import { FirstPromptUnknownError, resolveFirstTurn } from "./spawn-plugin.js";
-import { onHooksChannel, pluginKindOf, refuseRemoteSpawnMux } from "./spawn-remote.js";
+import { pluginKindOf, refuseRemoteSpawnMux, remoteChannelOf } from "./spawn-remote.js";
 import { hooksSendFields, recordSend } from "./transport.js";
 
 export interface TaskSpawnRequest {
@@ -158,7 +157,7 @@ const manualKey = (req: TaskSpawnRequest): string => `manual:${req.attempt ?? re
  * A remote task spawn that would put a hook harness on the `hooks` channel is REFUSED
  * (`REMOTE_HOOKS_UNSUPPORTED`) until the remote design (ut-hooks-osc u6) lands: its state read
  * does not exist, so a pointer pasted there could neither be gated nor confirmed. It is refused
- * exactly when the spawn's own channel rule says `hooks` (`onHooksChannel`: a hook harness on a
+ * exactly when the spawn's own channel rule says `hooks` (`remoteChannelOf`: a hook harness on a
  * backend that anchors and pastes), and not when the spawn gets another channel: pi (ctl), a
  * command gate, a harness on Rex (`mux`), or a plugin kind with a channel of its own. A plugin
  * kind WITHOUT one takes the same built-in rule. Checked before any side effect (a manual
@@ -171,7 +170,7 @@ export async function refuseRemoteHooksSpawn(db: Db, req: TaskSpawnRequest): Pro
   const kind = pluginKindOf(resolveHost(db, s.host));
   if (kind !== undefined && kind.caps.channel !== undefined) return;
   const cli = s.cli ?? "pi";
-  if (!onHooksChannel(await activeMux(), harnessOfCli(cli, s.command ?? cli))) return;
+  if (!remoteChannelOf(await activeMux(), cli, s.command ?? cli).hooks) return;
   throw new AgentSendUnsupportedError(
     s.name,
     s.workstream,

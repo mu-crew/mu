@@ -717,28 +717,30 @@ function follow(
     const runs = settledRuns(p) ?? -1;
     return p.sessionId === session ? runs > afterRuns : runs >= 1;
   };
-  // Updated on every read before the turn ends: the error an earlier turn left. With a
-  // baseline and the send's own time (taken before the paste), an error record at or after
-  // it (the record has the multiplexer's resolution: the send's second counts) is this
-  // turn's failure, not an earlier one's, even when it is already there at the first read.
-  // The floor cannot take an OLD error as this turn's: a baseline exists only for a CONFIRMED
-  // send (`hooksRunBaseline`), and a confirmation is the record flipping busy or a settled
-  // turn, either of which replaces the `error` record the gate read (the pane reports an
-  // error only while its state is `error`). So an `error` record in the send's second at the
-  // first read is a failure after the paste. The floor must stay: a fresh failure in the
-  // same second as the old one it replaces carries the same second, and a witness compare
-  // against the pre-send error would miss it.
-  const sentAt = t.sent?.at;
-  const sentFloor = sentAt === undefined ? undefined : Math.floor(sentAt / 1000) * 1000;
+  // Updated on every read before the turn ends: the error an earlier turn left. An `error`
+  // record is this turn's failure from the first read (not an earlier turn's) only when
+  // (1) the send is CONFIRMED (`t.sent.ack`) and the baseline is that send's own
+  // (`afterRuns === t.sent.runs`: not a stored fence, `--after-runs` or a registered spawn's 0),
+  // (2) no turn has settled past the baseline (`!past`: if one did, this send's turn
+  // succeeded and a still-visible error is stale, because the Stop recorder and the OSC record
+  // are independent writes), and (3) the record is at or after the send's second (the record
+  // has the multiplexer's resolution: the send's second counts, and a fresh failure in the same
+  // second as an older one carries the same time, so no pre-send witness could tell them apart).
+  const sent = t.sent;
+  const sentFloor = sent?.at === undefined ? undefined : Math.floor(sent.at / 1000) * 1000;
+  const ownBaseline =
+    opts.afterRuns !== undefined && sent?.ack === "confirmed" && sent.runs === opts.afterRuns;
   const seeded = (p: HooksPane): Witness =>
-    opts.afterRuns !== undefined &&
+    ownBaseline &&
     sentFloor !== undefined &&
     p.error !== null &&
     p.errorAt !== null &&
     p.errorAt >= sentFloor
       ? { errorAt: null }
       : witnessOf(p);
-  let witness: Witness | undefined = !past(first) ? seeded(first) : undefined;
+  // A turn already past the baseline at the first read ended well: an error still on the record
+  // is an earlier one's (stale), never the settled turn's.
+  let witness: Witness | undefined = !past(first) ? seeded(first) : witnessOf(first);
   const row = rowOf(agent);
   const lost = (reason?: string, status: "unknown" | JobGone = "unknown"): ChannelObservation =>
     lostObservation(agent, reason, status);
