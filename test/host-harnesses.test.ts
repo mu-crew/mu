@@ -161,7 +161,7 @@ describe("the harness probe in host check", () => {
       harnesses: {
         claude: { command: join(bin, "claude"), murmurHooks: true, muHooks: true },
         codex: { command: null, murmurHooks: false, muHooks: false },
-        muse: { command: null, muHooks: null },
+        muse: { command: null, muHooks: false },
         pi: { command: null, murmurHooks: null, muHooks: null },
       },
     });
@@ -255,19 +255,22 @@ describe("the harness probe in host check", () => {
     expect(probe()?.claude.launchFlags).toBeUndefined();
   });
 
-  it("a longer harness name in a config is not the harness's entry; muse is never asked for mu's", async () => {
+  it("a longer harness name in a config is not the harness's entry; muse record entries are recognised", async () => {
     shim("muse", "exit 0");
     config(".config/muse/settings.json", ["murmur hook muse-x"]);
     const r = await checkHost(db, "dev");
     expect(stepOf(r, "hooks")).toMatchObject({ ok: false });
-    config(".config/muse/settings.json", ["/opt/bin/murmur hook muse"]);
+    config(".config/muse/settings.json", [
+      "/opt/bin/murmur hook muse",
+      "mu hook record muse || true",
+    ]);
     const ok = await checkHost(db, "dev");
     expect(stepOf(ok, "hooks")).toMatchObject({ ok: true, detail: "muse: murmur hook muse" });
     expect(ok.warnings).toEqual([]);
     expect(hostCapabilities(getHost(db, "dev"))?.harnesses.muse).toEqual({
       command: join(bin, "muse"),
       murmurHooks: true,
-      muHooks: null,
+      muHooks: true,
     });
   });
 

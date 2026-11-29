@@ -18,6 +18,7 @@ import { type Command, CommanderError } from "commander";
 import { emitJson, JSON_OPT, parseSeconds } from "../cli.js";
 import { openDb } from "../db.js";
 import {
+  runRecordHook,
   runStopHook,
   STOP_HOOK_TIMEOUT_S,
   type StopDecision,
@@ -65,6 +66,7 @@ export function hookParseFailure(err: unknown): number {
 export async function hookStop(
   harness: string | undefined,
   timeoutS: number,
+  recordOnly = false,
 ): Promise<StopDecision> {
   if (harness === undefined) return { decision: "allow", why: "no harness named" };
   try {
@@ -78,6 +80,10 @@ export async function hookStop(
     await importStateIfDue();
     const db = openDb();
     try {
+      if (recordOnly) {
+        runRecordHook(db, harness, payload);
+        return { decision: "allow", why: "record-only" };
+      }
       return await runStopHook(db, harness, payload, { timeoutS });
     } finally {
       db.close();
@@ -96,6 +102,18 @@ export function wireHookCommand(program: Command): void {
     .description(
       "Hook entries for claude, codex and cursor-agent: each reads the hook payload on stdin and never fails the turn",
     );
+  hook
+    .command("record")
+    .argument("[harness]", "muse Stop or cursor-agent afterAgentResponse")
+    .description("Record turn facts without blocking or printing an answer")
+    .option(...JSON_OPT)
+    .allowUnknownOption()
+    .allowExcessArguments()
+    .action(async function (this: Command, harness: string | undefined) {
+      const d = await hookStop(harness, STOP_HOOK_TIMEOUT_S, true);
+      if (this.optsWithGlobals().json === true)
+        emitJson({ harness: harness ?? null, ...d, output: "" });
+    });
   hook
     .command("stop")
     .argument("[harness]", "the harness running the hook: claude, codex or cursor-agent")

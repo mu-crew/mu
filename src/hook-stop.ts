@@ -38,7 +38,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { getAgent } from "./agents.js";
-import { type HooksPane, readHooksPane } from "./channels/hooks-pane.js";
+import type { HooksPane } from "./channels/hooks-pane.js";
 import { writeMuEvent } from "./channels/index.js";
 import { applySettledClose, parseCloseBlock } from "./close-block.js";
 import type { Db } from "./db.js";
@@ -51,6 +51,7 @@ import {
   type ProcessTable,
   readProcessTable,
 } from "./hook-chain.js";
+import { readTurnRecord, recordStop, recordText } from "./hook-record.js";
 import { closeNudgeText, keepDrivingRule } from "./nudge-text.js";
 import { listTasksByOwner } from "./tasks/queries.js";
 import { consumedEvents, eventLine, owedLine, recs } from "./wait-event-text.js";
@@ -315,7 +316,6 @@ export async function runStopHook(
       why: `${HARNESS_TABLE[harness].displayName} cannot block a stop with a reason`,
     };
   }
-  if (env.MU_NUDGE === "0") return { decision: "allow", why: "MU_NUDGE=0" };
   const p = payloadOf(payload);
   const skip = skipped(harness, p);
   if (skip !== undefined) return { decision: "allow", why: skip };
@@ -335,18 +335,39 @@ export async function runStopHook(
     state.emptyBlocks = 0;
     writeKeepDriving(db, key, state, now);
   }
-  const decision = agent.orchestrator
-    ? await orchestratorStop(
-        db,
-        agent,
-        key,
-        state,
-        opts.timeoutS ?? STOP_HOOK_TIMEOUT_S,
-        deps,
-        env,
-        now,
-      )
-    : await workerStop(db, agent, key, state, now, p, deps);
+  let decision: StopDecision =
+    env.MU_NUDGE === "0"
+      ? { decision: "allow", why: "MU_NUDGE=0" }
+      : agent.orchestrator
+        ? await orchestratorStop(
+            db,
+            agent,
+            key,
+            state,
+            opts.timeoutS ?? STOP_HOOK_TIMEOUT_S,
+            deps,
+            env,
+            now,
+          )
+        : await workerStop(db, agent, key, state, now, p);
+  try {
+    const row = getAgent(db, agent.name, agent.workstream);
+    if (row !== undefined) {
+      recordStop(db, { paneId: row.paneId, identity: row.paneIdentity ?? null }, payload, {
+        settled: decision.decision === "allow",
+      });
+    }
+  } catch {
+    /* recording must not change the Stop decision */
+  }
+  if (decision.decision === "allow" && decision.why === "close-block") {
+    const applied = await applyStopClose(db, agent, p);
+    const close = p.lastText === null ? undefined : parseCloseBlock(p.lastText);
+    decision = {
+      decision: "allow",
+      why: `the turn ends with a CLOSE block for ${close?.kind === "valid" ? close.task : "task"}: ${applied}`,
+    };
+  }
   if (decision.decision === "block") {
     // After a block is decided nothing may turn it into an allow: an `events`
     // block carries an event the wait already consumed.
@@ -457,7 +478,6 @@ async function workerStop(
   state: KeepDriving,
   now: Date,
   p: StopPayload,
-  deps: StopHookDeps,
 ): Promise<StopDecision> {
   if (agent.workstream === "scratch") return { decision: "allow", why: "a scratch pane" };
   // A delegate's call task is closed by its call (finishDelegate), never by the pane.
@@ -470,11 +490,7 @@ async function workerStop(
   // before the once-per-session nudge mark: the turn a nudge resumed may end with the block.
   const close = p.lastText === null ? undefined : parseCloseBlock(p.lastText);
   if (close?.kind === "valid" && names.includes(close.task)) {
-    const applied = await applyStopClose(db, agent, p, deps);
-    return {
-      decision: "allow",
-      why: `the turn ends with a CLOSE block for ${close.task}: ${applied}`,
-    };
+    return { decision: "allow", why: "close-block" };
   }
   if (state.closeNudged)
     return { decision: "allow", why: "the close nudge already fired this session" };
@@ -485,20 +501,14 @@ async function workerStop(
 
 /**
  * Apply the CLOSE block of the turn this Stop ends, as the wait's settle of the
- * same turn would: incarnation the payload's `session_id`, runs murmur's
- * `run_count` (the prompt that started the turn; a resumed turn adds none, and
- * the settled count a wait reads is the same number), so `agent_settles` lets
+ * same turn would: incarnation the payload's `session_id`, runs the Stop
+ * recorder's settled count (incremented before this call), so `agent_settles` lets
  * exactly one of them apply it. Only a local `hooks` agent of this DB; a remote
  * worker's block is applied by its orchestrator from the relayed text (D11).
  * Never throws: what it did, in words. Anything it cannot establish is left to
  * the wait.
  */
-async function applyStopClose(
-  db: Db,
-  agent: HookAgent,
-  p: StopPayload,
-  deps: StopHookDeps,
-): Promise<string> {
+async function applyStopClose(db: Db, agent: HookAgent, p: StopPayload): Promise<string> {
   try {
     if (p.sessionId === null || p.lastText === null) return "no session id; the wait applies it";
     const row = getAgent(db, agent.name, agent.workstream);
@@ -506,22 +516,47 @@ async function applyStopClose(
     if (row.channel !== "hooks" || row.host !== null) {
       return "not a local hooks agent; its orchestrator applies it";
     }
-    const pane = await (deps.readPane ?? readHooksPane)(row.paneId);
-    if (pane === undefined || pane.sessionId !== p.sessionId || pane.runCount === null) {
-      return "murmur does not report this session's run; the wait applies it";
+    const turn = readTurnRecord(db, { paneId: row.paneId, identity: row.paneIdentity ?? null });
+    if (turn === undefined || turn.sessionId !== p.sessionId || turn.turns < 1) {
+      return "no recorded turn in this session; the wait applies it";
     }
-    if (pane.runCount < 1) return "murmur reports no run in this session; the wait applies it";
     const res = applySettledClose(db, {
       workstream: agent.workstream,
       agent: agent.name,
       agentId: row.incarnation,
       incarnation: p.sessionId,
-      runs: pane.runCount,
+      runs: turn.turns,
       lastText: p.lastText,
       settled: true,
     });
     return res.applied ? `applied (${res.task} closed)` : `not applied (${res.reason})`;
   } catch (e) {
     return `not applied (${e instanceof Error ? e.message : String(e)})`;
+  }
+}
+
+/** muse Stop and cursor afterAgentResponse: guarded, silent, record-only. */
+export function runRecordHook(
+  db: Db,
+  harness: string,
+  payload: unknown,
+  deps: StopHookDeps = {},
+): void {
+  try {
+    if (!isHarness(harness) || harness === "pi") return;
+    const who = hookAgent(harness, {
+      table: (deps.table ?? readProcessTable)(),
+      ...(deps.self !== undefined ? { self: deps.self } : {}),
+      ...(deps.anchor !== undefined ? { anchor: deps.anchor } : {}),
+      env: deps.env ?? process.env,
+    });
+    if (!who.ok) return;
+    const row = getAgent(db, who.agent.name, who.agent.workstream);
+    if (row === undefined) return;
+    const key = { paneId: row.paneId, identity: row.paneIdentity ?? null };
+    if (harness === "cursor-agent") recordText(db, key, payload);
+    else if (harness === "muse") recordStop(db, key, payload);
+  } catch {
+    /* a recorder never blocks or fails the turn */
   }
 }

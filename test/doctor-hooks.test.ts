@@ -44,7 +44,7 @@ describe("checkMuHooks", () => {
     expect(checkMuHooks(home, {})).toEqual([]);
   });
 
-  it("ok after mu init, for the three harnesses mu writes, never muse or pi", () => {
+  it("ok after mu init, for the four hook harnesses, never pi", () => {
     for (const d of [".claude", ".codex", ".cursor", ".config/muse"])
       mkdirSync(join(home, d), { recursive: true });
     runInit({ home, packageRoot: root, env: {} });
@@ -53,6 +53,7 @@ describe("checkMuHooks", () => {
       ["claude", "ok"],
       ["codex", "ok"],
       ["cursor-agent", "ok"],
+      ["muse", "ok"],
     ]);
   });
 

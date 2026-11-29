@@ -45,7 +45,7 @@ once (`/hooks`): until then it fires none of them. `CLAUDE_CONFIG_DIR` and
 `CODEX_HOME`, when set, move Claude Code's and codex's files (hooks and
 skills) for every `init`, `doctor` and `mu host check`, as they do for the
 harnesses. `mu doctor`'s `hooks` section reports a missing, drifted or
-foreign `mu hook stop` entry for claude, codex and cursor-agent.
+foreign mu hook entry for claude, codex, cursor-agent and muse.
 
 On vtmux the entries are not needed for state (the pane's OSC 7501 report
 supplies it), only for confirmed sends, settles and `CLOSE:`. Without them on vanilla tmux, a `hooks` agent's state is `unknown`: sends are
@@ -252,7 +252,13 @@ inside an agent, because every pane would inherit that agent's sandbox.
   `mu hook stop claude --timeout 600 || true` under `Stop` in
   `~/.claude/settings.json` with `"timeout": 600`, the same in
   `~/.codex/hooks.json` (`codex`), and a `stop` hook in `~/.cursor/hooks.json`
-  (`cursor-agent`, with `"loop_limit": null`). An entry you wrote yourself
+  (`cursor-agent`, with `"loop_limit": null`). It also installs silent
+  `mu hook record muse || true` on muse's `Stop` in
+  `~/.config/muse/settings.json`, and `mu hook record cursor-agent || true`
+  on cursor's `afterAgentResponse`. Stop records the session id, settled-turn
+  count and last assistant text; cursor's separate text event is paired by
+  `generation_id`. A Stop blocked by a nudge updates text without counting
+  a settled turn. An entry you wrote yourself
   that runs `mu hook stop` stays as it is, and `init` keeps none of its own
   beside it. Keep the `|| true`: claude and codex read a Stop hook's exit 2
   as "block and hand stderr to the model", and a mu on `PATH` older than the

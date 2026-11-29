@@ -6,8 +6,9 @@
 // `hookConfig`): `~/.claude/settings.json`, `~/.codex/hooks.json`,
 // `~/.cursor/hooks.json`. `CLAUDE_CONFIG_DIR` and `CODEX_HOME` move claude's
 // and codex's directory, for the hook file and the skills alike, as they do
-// for the harness itself (and murmur, museum and muzzle). Muse Code gets none (its Stop block does not deliver
-// the reason, D7), and pi has its settle nudge in the pi package. Those files
+// for the harness itself (and murmur, museum and muzzle). Muse Code gets a
+// record-only Stop entry (its block does not deliver the reason, D7); cursor
+// also records afterAgentResponse text. pi has its settle nudge. Those files
 // are shared with murmur, museum, muzzle and the user, so mu touches only the
 // entries it wrote: a handler whose command is one of the forms below. Every
 // other handler, group and key stays as it was found, in place. An entry mu did
@@ -65,7 +66,6 @@ import {
   type Harness,
   harnessHomePath,
   hookConfigPath,
-  takesMuStopHook,
 } from "./harnesses.js";
 import { installHook, isObject, isSetUp, RE_SPECIAL, setupPath } from "./mu-init-hooks.js";
 import { skillDirDigest, skillFilesDigest } from "./pi-migrate.js";
@@ -476,7 +476,7 @@ export function runInit(opts: InitOptions = {}): InitResult {
 
   const hooks = HARNESSES.map((h): InitItem => {
     const path = hookConfigPath(h, home, env);
-    if (!takesMuStopHook(h) || path === undefined) {
+    if (h === "pi" || path === undefined) {
       return { harness: h, path: null, state: "none", detail: noHook(h) };
     }
     if (!wanted(h)) return { harness: h, path, state: "skipped", detail: notSetUp(h) };

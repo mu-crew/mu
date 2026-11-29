@@ -24,7 +24,6 @@ import {
   harnessHomePath,
   homeHookConfig,
   hookConfigPath,
-  takesMuStopHook,
 } from "./harnesses.js";
 import { STOP_HOOK_TIMEOUT_S } from "./hook-stop.js";
 import type { InitItem } from "./mu-init.js";
@@ -33,7 +32,9 @@ import type { InitItem } from "./mu-init.js";
  *  "block, and hand stderr to the model" to claude and codex, and a mu on PATH
  *  older than the verb exits 2 on it. */
 export function muHookCommand(h: Harness): string {
-  return `mu hook stop ${h} --timeout ${STOP_HOOK_TIMEOUT_S} || true`;
+  return h === "muse"
+    ? `mu hook record ${h} || true`
+    : `mu hook stop ${h} --timeout ${STOP_HOOK_TIMEOUT_S} || true`;
 }
 
 export const RE_SPECIAL = /[.*+?^${}()|[\]\\]/g;
@@ -42,12 +43,16 @@ export const RE_SPECIAL = /[.*+?^${}()|[\]\\]/g;
 export function isMuWrittenHook(command: unknown, h: Harness): boolean {
   if (typeof command !== "string") return false;
   const name = h.replace(RE_SPECIAL, "\\$&");
-  return new RegExp(`^mu hook stop ${name}( --timeout \\d+)? \\|\\| true$`).test(command.trim());
+  return new RegExp(`^mu hook (?:stop|record) ${name}( --timeout \\d+)? \\|\\| true$`).test(
+    command.trim(),
+  );
 }
 
 /** True for any command that runs `mu hook stop`, however it is spelled. */
 function runsMuHookStop(command: unknown): boolean {
-  return typeof command === "string" && /(^|[\s/;&|(])mu\s+hook\s+stop(\s|$)/.test(command);
+  return (
+    typeof command === "string" && /(^|[\s/;&|(])mu\s+hook\s+(?:stop|record)(\s|$)/.test(command)
+  );
 }
 
 /** How a config file nests its handlers: Claude Code's `hooks.<Event>[].hooks[]` (codex too), or cursor's flat `hooks.<event>[]`. */
@@ -96,12 +101,26 @@ export interface HookPlan {
  * handler of its own and adds none, so two consuming waits never run.
  */
 export function planMuHook(h: Harness, root: Json): HookPlan {
+  const plan = planHookEvent(h, root, stopEvent(h), muHookCommand(h));
+  if (h === "cursor-agent") {
+    const response = planHookEvent(
+      h,
+      root,
+      "afterAgentResponse",
+      "mu hook record cursor-agent || true",
+    );
+    plan.changes.push(...response.changes);
+    plan.foreign ??= response.foreign;
+  }
+  return plan;
+}
+
+function planHookEvent(h: Harness, root: Json, event: string, command: string): HookPlan {
   const plan: HookPlan = { changes: [] };
   if (root.hooks !== undefined && !isObject(root.hooks)) {
     throw new Unworkable("its `hooks` is not an object");
   }
   const hooks: Json = isObject(root.hooks) ? root.hooks : {};
-  const event = stopEvent(h);
   const shape = hookShape(h);
   const entries = hooks[event] ?? [];
   if (!Array.isArray(entries)) throw new Unworkable(`its \`hooks.${event}\` is not a list`);
@@ -141,13 +160,13 @@ export function planMuHook(h: Harness, root: Json): HookPlan {
   }
 
   if (kept !== undefined) {
-    const want = muHandler(h);
+    const want = { ...muHandler(h), command };
     if (Object.entries(want).some(([k, v]) => kept[k] !== v)) {
       Object.assign(kept, want);
       plan.changes.push(`updated ${event}`);
     }
   } else if (plan.foreign === undefined) {
-    const handler = muHandler(h);
+    const handler = { ...muHandler(h), command };
     entries.push(shape === "flat" ? handler : { hooks: [handler] });
     plan.changes.push(`added ${event}`);
   }
@@ -287,7 +306,7 @@ export function checkMuHooks(home: string, env: NodeJS.ProcessEnv = process.env)
   const rows: FleetHazard[] = [];
   for (const h of HARNESSES) {
     const path = hookConfigPath(h, home, env);
-    if (!takesMuStopHook(h) || path === undefined) continue;
+    if (h === "pi" || path === undefined) continue;
     if (!isSetUp(h, home, env) && !existsSync(path)) continue;
     const fix = [`run \`mu init --harness ${h}\` (it touches only mu's own entry in ${path})`];
     let plan: HookPlan;

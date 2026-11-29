@@ -1,0 +1,34 @@
+{
+  "claude": {
+    "hook_event_name": "Stop",
+    "session_id": "s",
+    "stop_hook_active": false,
+    "last_assistant_message": "answer"
+  },
+  "codex": {
+    "hook_event_name": "Stop",
+    "session_id": "s",
+    "stop_hook_active": false,
+    "transcript_path": "/fixture/session.jsonl",
+    "last_assistant_message": "answer"
+  },
+  "muse": {
+    "hook_event_name": "Stop",
+    "session_id": "s",
+    "turn_id": "turn-1",
+    "last_assistant_message": "answer"
+  },
+  "cursorStop": {
+    "hook_event_name": "stop",
+    "session_id": "s",
+    "generation_id": "g",
+    "status": "completed",
+    "loop_count": 0
+  },
+  "cursorText": {
+    "hook_event_name": "afterAgentResponse",
+    "session_id": "s",
+    "generation_id": "g",
+    "text": "cursor answer"
+  }
+}

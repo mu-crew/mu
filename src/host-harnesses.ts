@@ -27,7 +27,6 @@ import {
   type Harness,
   homeHookConfig,
   hookConfigLabel,
-  takesMuStopHook,
 } from "./harnesses.js";
 import type { HostCheckStep, HostProfile } from "./hosts.js";
 import { say } from "./messages.js";
@@ -39,7 +38,7 @@ export interface HarnessProbe {
   command: string | null;
   /** murmur's `murmur hook <harness>` entries in the harness's own config; null: pi (its extension is its own step). */
   murmurHooks: boolean | null;
-  /** mu's `mu hook stop <harness>` entry; null where mu installs none (muse cannot block a stop, pi has its nudge). */
+  /** mu's Stop or record-only entry; null for pi, which has its settle nudge. */
   muHooks: boolean | null;
   /**
    * codex only: how many `trusted_hash` lines its config.toml holds (where
@@ -152,8 +151,8 @@ export function harnessProbeScript(): string {
       `m=0; grep -Eq ${shellQuote(commandRe("murmur hook", h))} ${file} 2>/dev/null && m=1`,
     );
     lines.push(
-      takesMuStopHook(h)
-        ? `u=0; grep -Eq ${shellQuote(`(^|[^A-Za-z0-9_.-])${commandRe("mu hook stop", h)}`)} ${file} 2>/dev/null && u=1`
+      h !== "pi"
+        ? `u=0; grep -Eq ${shellQuote(`(^|[^A-Za-z0-9_.-])${commandRe("mu hook (stop|record)", h)}`)} ${file} 2>/dev/null && u=1`
         : "u=-",
     );
     lines.push(`printf '${MARK} %s %s %s %s\\n' ${shellQuote(h)} "$m" "$u" "$p"`);
@@ -259,9 +258,12 @@ export function hooksStep(caps: HostCapabilities): { step: HostCheckStep; warnin
       );
     }
     if (p.muHooks === false) {
-      warnings.push(
-        `${h}: no \`mu hook stop ${h}\` entry in ${cfg}: an orchestrator started on this host gets no keep-driving (a remote worker never uses it; run mu init on the host)`,
-      );
+      const verb = h === "muse" ? "record" : "stop";
+      const detail =
+        h === "muse"
+          ? "its Stop records no turn facts; run mu init on the host"
+          : "an orchestrator started on this host gets no keep-driving (a remote worker never uses it; run mu init on the host)";
+      warnings.push(`${h}: no \`mu hook ${verb} ${h}\` entry in ${cfg}: ${detail}`);
     }
   }
   const step: HostCheckStep =

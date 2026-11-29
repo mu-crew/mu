@@ -110,6 +110,7 @@ const ARGS: Record<string, string[]> = {
   "plugin list": [],
   "plugin rm": ["fake"],
   "hook stop": ["claude"],
+  "hook record": ["muse"],
   init: [],
   "human-needed": ["needs a decision"],
   next: ["--dry", "--workers", "2"],

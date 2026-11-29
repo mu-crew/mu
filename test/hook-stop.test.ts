@@ -21,11 +21,13 @@ import {
   parseHookAnchor,
   parseProcessTable,
 } from "../src/hook-chain.js";
+import { readTurnRecord } from "../src/hook-record.js";
 import {
   KEEP_DRIVING_MAX_DEFAULT,
   keepDrivingMax,
   parseStopWait,
   readKeepDriving,
+  runRecordHook,
   runStopHook,
   type StopHookDeps,
   type StopWaitOutcome,
@@ -427,6 +429,92 @@ describe("hook-stop: runStopHook", () => {
     ...extra,
   });
 
+  it("records muse through an anchored chain with no environment or mux lookup", () => {
+    insertAgent(db, {
+      name: "m",
+      workstream: "auth",
+      paneId: "%91",
+      cli: "muse",
+      paneIdentity: "server-m",
+    });
+    runRecordHook(db, "muse", stop("m-session", { last_assistant_message: "muse answer" }), {
+      env: {},
+      self: 500,
+      table: () =>
+        table([
+          [100, 1, "tmux"],
+          [300, 100, "muse --yolo"],
+          [400, 300, "/bin/sh"],
+          [500, 400, "node mu hook record muse"],
+        ]),
+      anchor: anchors({ 300: { agent_name: "m", cli: "muse", orchestrator: false } }),
+    });
+    expect(readTurnRecord(db, { paneId: "%91", identity: "server-m" })).toMatchObject({
+      sessionId: "m-session",
+      turns: 1,
+      lastText: "muse answer",
+    });
+    expect(readTurnRecord(db, { paneId: "%91", identity: "other" })).toBeUndefined();
+  });
+
+  it("records blocked text without counting a settled turn, then counts the allowed Stop", async () => {
+    insertAgent(db, { name: "w", workstream: "auth", paneId: "%91", cli: "claude" });
+    addTask(db, {
+      localId: "recording",
+      workstream: "auth",
+      title: "recording",
+      impact: 50,
+      effortDays: 1,
+    });
+    await claimTask(db, "recording", { workstream: "auth", agentName: "w" });
+    const d = deps({ agent_name: "w", orchestrator: false });
+    const first = await runStopHook(
+      db,
+      "claude",
+      stop("s", { last_assistant_message: "unfinished" }),
+      {},
+      d,
+    );
+    expect(first.decision).toBe("block");
+    expect(readTurnRecord(db, { paneId: "%91", identity: null })).toMatchObject({
+      turns: 0,
+      lastText: "unfinished",
+      lastTextTurn: null,
+    });
+    const second = await runStopHook(
+      db,
+      "claude",
+      stop("s", { last_assistant_message: "finished", stop_hook_active: true }),
+      {},
+      d,
+    );
+    expect(second.decision).toBe("allow");
+    expect(readTurnRecord(db, { paneId: "%91", identity: null })).toMatchObject({
+      turns: 1,
+      lastText: "finished",
+      lastTextTurn: 1,
+    });
+  });
+
+  it("MU_NUDGE=0 still records, and a codex title session cannot reset the record", async () => {
+    insertAgent(db, { name: "w", workstream: "auth", paneId: "%91", cli: "codex" });
+    const d = {
+      ...deps({ agent_name: "w", cli: "codex", orchestrator: false }, { MU_NUDGE: "0" }),
+      table: () =>
+        table([
+          [300, 1, "codex"],
+          [500, 300, "node mu hook stop codex"],
+        ]),
+    };
+    await runStopHook(db, "codex", stop("s", { last_assistant_message: "answer" }), {}, d);
+    await runStopHook(db, "codex", stop("title", { transcript_path: null }), {}, d);
+    expect(readTurnRecord(db, { paneId: "%91", identity: null })).toMatchObject({
+      sessionId: "s",
+      turns: 1,
+      lastText: "answer",
+    });
+  });
+
   it("an event blocks with the consumed result, records continued, and resets the empty count", async () => {
     outcomes.push(
       { kind: "timeout" },
@@ -672,7 +760,8 @@ describe("hook-stop: runStopHook", () => {
     expect(d.decision === "allow" && d.why).toContain("CLOSE block for t1: applied (t1 closed)");
     // No block: the report stays the turn's last text, and no `continued` is written.
     expect(events).toEqual([]);
-    expect(reads).toEqual(["%41"]);
+    expect(reads).toEqual([]);
+    expect(readTurnRecord(db, { paneId: "%41", identity: null })?.turns).toBe(1);
     expect(getTask(db, "t1", "auth")?.status).toBe("CLOSED");
     expect(notes("t1")).toEqual([
       { kind: "report", content: "VERDICT: REFUTED" },
@@ -687,7 +776,7 @@ describe("hook-stop: runStopHook", () => {
         status: "needs_input",
         settled: true,
         incarnation: "w-s1",
-        runs: 3,
+        runs: 1,
         lastText: REPORT,
         agentId,
       },
@@ -758,23 +847,8 @@ describe("hook-stop: runStopHook", () => {
     expect(getTask(db, "t1", "auth")?.status).toBe("CLOSED");
   });
 
-  it("without murmur's run of this session, or for a row not on hooks, the hook leaves the block to the wait", async () => {
+  it("a row not on hooks leaves its CLOSE block to the wait", async () => {
     await hooksWorker();
-    const withPane = (pane: HooksPane | undefined) => ({
-      ...deps({ agent_name: "w1", orchestrator: false }),
-      readPane: async () => pane,
-    });
-    for (const pane of [undefined, paneOf("other", 2), paneOf(null, null), paneOf("w-s1", 0)]) {
-      const d = await runStopHook(
-        db,
-        "claude",
-        stop("w-s1", { last_assistant_message: REPORT }),
-        {},
-        withPane(pane),
-      );
-      expect(d).toMatchObject({ decision: "allow" });
-      expect(d.decision === "allow" && d.why).toContain("the wait applies it");
-    }
     // A row that is not a local hooks agent (here: no recorded channel).
     insertAgent(db, { name: "w2", workstream: "auth", paneId: "%42", cli: "claude" });
     addTask(db, { localId: "t2", workstream: "auth", title: "t2", impact: 50, effortDays: 1 });

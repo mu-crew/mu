@@ -184,9 +184,9 @@ export const DEFAULT_EFFORT_DAYS = 1;
 
 /** Tables a healthy DB must contain. Single source of truth so
  *  `mu doctor` and any other consumer don't drift. Adding a new table
- *  = one new entry here AND a CREATE TABLE in CURRENT_SCHEMA, plus a
- *  CURRENT_SCHEMA_VERSION bump (sync_fingerprints went in without one:
- *  additive, and an older mu ignores it; nor did keep_driving or checks). Sorted; exactly 32 entries. */
+ *  = one new entry here AND a CREATE TABLE in CURRENT_SCHEMA. Additive
+ *  machine-local tables need no version bump: an older mu ignores them
+ *  (sync_fingerprints, keep_driving, checks, hook_turns). Sorted; exactly 33 entries. */
 export const EXPECTED_TABLES: readonly string[] = [
   "agent_settles",
   "agents",
@@ -194,6 +194,7 @@ export const EXPECTED_TABLES: readonly string[] = [
   "checks",
   "delegate_calls",
   "effects",
+  "hook_turns",
   "host_channels",
   "host_profiles",
   "hosts",
@@ -360,6 +361,7 @@ export const MACHINE_LOCAL_TABLES = [
   "carrier_jobs",
   "delegate_calls",
   "effects",
+  "hook_turns",
   "host_channels",
   "host_profiles",
   "hosts",
@@ -793,6 +795,22 @@ CREATE TABLE IF NOT EXISTS wait_action_receipts (
   created_at       TEXT NOT NULL,
   updated_at       TEXT NOT NULL,
   PRIMARY KEY (task_id, owner_id, incarnation, action)
+);
+
+-- hook_turns: the last harness session on a pane, fenced by mux identity.
+-- Machine-local, additive at schema 14. Stop counts only allowed turns;
+-- cursor text can precede or follow its Stop, paired by generation id.
+CREATE TABLE IF NOT EXISTS hook_turns (
+  pane_id TEXT PRIMARY KEY,
+  identity TEXT,
+  session_id TEXT NOT NULL,
+  turns INTEGER NOT NULL DEFAULT 0 CHECK (turns >= 0),
+  last_text TEXT,
+  last_text_turn INTEGER,
+  generation_id TEXT,
+  pending_generation_id TEXT,
+  pending_text TEXT,
+  updated_at INTEGER NOT NULL
 );
 
 -- keep_driving: per harness session, what \`mu hook stop\` has done

@@ -154,6 +154,7 @@ const UNREBUILDABLE_TABLES = [
   "human_needs",
   // The Stop hook's per-session counters: no op carries them, and a lost row only resets a cap.
   "keep_driving",
+  "hook_turns",
 ] as const;
 
 /** Entities that exist only in the log: there is no portable table to

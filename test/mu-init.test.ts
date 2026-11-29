@@ -116,7 +116,6 @@ describe("mu init: hook entries", () => {
       hooks: { Stop: [{ hooks: [{ type: "command", command: "murmur hook muse" }] }] },
     };
     write([".config", "muse", "settings.json"], muse);
-    const museBefore = read(".config", "muse", "settings.json");
 
     // A temp HOME, as the real default (`MU_INIT_HOME` unset) resolves it.
     let first: ReturnType<typeof runInit> | undefined;
@@ -131,7 +130,7 @@ describe("mu init: hook entries", () => {
       claude: "written",
       codex: "written",
       "cursor-agent": "written",
-      muse: "none",
+      muse: "written",
       pi: "none",
     });
 
@@ -161,30 +160,40 @@ describe("mu init: hook entries", () => {
     expect(json(".cursor", "hooks.json")).toEqual({
       version: 1,
       hooks: {
+        afterAgentResponse: [
+          { command: "mu hook record cursor-agent || true", timeout: 600, loop_limit: null },
+        ],
         stop: [
           { command: "muzzle hook cursor" },
           { command: muHookCommand("cursor-agent"), timeout: 600, loop_limit: null },
         ],
       },
     });
-    // Muse Code ignores a stop block's reason: no entry.
-    expect(read(".config", "muse", "settings.json")).toBe(museBefore);
+    expect(grouped(json(".config", "muse", "settings.json"), "Stop")).toEqual([
+      "murmur hook muse",
+      "mu hook record muse || true",
+    ]);
 
-    const files = [".claude/settings.json", ".codex/hooks.json", ".cursor/hooks.json"];
+    const files = [
+      ".claude/settings.json",
+      ".codex/hooks.json",
+      ".cursor/hooks.json",
+      ".config/muse/settings.json",
+    ];
     const before = files.map((f) => read(f));
     const second = runInit({ home, packageRoot: root });
     expect(state(second, "hooks")).toEqual({
       claude: "unchanged",
       codex: "unchanged",
       "cursor-agent": "unchanged",
-      muse: "none",
+      muse: "unchanged",
       pi: "none",
     });
     expect(files.map((f) => read(f))).toEqual(before);
   });
 
   it("writes entries the host probe recognises as mu's", () => {
-    runInit({ home, packageRoot: root, harnesses: ["claude", "codex", "cursor-agent"] });
+    runInit({ home, packageRoot: root, harnesses: ["claude", "codex", "cursor-agent", "muse"] });
     const out = execFileSync("/bin/sh", ["-c", harnessProbeScript()], {
       env: { HOME: home, PATH: "/usr/bin:/bin" },
       encoding: "utf8",
@@ -193,7 +202,7 @@ describe("mu init: hook entries", () => {
     expect(caps?.harnesses.claude.muHooks).toBe(true);
     expect(caps?.harnesses.codex.muHooks).toBe(true);
     expect(caps?.harnesses["cursor-agent"].muHooks).toBe(true);
-    expect(caps?.harnesses.muse.muHooks).toBeNull();
+    expect(caps?.harnesses.muse.muHooks).toBe(true);
   });
 
   it("adds none beside an entry mu did not write that already runs mu hook stop", () => {

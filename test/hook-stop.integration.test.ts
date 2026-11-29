@@ -29,6 +29,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { insertAgent } from "../src/agents.js";
 import { type AnchorRecord, anchorWrapper } from "../src/anchors.js";
 import { type Db, openDb } from "../src/db.js";
+import { readTurnRecord } from "../src/hook-record.js";
 import { shellQuote } from "../src/shell-quote.js";
 import { claimTask } from "../src/tasks/claim.js";
 import { closeTask } from "../src/tasks/lifecycle.js";
@@ -404,7 +405,7 @@ describe.skipIf(!built)("mu hook stop under a fake claude", () => {
         status: "needs_input",
         settled: true,
         incarnation: "w-s1",
-        runs: 2,
+        runs: 1,
         lastText: report,
         agentId: row.incarnation,
       },
@@ -517,5 +518,60 @@ describe.skipIf(!built)("mu hook stop under a fake claude", () => {
     expect(b?.decision).toBe("block");
     expect(b?.reason).toContain("--timeout 590");
     expect(resultIn(b?.reason ?? "").firing).toMatchObject({ ref: "task:auth/t1" });
+  });
+});
+
+describe("record-only hook with muse's cleared environment", () => {
+  it("finds the canonical DB through HOME and the pane through the ancestor anchor", async () => {
+    const canonical = openDb({ path: join(home, ".local/state/mu5/mu.db") });
+    try {
+      ensureWorkstream(canonical, "auth");
+      insertAgent(canonical, {
+        name: "muse-worker",
+        workstream: "auth",
+        paneId: "%81",
+        cli: "muse",
+        paneIdentity: "muse-server",
+      });
+      symlinkSync(process.execPath, join(bin, "muse"));
+      const scriptPath = join(dir, "muse-recorder.mjs");
+      writeFileSync(
+        scriptPath,
+        `import { execFileSync } from "node:child_process";
+const times = [];
+for (let i = 0; i < 5; i++) {
+  const started = performance.now();
+  const output = execFileSync(${JSON.stringify(process.execPath)}, [${JSON.stringify(CLI)}, "hook", "record", "muse"], {
+    env: { HOME: process.env.HOME, PATH: process.env.PATH },
+    input: JSON.stringify({ hook_event_name: "Stop", session_id: "muse-session", last_assistant_message: "answer" }),
+    encoding: "utf8"
+  });
+  if (output !== "") throw new Error("record hook printed an answer");
+  times.push(Math.round(performance.now() - started));
+}
+console.log(JSON.stringify(times));
+`,
+      );
+      const anchor: AnchorRecord = { ...WORKER, agent_name: "muse-worker", cli: "muse" };
+      const command = anchorWrapper(
+        `${shellQuote(join(bin, "muse"))} ${shellQuote(scriptPath)}`,
+        anchor,
+        [anchorsDir()],
+      );
+      const out = await run("/bin/sh", ["-c", command], baseEnv()).done;
+      expect(out.code).toBe(0);
+      expect(out.stderr).toBe("");
+      const times = JSON.parse(out.stdout) as number[];
+      expect(times).toHaveLength(5);
+      console.info(`muse record hook wall time (ms): ${times.join(", ")}`);
+      expect(readTurnRecord(canonical, { paneId: "%81", identity: "muse-server" })).toMatchObject({
+        sessionId: "muse-session",
+        turns: 5,
+        lastText: "answer",
+        lastTextTurn: 5,
+      });
+    } finally {
+      canonical.close();
+    }
   });
 });
