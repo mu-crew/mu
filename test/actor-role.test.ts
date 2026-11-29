@@ -522,6 +522,56 @@ describe("actor_role", () => {
     }
   });
 
+  it("listSessionRoles includeUnrecorded reports sessions whose ops carry no role as role null", async () => {
+    const db = openDb({ path: join(dir, "mu.db") });
+    try {
+      ensureWorkstream(db, "w");
+      const OLD = { ...ORCH, MU_ACTOR_SESSION: "pi:old" };
+      await withEnvs(ORCH, () => {
+        addTask(db, { workstream: "w", localId: "t", title: "T" });
+      });
+      await withEnvs(OLD, () => {
+        addNote(db, "t", "untagged", { workstream: "w" });
+      });
+      expect(
+        listLogs(db, {})
+          .filter((r) => r.actorSession === "pi:old")
+          .map((r) => r.actorRole),
+      ).toEqual([null]);
+
+      expect(listSessionRoles(db).map((r) => r.actorSession)).not.toContain("pi:old");
+      const all = listSessionRoles(db, { includeUnrecorded: true });
+      const strip = all.map(({ lastSeq: _, ...r }) => r);
+      expect(strip).toContainEqual({ actorSession: "pi:old", workstream: "w", role: null });
+      expect(strip).toContainEqual({
+        actorSession: "pi:orch",
+        workstream: "w",
+        role: "orchestrator",
+      });
+
+      const oldSeq = all.find((r) => r.actorSession === "pi:old")?.lastSeq ?? 0;
+      const orchSeq = all.find((r) => r.role === "orchestrator")?.lastSeq ?? 0;
+      expect(orchSeq).toBeLessThan(oldSeq);
+      expect(
+        listSessionRoles(db, { since: orchSeq, includeUnrecorded: true }).map(
+          (r) => r.actorSession,
+        ),
+      ).toEqual(["pi:old"]);
+      expect(listSessionRoles(db, { since: oldSeq, includeUnrecorded: true })).toEqual([]);
+      await withEnvs(ORCH, () => {
+        addTask(db, { workstream: "w", localId: "u", title: "U" });
+      });
+      expect(
+        listSessionRoles(db, { since: oldSeq, includeUnrecorded: true }).map((r) => [
+          r.actorSession,
+          r.role,
+        ]),
+      ).toEqual([["pi:orch", "orchestrator"]]);
+    } finally {
+      db.close();
+    }
+  });
+
   it("a read-only DB predating actor_role still reads logs, session roles, and currentOpContext", async () => {
     const path = join(dir, "mu.db");
     const db = openDb({ path });
@@ -546,6 +596,9 @@ describe("actor_role", () => {
         actorRole: null,
       });
       expect(listSessionRoles(ro)).toEqual([]);
+      expect(
+        listSessionRoles(ro, { includeUnrecorded: true }).map(({ lastSeq: _, ...r }) => r),
+      ).toEqual([{ actorSession: "pi:orch", workstream: "w", role: null }]);
       expect(currentOpContext(ro)).toMatchObject({ actorRole: null, applying: false });
     } finally {
       ro.close();

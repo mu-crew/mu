@@ -416,6 +416,7 @@ export {
   GroupIdAmbiguousError,
   GroupNotFoundError,
   type ListLogsOptions,
+  type ListSessionRolesOptions,
   type LocalIntent,
   type LogKind,
   LogKindReservedError,
@@ -424,6 +425,7 @@ export {
   listLogs,
   listSessionRoles,
   type SessionRole,
+  type SessionRoleOrUnrecorded,
 } from "./logs.js";
 export {
   type InitItem,

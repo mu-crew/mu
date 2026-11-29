@@ -456,29 +456,56 @@ export interface SessionRole {
   lastSeq: number;
 }
 
+/** A `SessionRole` that may name no role: what `includeUnrecorded` returns. */
+export type SessionRoleOrUnrecorded = Omit<SessionRole, "role"> & {
+  /** null: the session's ops in this workstream recorded no role. */
+  role: ActorRole | null;
+};
+
+export interface ListSessionRolesOptions {
+  /** Keep only ops with seq > since (a poller passes its last `lastSeq`). */
+  since?: number;
+  /** Also report sessions whose ops carry no `actor_role`, as `role: null`. */
+  includeUnrecorded?: boolean;
+}
+
 /**
  * Which sessions acted in which capacity per workstream, from the ops
  * that recorded a role: one aggregate query that reads no payloads.
  * `since` keeps only ops with seq > since, so a poller passes its last
- * `lastSeq`. A DB predating `ops.actor_role` (read-only, not yet
- * upgraded) has no recorded role and returns [].
+ * `lastSeq`. `includeUnrecorded` adds one `role: null` row per
+ * (session, workstream) whose ops recorded no role. A DB predating
+ * `ops.actor_role` (read-only, not yet upgraded) has no recorded role:
+ * it returns [], or only `role: null` rows with `includeUnrecorded`.
  */
-export function listSessionRoles(db: Db, opts: { since?: number } = {}): SessionRole[] {
-  if (!opsColumns(db).has("actor_role")) return [];
+export function listSessionRoles(
+  db: Db,
+  opts: ListSessionRolesOptions & { includeUnrecorded: true },
+): SessionRoleOrUnrecorded[];
+export function listSessionRoles(db: Db, opts?: ListSessionRolesOptions): SessionRole[];
+export function listSessionRoles(
+  db: Db,
+  opts: ListSessionRolesOptions = {},
+): SessionRoleOrUnrecorded[] {
+  const cols = opsColumns(db);
+  const hasRole = cols.has("actor_role");
+  if (!cols.has("actor_session")) return [];
+  if (!hasRole && !opts.includeUnrecorded) return [];
+  const role = hasRole ? "actor_role" : "NULL";
+  const roleFilter = opts.includeUnrecorded ? "" : "actor_role IS NOT NULL AND ";
   // The workstream is the key's part before the first '/' (every natural
   // key starts '<ws>' or '<ws>/'; '' is machine-wide). See parseOpKey.
-  const rows = db
+  return db
     .prepare(
       `SELECT actor_session AS actorSession,
               NULLIF(CASE WHEN instr(key, '/') > 0 THEN substr(key, 1, instr(key, '/') - 1) ELSE key END, '') AS workstream,
-              actor_role AS role, MAX(seq) AS lastSeq
+              ${role} AS role, MAX(seq) AS lastSeq
          FROM ops
-        WHERE actor_role IS NOT NULL AND actor_session IS NOT NULL AND seq > ?
+        WHERE ${roleFilter}actor_session IS NOT NULL AND seq > ?
         GROUP BY 1, 2, 3
         ORDER BY lastSeq`,
     )
-    .all(opts.since ?? 0) as SessionRole[];
-  return rows;
+    .all(opts.since ?? 0) as SessionRoleOrUnrecorded[];
 }
 
 export interface ListLogsOptions {
