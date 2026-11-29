@@ -1,59 +1,48 @@
 // mu — the `hooks` channel: a hook harness's pane on tmux (claude, codex,
-// cursor-agent, muse, and pi on its fallback, spec D15), reached by paste and
-// read from murmur's pane inbox (spec D3, D4).
+// cursor-agent, muse), reached by paste and read from the pane's OSC 7501
+// record plus the Stop recorder's turn row (spec D3, D4).
 //
-// Its harness's hooks write events into murmur's inbox; `murmur pane <pane>
-// --json` drains them and reports the pane's state, `session_id`, `run_count`
-// and the last turn's text. A send is gated on that report (`blocked` is
+// The harness reports working / blocked / idle itself (OSC 7501, read through
+// the multiplexer: `readHooksPane`); mu's Stop hook records the session id,
+// the settled-turn count (`run_count` below, `hook_turns`) and the last turn's
+// text. A send is gated on that report (`blocked` on a permission dialog is
 // answered, never pasted into; `running` and `unknown` need `force`, except
-// mu's first send since spawn to a codex or muse pane murmur has no row for
-// yet, which passes while the pane lives, confirmed by `run_count` 1), clears
-// the input line with the row's clear key (an interrupted claude puts its
-// prompt back in the box, and a paste would merge into it), pastes through
-// the backend, and is confirmed when `run_count` rises within
-// `MU_SEND_ACK_MS`. Otherwise it is `unknown`, reported through
+// mu's first send since spawn to a codex or muse pane that has an OSC record
+// and no turn row yet, which passes while the pane lives), clears the input
+// line with the row's clear key (an interrupted claude puts its prompt back in
+// the box, and a paste would merge into it), pastes through the backend, and
+// is confirmed when the record flips busy or the settled-turn count rises
+// within `MU_SEND_ACK_MS`. Otherwise it is `unknown`, reported through
 // `onUndelivered`, and never resent: there is no write fence, so at-most-once
-// rests on never resending. A steer is refused: a paste lands in the input
-// box, not in the running turn. mu's first paste to a codex pane with no turn
-// waits for codex's own ready screen first, and a late ack whose text still
-// sits in the input line gets the submit key once more, never a second paste
+// rests on never resending. Neither sign tells mu's paste from the user typing
+// in the pane. A steer is refused: a paste lands in the input box, not in the
+// running turn. mu's first paste to a codex pane with no turn waits for
+// codex's own ready screen first, and a late ack whose text still sits in the
+// input line gets the submit key once more, never a second paste
 // (./hooks-ready.ts).
 //
-// Interrupt presses the row's interrupt key (Escape). codex and muse confirm
-// it with their `Interrupt` event, cursor-agent with an aborted `stop`;
-// claude reports nothing, so mu writes `interrupted` through `murmur hook mu`,
-// which murmur reads as `idle?` until the harness speaks again. An `idle?`
-// agent is sendable. Abort is the interrupt without the text. Fresh pastes the
-// row's fresh command like a prompt and is confirmed by the new session
-// (`session_start`, or a run in a new `session_id` where the harness starts
-// its session only on the first prompt).
+// Interrupt presses the row's interrupt key (Escape); the harness's own record
+// leaves `working` (idle), which confirms the stop within the timeout, else
+// AgentAbortTimeoutError. Abort is the interrupt without the text. Fresh pastes
+// the row's fresh command like a prompt and, with the text pasted at once
+// behind it, is confirmed by a run in a session other than the old one: no
+// harness records a new session before its first Stop. Settle is the pane's
+// end of a turn: the watch polls the pane until a turn past the baseline has
+// stopped, and returns that turn's text (the Stop recorder's last text, never
+// a transcript) when the recorder tied it to that turn (`lastTextRun`); a
+// dialog ends it as `blocked`, the wait's `input`. No msgId receipts.
 //
-// Settle is the pane's `turn_stopped`: the watch polls `murmur pane` until a
-// turn past the baseline has ended, and returns that turn's text (the last
-// text, from the event, never a transcript) when it can tie the text to the
-// turn (ownText: by murmur's `last_text_run`, or with an older murmur by what
-// the watch saw before the turn ended); a dialog ends it as `blocked`, the
-// wait's `input`. State reads are the pane option
-// murmur's drain publishes (the same read as `mux`). No msgId receipts.
-//
-// A remote worker (`--host`, spec D11) reports on its own node; its target's
-// `remote` reader brings that node's events into the local pane's inbox
-// (./hooks-remote.ts). It reads on a send gate (send, `command`, interrupt,
-// abort, answer), at the start of a watch and every few polls after, and on
-// collect; never in an ack poll. So a remote paste is `sent`, confirmed by
-// the next read; a remote interrupt records mu's `interrupted` on the node in
-// the same exec unless the read before it brought the harness's own
-// interrupt; `--fresh` is refused (its confirmation needs a poll).
+// A remote worker (`--host`, spec D11) has no recorder or OSC read here yet:
+// its reads fail with a reason (./hooks-remote.ts) until the remote design
+// lands, so a send gate, an interrupt, a watch and a fresh refuse it, saying why.
 
-import { murmurAvailable } from "../agent-state.js";
+import { agentKey, type StateAgentRef } from "../agent-state.js";
 import {
   AgentAbortNeedsCtlError,
   AgentAbortTimeoutError,
   AgentAnswerUnsupportedError,
   AgentEmptySendError,
   AgentFreshNeedsCtlError,
-  AgentFreshUnconfirmedError,
-  AgentInterruptUnrecordedError,
   AgentNotBlockedError,
   AgentRestartedError,
   AgentSendGateError,
@@ -62,13 +51,7 @@ import {
 } from "../agents/errors.js";
 import type { ObservedAgent } from "../agents/observe.js";
 import { speaksMuCtl } from "../agents/spawn.js";
-import {
-  HARNESS_TABLE,
-  type Harness,
-  type HarnessRow,
-  harnessOfCli,
-  type ReadyMarks,
-} from "../harnesses.js";
+import { HARNESS_TABLE, type HarnessRow, harnessOfCli, type ReadyMarks } from "../harnesses.js";
 import { isJobGone, type JobGone, jobUp } from "../jobs/kinds.js";
 import { paneUp } from "../jobs/pane.js";
 import { rowRef } from "../jobs/view.js";
@@ -80,17 +63,17 @@ import { composeChannel } from "./compose.js";
 import {
   eventArrived,
   firstSendAckMs,
-  freshStarted,
   type HooksPane,
+  NO_RECORD,
   pollPane,
   readHooksPane,
+  readHooksPaneResult,
   runInNewSession,
   runStarted,
   sendAckMs,
   sendGate,
   settledRuns,
   staleMs,
-  writeMuEvent,
 } from "./hooks-pane.js";
 import {
   awaitReadyScreen,
@@ -104,13 +87,14 @@ import type {
   ChannelCaps,
   ChannelImpl,
   ChannelObservation,
+  ChannelReading,
+  ChannelReadOptions,
   ChannelSendReply,
   ChannelTarget,
   ChannelWatch,
   DeliveryOptions,
   DeliveryTarget,
   InterruptResult,
-  RemoteReader,
   RemoteReadResult,
   SendResult,
   SentFacts,
@@ -146,29 +130,56 @@ const unread = (r: { reason: string }): string => `its host was not read: ${r.re
 
 /**
  * True when the pane is a first-prompt harness (codex, muse) waiting for its
- * first prompt: murmur claims a pane only on the harness's first event, which
- * for these is that prompt (`startupSessionStart`), so a worker mu just
- * spawned reads no agent row. No row alone is not that: a rebuilt or moved
- * murmur store, or hooks that never fire, read the same. So the caller's
+ * first prompt: such a harness reports its session only with that prompt, so a
+ * worker mu just spawned has an OSC record and no turn row (`readHooksPane`
+ * reads it `activity` null, `noSessionYet`). No row alone is not that: a
+ * rebuilt DB or a recorder that never fires read the same. So the caller's
  * evidence comes first: mu has sent this incarnation nothing since its spawn
- * (`firstPrompt`, from the ops log). Then murmur must have answered (no row,
- * no dialog, no crash), a local worker's harness must have murmur's hooks
- * installed, and the pane must still be up: mu runs the harness as the pane's
- * own command, not under a shell, so a harness that exited leaves its pane
- * gone (or dead, for a gate spawn's `retainOnExit` pane), never a prompt a
- * paste could reach. The ack then needs `run_count` 1
- * (`runStarted` with no baseline row), as a task spawn's does.
+ * (`firstPrompt`, from the ops log). Then the pane must have answered (no
+ * dialog, no crash), and still be up: mu runs the harness as the pane's own
+ * command, not under a shell, so a harness that exited leaves its pane gone (or
+ * dead, for a gate spawn's `retainOnExit` pane), never a prompt a paste could
+ * reach. The ack is the record's busy flip, or a first settled turn
+ * (`runStarted` with no turn row).
  */
-async function awaitsFirstPrompt(t: DeliveryTarget, pane: HooksPane | undefined): Promise<boolean> {
-  if (pane === undefined || pane.activity !== null) return false;
-  if (pane.blocked !== null || pane.attention.includes("crashed")) return false;
-  const harness = harnessOfCli(t.agent.cli, t.agent.command ?? undefined);
-  if (harness === undefined || HARNESS_TABLE[harness].startupSessionStart !== "first-prompt") {
+async function awaitsFirstPrompt(
+  t: DeliveryTarget,
+  pane: HooksPane | undefined,
+  noRecord: boolean,
+): Promise<boolean> {
+  // A first-prompt harness may report nothing at all until its prompt: no record is that too.
+  if (pane === undefined ? !noRecord : pane.activity !== null) return false;
+  if (pane !== undefined && (pane.blocked !== null || pane.attention.includes("crashed"))) {
     return false;
   }
-  if (t.remote === undefined && !hooksReport(pane, harness)) return false;
+  if (!firstPromptHarness(t)) return false;
   return (await paneUp(t.agent.paneId, t.agent.paneIdentity)) === true;
 }
+
+/** A harness that reports its session, and may report no record at all, until its first prompt (codex, muse). */
+function firstPromptHarness(t: DeliveryTarget): boolean {
+  const harness = harnessOfCli(t.agent.cli, t.agent.command ?? undefined);
+  return harness !== undefined && HARNESS_TABLE[harness].startupSessionStart === "first-prompt";
+}
+
+/**
+ * The baseline of mu's first prompt to a first-prompt harness's pane that has no record yet: a
+ * known absence (zero turns, not busy), unlike a read that failed, so the record the prompt
+ * brings (a busy flip, or a first settled turn) confirms it.
+ */
+const ABSENT_PANE: HooksPane = {
+  state: null,
+  activity: null,
+  attention: [],
+  sessionId: null,
+  runCount: null,
+  updatedAt: null,
+  blocked: null,
+  error: null,
+  errorAt: null,
+  lastText: null,
+  lastTextRun: null,
+};
 
 /**
  * Gate on the pane's state, then clear and paste `text` through the backend
@@ -192,11 +203,14 @@ async function gateAndPaste(
   if (remote !== undefined && !remote.ok && !force) {
     throw new AgentSendGateError(name, workstreamName, "unknown", unread(remote));
   }
-  const before = await readHooksPane(paneId, t.agent.paneIdentity, t.db);
-  const gate = sendGate(before, Date.now(), staleMs());
+  const { pane: before, why } = await readHooksPaneResult(paneId, t.agent.paneIdentity, t.db);
+  const gate = sendGate(before, Date.now(), staleMs(), why);
   // A paste into a dialog would answer it with the text: never, --force or not.
   if (!gate.ok && (gate.state === "blocked" || !force)) {
-    const passes = gate.state === "unknown" && firstPrompt && (await awaitsFirstPrompt(t, before));
+    const passes =
+      gate.state === "unknown" &&
+      firstPrompt &&
+      (await awaitsFirstPrompt(t, before, why === NO_RECORD));
     if (!passes) throw new AgentSendGateError(name, workstreamName, gate.state, gate.reason);
   }
   await beforePaste?.(before);
@@ -205,20 +219,18 @@ async function gateAndPaste(
   if (mux.pasteToPane) await mux.pasteToPane(ref, text, { clearKey: clearKeyOf(t) });
   else if (mux.sendToPane) await mux.sendToPane(paneId, text, {});
   else throw new AgentSendUnsupportedError(name, workstreamName, cli);
-  return before;
+  const knownAbsent =
+    before === undefined && why === NO_RECORD && firstPrompt && firstPromptHarness(t);
+  return knownAbsent ? ABSENT_PANE : before;
 }
 
 /**
  * True when the paste is the first prompt of a first-prompt harness (codex,
  * muse), so its ack gets `firstSendAckMs`: a launcher may still be starting
  * the harness. mu's own evidence comes first, as for `awaitsFirstPrompt`: the
- * caller sends this incarnation's first prompt (`firstPrompt`). Then murmur
- * answered for the pane with no agent row, which such a pane has until that
- * prompt (`startupSessionStart`), and the harness has murmur's hooks (a
- * hookless pane never confirms, so it keeps the usual window). Hooks count
- * however their command names murmur (`runsMurmurHook`): matching only
- * `murmur hook <harness>` gave a hook config that ran murmur by path the 10 s
- * window.
+ * caller sends this incarnation's first prompt (`firstPrompt`), and the pane
+ * has an OSC record but no turn row, which such a pane has until that prompt
+ * (`startupSessionStart`).
  */
 function beforeFirstPrompt(
   t: DeliveryTarget,
@@ -227,21 +239,7 @@ function beforeFirstPrompt(
 ): boolean {
   if (!firstPrompt || before === undefined || before.activity !== null) return false;
   const harness = harnessOfCli(t.agent.cli, t.agent.command ?? undefined);
-  if (harness === undefined || HARNESS_TABLE[harness].startupSessionStart !== "first-prompt") {
-    return false;
-  }
-  return hooksReport(before, harness);
-}
-
-/**
- * True when the pane's harness reports without murmur's hook entries. A pane read from the
- * OSC 7501 record has the record itself as proof (and the busy flip confirms the send even
- * when no Stop is ever recorded); only the legacy murmur read (`promptCount`) needs murmur
- * and its hooks installed. activity null there means `noSessionYet` (hooksPaneOf): a
- * first-prompt harness, record present, no turn row.
- */
-function hooksReport(pane: HooksPane, harness: Harness): boolean {
-  return pane.promptCount === true ? murmurAvailable(harness) : true;
+  return harness !== undefined && HARNESS_TABLE[harness].startupSessionStart === "first-prompt";
 }
 
 /** Refuse a write fence: this channel has none, and a send never skips one it was asked for. */
@@ -262,10 +260,17 @@ function counts(seen: HooksPane | undefined): Pick<SendResult, "runCount" | "ses
 }
 
 /**
+ * The wait's baseline: the turns settled when the gate read the pane (0 for a pane with an
+ * OSC record and no turn row yet, a new session's count). None when the gate could not read.
+ */
+function runsBefore(before: HooksPane | undefined): Pick<SendResult, "runsBefore"> {
+  return before === undefined ? {} : { runsBefore: before.runCount ?? 0 };
+}
+
+/**
  * The ready marks to wait for before mu's first paste to this pane: a
  * first-prompt harness (codex) with known marks, on mu's first prompt since
- * spawn (`firstPrompt`), to a pane with no turn yet (no murmur row, or no
- * murmur answer). undefined: paste at once, as before.
+ * spawn (`firstPrompt`), to a pane with no turn yet (no turn row, or an unreadable record). undefined: paste at once, as before.
  */
 function readyMarksBeforeFirst(
   t: DeliveryTarget,
@@ -311,7 +316,7 @@ async function send(
   // D11: a remote paste is not polled for (each read is an exec); the next
   // wait or send gate reads the node, which confirms it.
   if (t.remote !== undefined) {
-    return { transport: "hooks", ack: "sent", ...counts(before), ...waited };
+    return { transport: "hooks", ack: "sent", ...counts(before), ...runsBefore(before), ...waited };
   }
   const firstWindow = beforeFirstPrompt(t, before, first);
   const ms = firstWindow
@@ -354,6 +359,7 @@ async function send(
     transport: "hooks",
     ack: acked === undefined ? "unknown" : "confirmed",
     ...counts(acked ?? before),
+    ...runsBefore(before),
     ...waited,
     ...(submitRetry ? { submitRetry: true } : {}),
   };
@@ -362,8 +368,8 @@ async function send(
 /** What stopping a turn found and did. */
 interface Stopped {
   wasBusy: boolean;
-  /** Set when a key was pressed: whether the harness itself reported the stop. */
-  stopped?: "confirmed" | "unconfirmed";
+  /** Set when a key was pressed: the harness's own record left `working`. */
+  stopped?: "confirmed";
 }
 
 /** True when `after` shows the turn `before` was running has stopped, by an event since. */
@@ -374,15 +380,11 @@ function stoppedSince(before: HooksPane, after: HooksPane | undefined): boolean 
 /**
  * Stop the agent's running turn (spec D4 `interrupt`). A stopped agent gets
  * no key: the verb is idempotent. A running or blocked one gets the row's
- * interrupt key (Escape; on a dialog it declines it). Where the harness
- * reports its own interrupt (codex, muse, cursor-agent), the stop is
- * confirmed by that event within `timeoutMs`, else AgentAbortTimeoutError.
- * Where it reports none (claude), a turn that ended on its own is still
- * confirmed; otherwise mu writes `interrupted` through `murmur hook mu`, read
- * as `idle?` (unconfirmed) until the harness's next event replaces it, and
- * one murmur will not record is AgentInterruptUnrecordedError (the agent still
- * reads running). A pane murmur cannot report is refused (AgentSendGateError,
- * `unknown`).
+ * interrupt key (Escape; on a dialog it declines it). The harness's own OSC
+ * record leaving `working` confirms the stop within `timeoutMs`, else
+ * AgentAbortTimeoutError: mu writes nothing of its own (a native record goes idle
+ * itself; verified live for codex, not for claude, cursor-agent and muse). A pane that cannot be read is refused
+ * (AgentSendGateError, `unknown`).
  */
 async function stopTurn(
   t: DeliveryTarget,
@@ -394,9 +396,9 @@ async function stopTurn(
   if (remote !== undefined && !remote.ok) {
     throw new AgentSendGateError(name, workstreamName, "unknown", unread(remote));
   }
-  const before = await readHooksPane(paneId, t.agent.paneIdentity, t.db);
+  const { pane: before, why } = await readHooksPaneResult(paneId, t.agent.paneIdentity, t.db);
   if (before === undefined || (before.activity !== "running" && before.activity !== "stopped")) {
-    const gate = sendGate(before, Date.now(), staleMs());
+    const gate = sendGate(before, Date.now(), staleMs(), why);
     throw new AgentSendGateError(name, workstreamName, "unknown", gate.ok ? "" : gate.reason);
   }
   if (before.attention.includes("crashed")) {
@@ -408,80 +410,33 @@ async function stopTurn(
   const row = rowOf(t.agent);
   await mux.sendKeys(rowRef(mux, paneId, t.agent.paneIdentity), [row?.interruptKey ?? "Escape"]);
   await onKey?.();
-  const reports = row !== undefined && row.events.interrupted.length > 0;
-  if (t.remote !== undefined) return remoteStopped(t, t.remote, before, reports);
-  if (reports) {
-    const done = await pollPane(
-      paneId,
-      timeoutMs,
-      (now) => stoppedSince(before, now),
-      t.agent.paneIdentity,
-      t.db,
-    );
-    if (done === undefined) throw new AgentAbortTimeoutError(name, workstreamName, timeoutMs);
-    return { wasBusy: true, stopped: "confirmed" };
-  }
-  // No interrupt event: a Stop that raced the key still confirms it.
-  if (stoppedSince(before, await readHooksPane(paneId, t.agent.paneIdentity, t.db))) {
-    return { wasBusy: true, stopped: "confirmed" };
-  }
-  const recorded = await writeMuEvent(paneId, {
-    event: "interrupted",
-    ...(before.sessionId !== null ? { session_id: before.sessionId } : {}),
-  });
-  if (!recorded) throw new AgentInterruptUnrecordedError(name, workstreamName);
-  return { wasBusy: true, stopped: "unconfirmed" };
+  const done = await pollPane(
+    paneId,
+    timeoutMs,
+    (now) => stoppedSince(before, now),
+    t.agent.paneIdentity,
+    t.db,
+  );
+  if (done === undefined) throw new AgentAbortTimeoutError(name, workstreamName, timeoutMs);
+  return { wasBusy: true, stopped: "confirmed" };
 }
 
 /**
- * A remote worker's stop, once its key was pressed (spec D11). A harness that
- * reports its own interrupt (codex, muse, cursor-agent) has usually done so
- * by the time an exec reaches its node, so the node is read first: its
- * interrupt, relayed as the harness's (`murmur hook mu --by harness`), is a
- * confirmed stop, and mu writes nothing. Otherwise (claude, or an interrupt
- * not yet reported) mu records `interrupted` on the node and reads it back in
- * one exec, so the local pane reads `idle?` until the harness's next event
- * replaces it. No poll: a later interrupt event arrives with the next read. A
- * node that did not record mu's is AgentInterruptUnrecordedError.
- */
-async function remoteStopped(
-  t: DeliveryTarget,
-  remote: RemoteReader,
-  before: HooksPane,
-  reports: boolean,
-): Promise<Stopped> {
-  if (reports && (await remote.read()).ok) {
-    const now = await readHooksPane(t.agent.paneId, t.agent.paneIdentity, t.db);
-    if (stoppedSince(before, now) && now?.confirmed === true) {
-      return { wasBusy: true, stopped: "confirmed" };
-    }
-  }
-  const r = await remote.read({
-    write: {
-      event: "interrupted",
-      ...(before.sessionId !== null ? { session_id: before.sessionId } : {}),
-    },
-  });
-  if (!r.ok) throw new AgentInterruptUnrecordedError(t.agent.name, t.agent.workstreamName);
-  const after = await readHooksPane(t.agent.paneId, t.agent.paneIdentity, t.db);
-  return {
-    wasBusy: true,
-    stopped: stoppedSince(before, after) && after?.confirmed === true ? "confirmed" : "unconfirmed",
-  };
-}
-
-/**
- * The run baseline a confirmed paste gives a wait: the turns settled before its run
- * (`run_count` less one) in its session. A remote paste (`sent`) gives the
- * prompts the gate counted before it, so the next read confirms its run. An
- * unconfirmed paste gives none.
+ * The run baseline a paste gives a wait (D7): the turns settled before its run,
+ * in its session, as the gate read them (`SendResult.runsBefore`; a saved receipt
+ * has only `runCount`, which stands unchanged: no `- 1`). A fast turn that
+ * already settled is then past the baseline, and the wait finds that turn's own
+ * text, never the previous one's. A remote paste (`sent`) gives the same count,
+ * so the next read confirms its run. An unconfirmed paste gives none.
  */
 export function hooksRunBaseline(
-  sent: Pick<SendResult, "ack" | "runCount" | "sessionId">,
+  sent: Pick<SendResult, "ack" | "runCount" | "runsBefore" | "sessionId">,
 ): Pick<InterruptResult, "runs" | "incarnation"> {
-  if (sent.ack === "unknown" || sent.ack === undefined || sent.runCount === undefined) return {};
+  if (sent.ack === "unknown" || sent.ack === undefined) return {};
+  const runs = sent.runsBefore ?? sent.runCount;
+  if (runs === undefined) return {};
   return {
-    runs: sent.ack === "sent" ? sent.runCount : Math.max(0, sent.runCount - 1),
+    runs,
     ...(sent.sessionId !== undefined ? { incarnation: sent.sessionId } : {}),
   };
 }
@@ -511,13 +466,13 @@ async function interrupt(
 /**
  * A new session, then `text` in it (spec D4 `fresh`). The row's fresh command
  * is pasted like a prompt (gated like one; `force` first stops a running
- * turn, as ctl's fresh abandons it). Where the harness reports the new
- * session at once (claude's `/clear`), the text waits for that
- * `session_start` and is not sent without it (AgentFreshUnconfirmedError).
- * Where the new session reports itself only on its first prompt (codex,
- * muse, and an unverified row), the text follows at once, and is confirmed
- * only by a run in a session other than the old one: a fresh command the
- * harness ignored leaves the send `unknown`, never confirmed.
+ * turn, as ctl's fresh abandons it). No harness records its new session before
+ * its first Stop (the OSC record carries no session, the recorder writes only on
+ * Stop), so the command itself shows nothing mu can poll for: the text follows at
+ * once, and is confirmed only by a run in a session other than the old one
+ * (`runInNewSession`). A fresh command the harness ignored runs the text in the
+ * old session, which leaves the send `unknown`, never confirmed. Unverified live:
+ * claude's `/clear` may flip busy or not; neither is read.
  */
 async function fresh(t: DeliveryTarget, text: string, opts: DeliveryOptions): Promise<SendResult> {
   const { name, workstreamName, cli, paneId } = t.agent;
@@ -538,26 +493,13 @@ async function fresh(t: DeliveryTarget, text: string, opts: DeliveryOptions): Pr
     if (now?.activity === "running" && now.blocked === null) await stopTurn(t, ms);
   }
   const before = await gateAndPaste(t, command, opts.force === true);
-  let started: HooksPane | undefined;
-  if (row.freshSessionStart === "immediate") {
-    started = await pollPane(
-      paneId,
-      ms,
-      (now) => freshStarted(before, now),
-      t.agent.paneIdentity,
-      t.db,
-    );
-    if (started === undefined) {
-      throw new AgentFreshUnconfirmedError(name, workstreamName, command, ms);
-    }
-  }
   // The new session may have no agent row yet (it starts on this prompt):
   // that is not a refusal here. A dialog still is.
   await gateAndPaste(t, text, true);
   const acked = await pollPane(
     paneId,
     ms,
-    (now) => (started !== undefined ? runStarted(started, now) : runInNewSession(before, now)),
+    (now) => runInNewSession(before, now),
     t.agent.paneIdentity,
     t.db,
   );
@@ -571,26 +513,22 @@ async function fresh(t: DeliveryTarget, text: string, opts: DeliveryOptions): Pr
   return {
     transport: "hooks",
     ack: acked === undefined ? "unknown" : "confirmed",
-    ...counts(acked ?? started),
+    ...counts(acked),
+    // A new session counts its own turns from zero.
+    ...(acked === undefined ? {} : { runsBefore: 0 }),
   };
 }
 
-/** How often a watch reads the pane. Each read is one `murmur pane` process. */
+/** How often a watch reads the pane. Each read is one multiplexer read and one DB read. */
 const WATCH_POLL_MS = 1000;
-/** Reads in a row murmur may miss before a watch hands the agent back to polling. */
+/** Reads in a row that may fail before a watch hands the agent back to polling. */
 const WATCH_MISSES = 3;
 /**
- * How often a watch asks the multiplexer whether the pane still runs: murmur
- * may keep a dead pane's row running, and a held watch is never polled.
+ * How often a watch asks the multiplexer whether the pane still runs: a vtmux record outlives
+ * its writer and a dead pane's record may linger, and a held watch is never polled.
  */
 const WATCH_PANE_CHECK_MS = 5000;
-/**
- * A remote worker's watch reads its node every this many polls (about 5 s
- * apart, plus the exec itself): each read is an exec, several serialized ssh
- * round trips on a lease host (spec D11).
- */
-const REMOTE_WATCH_POLLS = 5;
-/** murmur's cap on a turn's text (bytes); it keeps the head, so a capped text lost its tail. */
+/** The cap on a turn's text (bytes) the Stop recorder's source applies; a capped text lost its tail. */
 const LAST_TEXT_CAP_BYTES = 64 * 1024;
 /**
  * How long a settled turn waits for text that can follow its stop
@@ -634,48 +572,28 @@ function paneObservation(agent: ObservedAgent, pane: HooksPane): ChannelObservat
   };
 }
 
-/** What the pane said while the turn past the baseline had not yet ended. */
+/**
+ * The `error` record the pane carried while the turn past the baseline had not yet ended (its
+ * time, `errorAt`): an error still the same at the end belongs to an earlier turn, a later one
+ * to this one.
+ */
 interface Witness {
-  session: string | null;
-  text: string | null;
-  error: string | null;
+  errorAt: number | null;
 }
 
-const witnessOf = (p: HooksPane): Witness => ({
-  session: p.sessionId,
-  text: p.lastText,
-  error: p.error,
-});
+const witnessOf = (p: HooksPane): Witness => ({ errorAt: p.error === null ? null : p.errorAt });
 
 /**
- * The settled turn's own text, or undefined when it cannot be told apart from
- * an earlier turn's. murmur keeps the previous text when a turn ends without
- * one (an interrupt, a failure). It names the run that wrote it
- * (`last_text_run`), so the text counts when that run is the settled turn's,
- * however late the watch first read it and whatever an earlier turn wrote.
- * An older murmur names none: then the text counts only when it changed since
- * a read (`witness`) taken before the turn ended, in its session; or, in a
- * session the watch never saw unsettled, when that session's one turn wrote
- * it (a new session starts with no text), and a watch that first reads the
- * turn already over or a text equal to the previous turn's gives none. An
- * `idle?` turn (an interrupt mu wrote) gives none either way: a CLOSE block
- * that cannot be tied to its turn is never applied.
+ * The settled turn's own text, or undefined when it cannot be told apart from an
+ * earlier turn's. The recorder keeps the previous text when a turn ends without
+ * one (an interrupt, a failure) and names the turn that wrote it
+ * (`lastTextRun`), so the text counts when that turn is the settled one.
  */
-function ownText(
-  pane: HooksPane,
-  witness: Witness | undefined,
-  session: string | null,
-): string | undefined {
-  if (!pane.confirmed || pane.lastText === null) return undefined;
-  if (pane.lastTextRun !== undefined) {
-    return pane.lastTextRun !== null && pane.lastTextRun === pane.runCount
-      ? pane.lastText
-      : undefined;
+function ownText(pane: HooksPane): string | undefined {
+  if (pane.lastText === null || pane.lastTextRun === undefined || pane.lastTextRun === null) {
+    return undefined;
   }
-  if (witness !== undefined && witness.session === pane.sessionId) {
-    return pane.lastText !== witness.text ? pane.lastText : undefined;
-  }
-  return pane.sessionId !== session && settledRuns(pane) === 1 ? pane.lastText : undefined;
+  return pane.lastTextRun === pane.runCount ? pane.lastText : undefined;
 }
 
 /**
@@ -686,12 +604,12 @@ function settledObservation(
   agent: ObservedAgent,
   pane: HooksPane,
   witness: Witness | undefined,
-  session: string | null,
+  /** False for a failed turn: it settled no Stop, so the text on record is an earlier turn's. */
+  withText = true,
 ): ChannelObservation {
-  const text = ownText(pane, witness, session);
+  const text = withText ? ownText(pane) : undefined;
   const error =
-    pane.error !== null &&
-    (witness === undefined || witness.session !== pane.sessionId || pane.error !== witness.error)
+    pane.error !== null && (witness === undefined || witness.errorAt !== pane.errorAt)
       ? pane.error
       : undefined;
   return {
@@ -705,7 +623,7 @@ function settledObservation(
   };
 }
 
-/** The agent as a watch reports it when murmur's pane says nothing about its turn. */
+/** The agent as a watch reports it when the pane says nothing about its turn. */
 function lostObservation(
   agent: ObservedAgent,
   reason?: string,
@@ -726,17 +644,17 @@ function lostObservation(
 
 /**
  * Watch the agent's current or next turn end past `afterRuns` (spec D4
- * `settle`): poll `murmur pane` until a turn past it has stopped, a dialog
- * opens (returned unsettled, `needs_permission`), or the agent leaves
- * murmur's view (returned `unknown`: the caller polls), or its pane is gone
- * (dead: murmur may keep a dead pane's row, so the multiplexer is asked every
- * few seconds). Without `afterRuns`
- * the baseline is the turns settled now, so a running turn's end counts. A
- * new session (a fresh command) counts its own turns from zero; `inc` pins
- * the session, and another one rejects with AgentRestartedError. undefined:
- * murmur has no run count for the pane, so the caller polls; a remote
- * worker's pane with no row yet is watched until its node reports one
- * (awaitRow). `signal` ends the watch `unknown`, never settled.
+ * `settle`): poll the pane until a turn past it has stopped, a dialog
+ * opens (returned unsettled, `needs_permission`), or the pane stops answering
+ * (returned `unknown` with the reason: the caller polls), or its pane is gone
+ * (dead: a record may outlive its pane, so the multiplexer is asked every few
+ * seconds). Without `afterRuns` the baseline is the turns settled now, so a
+ * running turn's end counts. A new session (a fresh command) counts its own
+ * turns from zero; `inc` pins the session, and another one rejects with
+ * AgentRestartedError. undefined: no OSC record for the pane (or mu's database
+ * cannot be read), so the caller polls. A remote worker is refused with its
+ * read's reason (it has no OSC read here yet), never watched on a local pane
+ * that cannot tell its turns. `signal` ends the watch `unknown`, never settled.
  */
 async function watchHooks(
   t: ChannelTarget,
@@ -744,105 +662,41 @@ async function watchHooks(
   opts: { afterRuns?: number; inc?: string },
 ): Promise<ChannelWatch | undefined> {
   const { agent, remote } = t;
-  // A remote worker's events reach the local inbox only by a read of its node;
-  // a failed read is retried on the next round, never a reason to give the
-  // agent up. The local pane read before it is what the relayed turns found
-  // (ownText's witness); a pane with no row then had seen no session, so a
-  // session the read brings in is new to the watch (ownText's new-session rule).
-  const before =
-    remote !== undefined ? await readHooksPane(agent.paneId, agent.paneIdentity, t.db) : undefined;
-  await remote?.read();
+  if (remote !== undefined) {
+    const read = await remote.read();
+    if (!read.ok) {
+      const refused = lostObservation(agent, unread(read));
+      return { initial: refused, settled: Promise.resolve(refused) };
+    }
+  }
   const first = await readHooksPane(agent.paneId, agent.paneIdentity, t.db);
   if (first === undefined) return undefined;
-  if (settledRuns(first) === undefined) {
-    return remote === undefined ? undefined : awaitRow(t, remote, signal, opts);
-  }
-  const unseen = before !== undefined && settledRuns(before) === undefined;
-  return follow(t, signal, opts, first, before, unseen ? null : first.sessionId);
+  return follow(t, signal, opts, first);
 }
 
 /**
- * A remote worker whose local pane has no row yet: just spawned, its harness
- * not yet started, or its node not read yet (no admission slot, an ssh
- * hiccup). Poll the pane, reading the node every few polls, until a row
- * appears, then watch from it (`follow`, the session new to the watch).
- * Reported busy meanwhile; `afterRuns` stands as given, and without one the
- * baseline is fixed at the first row (so a turn the node ran before mu could
- * read it never counts as this one).
- */
-function awaitRow(
-  t: ChannelTarget,
-  remote: RemoteReader,
-  signal: AbortSignal,
-  opts: { afterRuns?: number; inc?: string },
-): ChannelWatch {
-  const { agent } = t;
-  const settled = (async (): Promise<ChannelObservation> => {
-    let misses = 0;
-    let polls = 0;
-    let checkedAt = Date.now();
-    for (;;) {
-      await sleep(WATCH_POLL_MS);
-      await yieldTurn();
-      if (signal.aborted) return lostObservation(agent);
-      if (Date.now() - checkedAt >= WATCH_PANE_CHECK_MS) {
-        checkedAt = Date.now();
-        const up = await jobUp({
-          kind: "pane",
-          viewPaneId: agent.paneId,
-          ...(agent.paneIdentity !== undefined ? { paneIdentity: agent.paneIdentity } : {}),
-        });
-        if (isJobGone(up)) return lostObservation(agent, "the pane is gone", up);
-      }
-      polls += 1;
-      if (polls % REMOTE_WATCH_POLLS === 0) {
-        await remote.read();
-        if (signal.aborted) return lostObservation(agent);
-      }
-      const pane = await readHooksPane(agent.paneId, agent.paneIdentity, t.db);
-      if (pane === undefined) {
-        misses += 1;
-        if (misses >= WATCH_MISSES) return lostObservation(agent, "murmur pane did not answer");
-        continue;
-      }
-      misses = 0;
-      if (settledRuns(pane) === undefined) continue;
-      return await follow(t, signal, opts, pane, undefined, null).settled;
-    }
-  })();
-  return {
-    initial: lostObservation(agent, "its node has reported no session yet", "busy"),
-    ...(opts.afterRuns !== undefined ? { afterRuns: opts.afterRuns } : {}),
-    settled,
-  };
-}
-
-/**
- * The watch from its first pane read that has a run count. `textSession` is
- * the session the watch saw first, for ownText: null when the turns arrived in
- * a session the watch never saw (a remote worker's first read).
+ * Follow a pane past `afterRuns` from its first read. `opts.afterRuns`, else
+ * the turns settled now (0 for a pane with an OSC record and no turn row: a
+ * new session's baseline). A turn is past it when its session's settled count
+ * exceeds it; in another session than the first read's (a fresh command, or
+ * the first Stop of a harness whose session reports with it), when it has
+ * settled one.
  */
 function follow(
   t: ChannelTarget,
   signal: AbortSignal,
   opts: { afterRuns?: number; inc?: string },
   first: HooksPane,
-  before: HooksPane | undefined,
-  textSession: string | null,
 ): ChannelWatch & { afterRuns: number } {
-  const { agent, remote } = t;
+  const { agent } = t;
   const afterRuns = opts.afterRuns ?? settledRuns(first) ?? 0;
   const session = first.sessionId;
   const past = (p: HooksPane): boolean => {
     const runs = settledRuns(p) ?? -1;
     return p.sessionId === session ? runs > afterRuns : runs >= 1;
   };
-  // Updated on every read before the turn ends: what an earlier turn left (ownText).
-  let witness = !past(first)
-    ? witnessOf(first)
-    : before !== undefined && before.sessionId === session && !past(before)
-      ? witnessOf(before)
-      : undefined;
+  // Updated on every read before the turn ends: the error an earlier turn left.
+  let witness: Witness | undefined = !past(first) ? witnessOf(first) : undefined;
   const row = rowOf(agent);
   const lost = (reason?: string, status: "unknown" | JobGone = "unknown"): ChannelObservation =>
     lostObservation(agent, reason, status);
@@ -855,30 +709,37 @@ function follow(
       : paneObservation(agent, first);
   const settled = (async (): Promise<ChannelObservation> => {
     let pane: HooksPane | undefined = first;
+    let why: string | undefined;
     let misses = 0;
     let checkedAt = Date.now();
-    let polls = 0;
     for (;;) {
       if (signal.aborted) return lost();
       if (pane === undefined) {
         misses += 1;
-        if (misses >= WATCH_MISSES) return lost("murmur pane did not answer");
+        if (misses >= WATCH_MISSES) return lost(why ?? NO_RECORD);
       } else {
         misses = 0;
         if (opts.inc !== undefined && pane.sessionId !== null && pane.sessionId !== opts.inc) {
           throw restarted(pane.sessionId);
         }
-        if (pane.activity === null) return lost("murmur has no harness row for the pane");
         if (pane.blocked !== null && pane.activity === "running") {
           return paneObservation(agent, pane);
         }
+        // A failed turn records no Stop: its `error` record, newer than the one the baseline
+        // read carried, ends the turn as a Stop does (with the error, and no text of its own).
+        const failed =
+          pane.error !== null && pane.errorAt !== null && pane.errorAt !== witness?.errorAt;
+        if (pane.activity === "stopped" && failed && !past(pane)) {
+          return settledObservation(agent, pane, witness, false);
+        }
         if (pane.activity === "stopped" && past(pane)) {
           const late =
-            row?.textFollowsStop === true
-              ? await lateText(t, pane, witness, textSession, remote)
+            row?.textFollowsStop === true && ownText(pane) === undefined
+              ? await lateText(t, pane)
               : undefined;
-          return settledObservation(agent, late ?? pane, witness, textSession);
+          return settledObservation(agent, late ?? pane, witness);
         }
+        // A pane with a record and no turn yet (activity null) is a turn not begun: keep reading.
         if (!past(pane)) witness = witnessOf(pane);
       }
       await sleep(WATCH_POLL_MS);
@@ -894,12 +755,9 @@ function follow(
         });
         if (isJobGone(up)) return lost("the pane is gone", up);
       }
-      polls += 1;
-      if (remote !== undefined && polls % REMOTE_WATCH_POLLS === 0) {
-        await remote.read();
-        if (signal.aborted) return lost();
-      }
-      pane = await readHooksPane(agent.paneId, agent.paneIdentity, t.db);
+      const read = await readHooksPaneResult(agent.paneId, agent.paneIdentity, t.db);
+      pane = read.pane;
+      why = read.why;
     }
   })();
   return { initial, afterRuns, settled };
@@ -907,36 +765,18 @@ function follow(
 
 /**
  * A settled turn whose text can follow its stop (cursor-agent) and has none
- * yet, where a text would count (ownText): read the pane for up to
- * LATE_TEXT_MS until the text lands, while that turn is still the last.
- * murmur clears the text at a named turn's stop (and names that turn's run as
- * the text's), so a turn that ended any other way (an interrupt, a failure)
- * keeps an earlier text and is not waited for. undefined: no text came, or
- * another turn started.
+ * of its own yet: read the pane for up to LATE_TEXT_MS until the recorder
+ * names this turn as the text's, while that turn is still the last. A turn
+ * that ended any other way (an interrupt, a failure) keeps an earlier text
+ * and waits out the window. undefined: no text came, or another turn started.
  */
-async function lateText(
-  t: ChannelTarget,
-  pane: HooksPane,
-  witness: Witness | undefined,
-  session: string | null,
-  remote?: RemoteReader,
-): Promise<HooksPane | undefined> {
-  if (!pane.confirmed || pane.lastText !== null) return undefined;
-  const named = pane.lastTextRun !== undefined;
-  const counts = named
-    ? pane.lastTextRun === pane.runCount
-    : witness?.session === pane.sessionId ||
-      (pane.sessionId !== session && settledRuns(pane) === 1);
-  if (!counts) return undefined;
-  // A remote worker's late text is on its node: one more read brings it in.
-  await remote?.read();
+async function lateText(t: ChannelTarget, pane: HooksPane): Promise<HooksPane | undefined> {
   return await pollPane(
     t.agent.paneId,
     LATE_TEXT_MS,
     (p) =>
       p !== undefined &&
-      p.lastText !== null &&
-      (!named || p.lastTextRun === pane.runCount) &&
+      ownText(p) !== undefined &&
       p.activity === "stopped" &&
       p.sessionId === pane.sessionId &&
       p.runCount === pane.runCount,
@@ -966,12 +806,74 @@ async function hooksLastRun(
   }
 }
 
+/**
+ * The channel's own batched state read: each agent's pane, as the gate reads it (the
+ * OSC 7501 record joined with the turn row, a dead harness's stale record `unknown`, only a
+ * permission dialog blocked), not the shared pane read that knows neither. A pane it
+ * cannot read is `unknown` with the reason. `alive` is the job's word (compose).
+ */
+async function readHooksTurns(
+  agents: readonly StateAgentRef[],
+  opts: ChannelReadOptions,
+): Promise<Map<string, ChannelReading>> {
+  const out = new Map<string, ChannelReading>();
+  let source: ChannelReading["source"] = "none";
+  try {
+    source = (await activeMux()).name;
+  } catch {
+    // the per-agent reads below say why
+  }
+  await Promise.all(
+    agents.map(async (a) => {
+      const key = agentKey(a);
+      if (opts.livenessOnly?.has(key) === true) {
+        out.set(key, {
+          state: "unknown",
+          source: "none",
+          since: null,
+          reason: "state read elsewhere",
+        });
+        return;
+      }
+      const { pane, why } = await readHooksPaneResult(a.paneId, a.paneIdentity ?? null, opts.db);
+      out.set(key, readingOfPane(pane, why, source));
+    }),
+  );
+  return out;
+}
+
+function readingOfPane(
+  pane: HooksPane | undefined,
+  why: string | undefined,
+  source: ChannelReading["source"],
+): ChannelReading {
+  const unknown = (reason: string): ChannelReading => ({
+    state: "unknown",
+    source,
+    since: null,
+    reason,
+  });
+  // No record: the pane may be gone, so its liveness is the view's.
+  if (pane === undefined) return { ...unknown(why ?? NO_RECORD), unanswered: true };
+  if (pane.attention.includes("crashed")) return unknown("its harness crashed");
+  if (pane.activity === null) {
+    return unknown("no turn yet: its harness reports a session with its first prompt");
+  }
+  const state =
+    pane.blocked !== null && pane.activity === "running"
+      ? "needs_permission"
+      : pane.activity === "running"
+        ? "busy"
+        : "needs_input";
+  return { state, source, since: pane.updatedAt };
+}
+
 /** The hooks channel's row of the D9 matrix. */
 const HOOKS_CAPS: ChannelCaps = {
   fence: "none",
   receipt: "acknowledged",
   steer: "none",
-  interrupt: "unconfirmed",
+  interrupt: "exact",
   fresh: "in-place",
   answer: true,
   command: true,
@@ -1017,11 +919,7 @@ function describeHooksSend(sent: SendResult, o: { fresh?: boolean }): string {
 }
 
 function describeHooksInterrupt(r: InterruptResult): string {
-  const what = !r.wasBusy
-    ? "it was idle"
-    : r.stopped === "unconfirmed"
-      ? "interrupted a busy run, unconfirmed: idle?"
-      : "interrupted a busy run";
+  const what = r.wasBusy ? "interrupted a busy run" : "it was idle";
   const run = r.runCount !== undefined ? `: run ${r.runCount}` : "";
   const how = r.ack === "sent" ? "sent: the next wait confirms it" : `confirmed${run}`;
   return `via hooks, ${what}, ${how}`;
@@ -1034,7 +932,7 @@ const hooksImpl: ChannelImpl = {
   sendRun: hooksSendRun,
   describeSend: describeHooksSend,
   describeInterrupt: describeHooksInterrupt,
-  readTurns: "base",
+  readTurns: readHooksTurns,
   watch: watchHooks,
   // D4: settled turns and `session_id` stand in for pi's runs and incarnation.
   // A remote worker's baseline is the local count, not a fresh read of its node:
@@ -1083,7 +981,7 @@ const hooksImpl: ChannelImpl = {
   answer: async (t, keys, opts) => {
     const { name, workstreamName, paneId } = t.agent;
     const remote = await readRemote(t);
-    if (remote !== undefined && !remote.ok && opts.force !== true) {
+    if (remote !== undefined && !remote.ok) {
       throw new AgentSendGateError(name, workstreamName, "unknown", unread(remote));
     }
     const before = await readHooksPane(paneId, t.agent.paneIdentity, t.db);
@@ -1093,33 +991,10 @@ const hooksImpl: ChannelImpl = {
     }
     const mux = await activeMux();
     if (!mux.sendKeys) throw new AgentAnswerUnsupportedError(name, workstreamName, "hooks");
-    if (t.remote !== undefined) {
-      // D11: no poll for the next event. mu records `continued` on the node
-      // BEFORE the keys, so the dialog stops reading pending and every event
-      // the answer causes lands after it; the next read relays them. (Written
-      // after, it could land after the turn the answer let finish, and read
-      // that turn as running.) As locally, `mu agent answer` clears the dialog
-      // whatever the keys did with it; keys that never reached the pane put it
-      // back.
-      const session = before?.sessionId != null ? { session_id: before.sessionId } : {};
-      if (blocked) {
-        const w = await t.remote.read({ write: { event: "continued", ...session } });
-        if (!w.ok) throw new AgentSendGateError(name, workstreamName, "unknown", unread(w));
-      }
-      try {
-        await typeKeys(mux.sendKeys, rowRef(mux, paneId, t.agent.paneIdentity), keys);
-      } catch (e) {
-        if (blocked) {
-          await t.remote.read({
-            write: { event: "permission_requested", message: before.blocked ?? "", ...session },
-          });
-        }
-        throw e;
-      }
-      return { transport: "hooks", keys, ack: "unknown" };
-    }
     await typeKeys(mux.sendKeys, rowRef(mux, paneId, t.agent.paneIdentity), keys);
-    // D4: confirmed by the next event (the dialog closing, or the turn moving on).
+    // D4: confirmed by the next event (the dialog closing, or the turn moving on): the harness's
+    // own record changes. mu writes nothing of its own to clear a dialog that stays; an answer
+    // that leaves the record unchanged within MU_SEND_ACK_MS is `unknown`.
     const next = await pollPane(
       paneId,
       sendAckMs(),
@@ -1127,16 +1002,6 @@ const hooksImpl: ChannelImpl = {
       t.agent.paneIdentity,
       t.db,
     );
-    // The vocabulary: `blocked` clears on the next event or on `mu agent answer`.
-    // With no harness event yet (a long tool call hooks nothing), mu writes
-    // `continued`, so murmur stops reading the answered dialog as pending and
-    // sends are no longer refused as blocked. An event that did arrive cleared it.
-    if (blocked && next === undefined) {
-      await writeMuEvent(paneId, {
-        event: "continued",
-        ...(before.sessionId !== null ? { session_id: before.sessionId } : {}),
-      });
-    }
     return { transport: "hooks", keys, ack: next === undefined ? "unknown" : "confirmed" };
   },
 };

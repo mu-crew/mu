@@ -932,11 +932,9 @@ export async function cmdAbort(
     emitJson(result);
     return;
   }
-  // hooks: a harness that reports no interrupt (claude) reads idle? until its next event.
-  const after = result.stopped === "unconfirmed" ? "idle?" : result.after;
   console.log(
     result.aborted
-      ? `Aborted ${pc.bold(name)} ${pc.dim(`(${result.before} → ${after} in ${result.elapsedMs}ms)`)}`
+      ? `Aborted ${pc.bold(name)} ${pc.dim(`(${result.before} → ${result.after} in ${result.elapsedMs}ms)`)}`
       : `${pc.bold(name)} was ${result.before}; nothing to abort`,
   );
   if (result.stopped === "unconfirmed")
@@ -1266,7 +1264,7 @@ export function wireAgentCommands(program: Command): void {
     )
     .option(
       "--interrupt",
-      "if busy, abort the current run (pi: kills the running tool, queued messages go back to the editor; a hook harness: Escape, confirmed by its interrupt event, or idle? on claude), wait for it to settle, then send the text as a new run. Exit 5 if it does not settle; the text is then not sent",
+      "if busy, abort the current run (pi: kills the running tool, queued messages go back to the editor; a hook harness: Escape, confirmed by its own status record leaving working), wait for it to settle, then send the text as a new run. Exit 5 if it does not settle; the text is then not sent",
     )
     .option(
       "--timeout <seconds>",
@@ -1394,7 +1392,7 @@ export function wireAgentCommands(program: Command): void {
   agent
     .command("abort <name>")
     .description(
-      "Stop an agent's turn and wait for it to settle: pi over its control socket, a hook harness by Escape (claude: idle?). Idle agents are left alone. Exit 5 if still busy after --timeout. Else: `mu agent close`.",
+      "Stop an agent's turn and wait for it to settle: pi over its control socket, a hook harness by Escape. Idle agents are left alone. Exit 5 if still busy after --timeout. Else: `mu agent close`.",
     )
     .option(
       "--timeout <seconds>",

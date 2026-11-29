@@ -186,7 +186,7 @@ export const DEFAULT_EFFORT_DAYS = 1;
  *  `mu doctor` and any other consumer don't drift. Adding a new table
  *  = one new entry here AND a CREATE TABLE in CURRENT_SCHEMA. Additive
  *  machine-local tables need no version bump: an older mu ignores them
- *  (sync_fingerprints, keep_driving, checks, hook_turns). Sorted; exactly 33 entries. */
+ *  (sync_fingerprints, keep_driving, checks, hook_turns, hook_acks). Sorted; exactly 34 entries. */
 export const EXPECTED_TABLES: readonly string[] = [
   "agent_settles",
   "agents",
@@ -194,6 +194,7 @@ export const EXPECTED_TABLES: readonly string[] = [
   "checks",
   "delegate_calls",
   "effects",
+  "hook_acks",
   "hook_turns",
   "host_channels",
   "host_profiles",
@@ -317,6 +318,8 @@ export type PortableTable = (typeof PORTABLE_TABLES)[number];
  *                     blocks and whether its close nudge fired (src/hook-stop.ts).
  *    hook_turns       per pane and server, the last harness session, settled
  *                     turns, and assistant text. Rebuild cannot restore it.
+ *    hook_acks        per pane and server, the `error` record's time a retry
+ *                     acknowledged (src/hook-record.ts). Rebuild cannot restore it.
  *    agent_settles    settled runs already applied (settle replay).
  *    host_profiles    ssh-free command templates per remote host.
  *    plugins          the user's registered plugins: argv and declared seams (spec D14).
@@ -363,6 +366,7 @@ export const MACHINE_LOCAL_TABLES = [
   "carrier_jobs",
   "delegate_calls",
   "effects",
+  "hook_acks",
   "hook_turns",
   "host_channels",
   "host_profiles",
@@ -817,6 +821,19 @@ CREATE TABLE IF NOT EXISTS hook_turns (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS hook_turns_pane_identity
   ON hook_turns (pane_id, COALESCE(identity, ''));
+
+-- hook_acks: the failure a retry already answered on a pane, fenced by mux
+-- identity. Machine-local, additive at schema 14. OSC 7501 cannot be cleared
+-- by a reader, so the acknowledgement is mu's own mark: the \`error\` record's
+-- time (its state_time, ms) that the retry answered. A later error carries a later time.
+CREATE TABLE IF NOT EXISTS hook_acks (
+  pane_id TEXT NOT NULL,
+  identity TEXT,
+  error_since INTEGER NOT NULL,
+  acked_at INTEGER NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS hook_acks_pane_identity
+  ON hook_acks (pane_id, COALESCE(identity, ''));
 
 -- keep_driving: per harness session, what \`mu hook stop\` has done
 -- (machine-local; src/hook-stop.ts). empty_blocks counts the consecutive

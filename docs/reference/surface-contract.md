@@ -37,15 +37,17 @@ their guarantees:
   (an orchestrator of any harness as a managed pane, `MU_ORCHESTRATOR=1`),
   `--as <caller>` on `wait`, `state` and `next`. On the `hooks` channel
   (a local claude, codex, cursor-agent or muse pane on tmux), `agent send`
-  pastes after clearing the input line, gated on murmur's report and
-  confirmed by `run_count` (`ack`), never resent; `--steer` is refused;
+  pastes after clearing the input line, gated on the pane's OSC 7501 record
+  and confirmed by its busy flip or a rise in settled turns (`ack`), never
+  resent; `--steer` is refused;
   `mu agent answer` types a pending dialog's answer; `--interrupt` and
-  `mu agent abort` press Escape (confirmed by the harness's interrupt event,
-  else `idle?`), `--fresh` sends the harness's fresh command first, and a
-  wait settles on its `turn_stopped` with that turn's text. A task-bound
+  `mu agent abort` press Escape (confirmed when the harness's own record leaves
+  working, else exit 5), `--fresh` sends the harness's fresh command first
+  (confirmed by a settled turn in a new session), and a wait settles on a
+  settled turn with its text, or on a failed turn. A task-bound
   spawn of a `hooks` worker writes the brief file and pastes a one-line
-  pointer after `session_start`, and its replay promotes an `unknown`
-  receipt from the inbox. Spawn presets: `--model` and each harness's
+  pointer once the pane has a record, and its replay promotes an `unknown`
+  receipt on a settled turn past its baseline. Spawn presets: `--model` and each harness's
   auto-approve and trust flags. `mu agent list` shows harness and channel.
   On `ctl` (a pi agent), `mu agent model <name> <provider/id> [--effort <e>]`
   switches the running session's model and thinking level through pi's

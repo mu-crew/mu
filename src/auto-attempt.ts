@@ -370,9 +370,11 @@ export interface RetryTarget {
    * pi's process incarnation the error was read from: the send is bound to it.
    * On `hooks` (spec D17), the harness session the failed turn ran in.
    */
-  pi: string;
+  pi: string | null;
   /** pi's settled-run count of the errored run (on `hooks`, the session's settled turns). */
   errorRuns: number;
+  /** On `hooks`: when the failed turn's `error` record began. A failed turn settles no run, so this, not `errorRuns`, names it. */
+  errorAt?: number;
 }
 
 /**
@@ -416,7 +418,10 @@ export function reserveRetry(
       ) {
         return refuse("changed", `${task}: the worker is not the one its attempt delivered to`);
       }
-      if (receipt.runs === null || target.errorRuns <= receipt.runs) {
+      if (
+        target.errorAt === undefined &&
+        (receipt.runs === null || target.errorRuns <= receipt.runs)
+      ) {
         return refuse("changed", `${task}: that error was already answered`);
       }
       const row = db.prepare("SELECT status, owner_id FROM tasks WHERE id = ?").get(taskId) as {

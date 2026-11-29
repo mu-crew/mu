@@ -12,15 +12,14 @@ mu on tmux wants **vtmux >= 3.8-rc3** with `set -s vtmux-program-status on`
 (and `set -s vtmux-program-resume on` for session resume). vtmux keeps the
 OSC 7501 (program status) records that pi, Claude Code and Codex emit natively,
 and mu reads them through `paneProgram()` and its `paneStatus()` classifier,
-as it does on Rex. No murmur hooks are needed for state and the send gate; confirmed `hooks`-channel sends,
-`--fresh`, `mu wait` turn settles and `CLOSE:` blocks for non-pi harnesses
-still need murmur 2.x's hook entries (`murmur init`): murmur 3.x installs none
-and has no `murmur pane`.
+as it does on Rex. No murmur hooks are needed: `hooks`-channel state, sends, `--fresh`, `mu wait`
+turn settles and `CLOSE:` blocks for non-pi harnesses read that record plus
+the settled turns mu's own Stop hook records (`mu init`).
 
 On **vanilla tmux 3.8**, which drops both sequences, pi workers still work
 fully via the `ctl` socket (only the `mu/delegates` window-tab glyph is
-absent). Other harnesses report `state: unknown` unless you use murmur 2.x
-(`release/2.x`) hooks, or switch to vtmux or Rex. `mule` and `muzzle` are
+absent). Other harnesses report `state: unknown` unless you switch to vtmux or
+Rex. `mule` and `muzzle` are
 unaffected apart from missing 7501 glyphs on TUI jobs.
 
 On any tmux, a pi with `mu_delegate` calls still owed to it (running, queued,

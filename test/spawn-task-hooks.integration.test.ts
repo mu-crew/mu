@@ -15,10 +15,6 @@ import {
   setCommandResolverForTests,
   spawnForTask,
 } from "../src/agents.js";
-import {
-  setMurmurHookRunnerForTests,
-  setMurmurPaneRunnerForTests,
-} from "../src/channels/hooks-pane.js";
 import { type Db, openDb } from "../src/db.js";
 import { addTask } from "../src/tasks/edit.js";
 import { resetSleep, setSleepForTests } from "../src/tmux.js";
@@ -47,14 +43,12 @@ beforeEach(() => {
   db = openDb({ path: join(tmp, "mu.db") });
   ensureWorkstream(db, "auth");
   addTask(db, { localId: "t1", workstream: "auth", title: "T", impact: 50, effortDays: 1 });
-  fake = fakeHarness(tmp, "%1", "sess-1");
+  fake = fakeHarness(tmp, "%1", "sess-1", db);
   // codex starts its session with its first prompt (U0).
   fake.onSubmit = () => {
     fake.emit("session_start", { source: "startup" });
     fake.emit("prompt_submitted");
   };
-  setMurmurPaneRunnerForTests(fake.pane);
-  setMurmurHookRunnerForTests(fake.hook);
   state = freshMockState();
   const tmux = mockTmux(state).executor;
   mux = installMux("tmux", async (args) => fake.tmux(args) ?? tmux(args));
@@ -65,8 +59,6 @@ beforeEach(() => {
 afterEach(() => {
   try {
     mux.restore();
-    setMurmurPaneRunnerForTests(null);
-    setMurmurHookRunnerForTests(null);
     resetSleep();
     resetCommandResolverForTests();
     db.close();

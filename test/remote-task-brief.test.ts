@@ -35,10 +35,6 @@ import {
   spawnAutoAttempt,
   spawnForTask,
 } from "../src/agents.js";
-import {
-  setMurmurHookRunnerForTests,
-  setMurmurPaneRunnerForTests,
-} from "../src/channels/hooks-pane.js";
 import { ctlSocketPath } from "../src/ctl/path.js";
 import { encode, LineDecoder } from "../src/ctl/protocol.js";
 import { type Db, openDb } from "../src/db.js";
@@ -86,21 +82,15 @@ beforeEach(() => {
     repo: null,
     max_sessions: null,
   });
-  // The local pane is the transport: the harness runs on the node, so a paste fires
-  // nothing here but the node's own prompt_submitted.
-  fake = fakeHarness(dir, "%1", "sess-1");
+  // The local pane is the transport: the harness runs on the node, so a paste fires nothing here.
+  fake = fakeHarness(dir, "%1", "sess-1", db);
   fake.acks = false;
-  fake.onSubmit = () => node.emit("prompt_submitted");
-  setMurmurPaneRunnerForTests(fake.pane);
-  setMurmurHookRunnerForTests(fake.hook);
   const tmux = mockTmux(freshMockState()).executor;
   mux = installMux("tmux", async (args) => fake.tmux(args) ?? tmux(args));
 });
 
 afterEach(() => {
   mux.restore();
-  setMurmurPaneRunnerForTests(null);
-  setMurmurHookRunnerForTests(null);
   resetSleep();
   resetCommandResolverForTests();
   db.close();
@@ -125,8 +115,7 @@ const remoteBrief = () => join(remoteCwd, ".mu", briefFileName("worker-1", "manu
 const briefExecs = () => node.execCalls().filter((c) => c.includes("MU_BRIEF"));
 
 describe("a remote hooks worker's task brief (spec D17)", () => {
-  it("reads the node for its session, writes the brief file there through exec, pastes one pointer", async () => {
-    node.emit("session_start", { source: "startup" });
+  it("writes the brief file on the node through exec, pastes one pointer; the node's state is not read", async () => {
     const out = await spawnForTask(db, req());
     expect(out).toMatchObject({ state: "sent", replay: false, brief: "recorded" });
     expect(readFileSync(remoteBrief(), "utf8")).toBe(TEXT);
@@ -135,30 +124,13 @@ describe("a remote hooks worker's task brief (spec D17)", () => {
     expect(briefExecs()).toHaveLength(1);
     expect(fake.submitted).toEqual([briefPointer(remoteBrief())]);
     const rec = getReceipt(db, taskIdFor(db, "t1", "auth") ?? 0, "manual:t1");
-    expect(rec).toMatchObject({ state: "sent", transport: "hooks", incarnation: "sess-1" });
+    // A remote hooks worker's state read is not built (u6): no session, no baseline, ack `sent`.
+    expect(rec).toMatchObject({ state: "sent", transport: "hooks", incarnation: null });
+    expect(node.execCalls().filter((c) => c.includes("murmur"))).toEqual([]);
     expect(getAgent(db, "worker-1", "auth")).toMatchObject({ channel: "hooks", host: "dev" });
     expect(getTask(db, "t1", "auth")?.ownerName).toBe("worker-1");
     const notes = selectTaskNotes(db, "t1", { workstream: "auth" }).notes;
     expect(notes.filter((n) => n.kind === "brief").map((n) => n.content)).toEqual([TEXT]);
-  });
-
-  it("a claude worker whose node reports no session yet is read again until it does, then briefed", async () => {
-    // The harness starts on the node only after mu's first read of it.
-    let localReads = 0;
-    setMurmurPaneRunnerForTests(async (pane) => {
-      localReads += 1;
-      if (localReads === 1) node.emit("session_start", { source: "startup" });
-      return fake.pane(pane);
-    });
-    const out = await spawnForTask(db, req());
-    expect(out.state).toBe("sent");
-    const calls = node.execCalls();
-    const firstBrief = calls.findIndex((c) => c.includes("MU_BRIEF"));
-    // Two readiness reads of the node (the second relays the session), then the file.
-    expect(
-      calls.slice(0, firstBrief).filter((c) => c.includes("murmur pane --remote")),
-    ).toHaveLength(2);
-    expect(out.receipt).toMatchObject({ incarnation: "sess-1", runs: 0 });
   });
 
   it("a brief over 96 KB fails with the typed error before anything is spawned, sent or run on the host", async () => {
@@ -172,7 +144,6 @@ describe("a remote hooks worker's task brief (spec D17)", () => {
   });
 
   it("an executor attempt with an oversized brief fails inside the attempt before its spawn: receipt failed, nothing run", async () => {
-    node.emit("session_start", { source: "startup" });
     const big = "x".repeat(97 * 1024);
     const taskId = taskIdFor(db, "t1", "auth") ?? 0;
     reserveReceipt(db, {
@@ -257,7 +228,6 @@ describe("a remote claude worker and a remote pi worker on one host (spec D17)",
       return res;
     });
     try {
-      node.emit("session_start", { source: "startup" });
       const claude = await spawnForTask(db, req());
       expect(claude.state).toBe("sent");
       expect(readFileSync(remoteBrief(), "utf8")).toBe(TEXT);

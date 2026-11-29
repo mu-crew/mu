@@ -10,18 +10,18 @@ on remote hosts. Each worker's harness and channel are on its agents row
   so send, steer, abort, wait and the final text are exact, and pi delegates
   through `mu_delegate`.
 - **claude, codex, cursor-agent and muse** on tmux are on the `hooks`
-  channel: mu pastes into the pane and reads the harness's own hook events
-  through murmur. That is close to pi, but not equal: no mid-turn steer, a
-  send confirmed by the turn count rather than exactly, and no
+  channel: mu pastes into the pane and reads the harness's own OSC 7501
+  record plus the settled turns its Stop hook records (`mu init`). That is
+  close to pi, but not equal: no mid-turn steer, a send confirmed by the
+  record or the turn count rather than exactly, and no
   `mu_delegate` (their own subagents check, recorded by mu).
 
 On **vtmux >= 3.8-rc3** (`set -s vtmux-program-status on`) mu reads the
-harness's own OSC 7501 report natively, so state and the send gate need no
-`murmur init` hook entries there. Confirmed sends, `--fresh`, `mu wait` turn
-settles and `CLOSE:` blocks still need murmur 2.x's hook entries (murmur 3.x
-installs none and has no `murmur pane`). On **vanilla tmux 3.8**, which drops OSC 7501, they are
-needed for everything: use murmur 2.x (branch `release/2.x`), or switch to vtmux or Rex. Without
-either, non-pi harnesses are `state: unknown`.
+harness's own OSC 7501 report natively, so state and the send gate need
+no hook entries there. Settled turns (confirmed sends' turn rise, `mu wait`
+settles, `CLOSE:` blocks) come from mu's own Stop hook (`mu init`). On
+**vanilla tmux 3.8**, which drops OSC 7501, non-pi harnesses are
+`state: unknown`: switch to vtmux or Rex.
 
 This page sets each one up, then says what changes when one is a worker or
 the orchestrator.
@@ -31,8 +31,7 @@ the orchestrator.
 Run these once per machine, and again after upgrading:
 
 ```bash
-npm i -g @mu-crew/murmur@2 && murmur init   # optional, murmur 2.x only: its `murmur hook <harness>` entries (hook state); 3.x writes none
-mu init       # mu's Stop hook entry, skill and prompt skills
+mu init       # mu's Stop hook entry (the turn record), skill and prompt skills
 muzzle init   # optional: queue heavy shell calls (muzzle's own hook entries)
 mu doctor
 ```
@@ -92,7 +91,7 @@ provider, key or proxy for it.
 | `--cli` | `claude` | `codex` | `cursor-agent` | `muse` |
 | hook config the `init`s write | `~/.claude/settings.json` | `~/.codex/hooks.json` | `~/.cursor/hooks.json` | `hooks` in `~/.config/muse/settings.json` |
 | keeps driving by | `mu hook stop` | `mu hook stop` | `mu hook stop` | the skill's rule |
-| interrupt confirmed | no: reads `idle?` | yes | yes | yes |
+| interrupt confirmed | yes | yes | yes | yes |
 | fresh command | `/clear` | `/new` | `/new-chat` | `/new` |
 | worker preset | `--permission-mode acceptEdits` | `--dangerously-bypass-approvals-and-sandbox` (see Codex below) | `--sandbox enabled` | `--approval-mode never` |
 | a worktree mu made | inherits the repo's trust | `-c 'projects={"<path>"={trust_level="trusted"}}'` | `--trust` | `--trust-workspace` |
@@ -109,9 +108,6 @@ own. codex gets none: it has no verified way to keep a skill from its model.
 
 ### Claude Code
 
-- An interrupt fires no hook, so mu records it itself: the agent reads
-  `idle?` until its next event. A send to `idle?` is allowed; if the Escape
-  only closed an overlay, that send reports `ack: unknown`.
 - Its subagents fire `SubagentStop`, not `Stop`, so they change no state.
 - A worktree of a repo you trusted needs no flag.
 - museum backs up its transcripts (`~/.claude/projects/`).
@@ -181,13 +177,13 @@ own. codex gets none: it has no verified way to keep a skill from its model.
 ## Run one as a worker
 
 On tmux, a local `hooks` worker gets a paste: `agent send` clears its input
-line, pastes, and is confirmed when the harness's `run_count` rises. It is
+line, pastes, and is confirmed when the pane's record flips busy or its settled turns rise. It is
 refused while the agent waits on a permission dialog (answer it:
 `mu agent answer worker-1 1 -w auth`) and, without `--force`, while a turn
 runs or its state is unknown; an unconfirmed send reports `ack: unknown` and
 is never resent. A live codex or muse pane before its first prompt reports no
 session yet: mu's first send to it since spawn passes without `--force` (also
-`spawn --send`) when its murmur hooks are installed, confirmed by run 1. `--steer` is refused. `--interrupt` and `mu agent abort`
+`spawn --send`), confirmed by its first busy flip or settled turn. `--steer` is refused. `--interrupt` and `mu agent abort`
 press Escape. `--fresh` sends the harness's fresh command and then the text.
 A wait on the agent settles when the turn's stop hook fires, with that turn's
 final text, and a `CLOSE:` block in it closes the task. On a local claude or
@@ -195,17 +191,18 @@ codex worker with `mu init`'s Stop entry, that entry closes it as the turn
 ends (their Stop payload carries the final text), and the wait reads it as
 already applied: one event, not two. cursor-agent's text arrives after its
 stop, so a wait applies its block. Any wait knows the
-text, even one started after the turn ended. With a murmur older than
-`last_text_run`, only a wait that was watching before the turn ended knows it
-(start it with `send --wait`).
+text, even one started after the turn ended. A failed turn (an `error`
+record, no Stop) settles a wait with the error and no text.
 
 `spawn --task` hands it the brief. The worker starts with no prompt; mu
-waits for its `session_start` (claude and cursor-agent report one as they
-start; codex and muse only with their first prompt), writes the brief to
+waits for the pane's OSC 7501 record (no session id is needed: the Stop
+hook names the session only after the first turn, so the receipt's session
+and run count may be empty), writes the brief to
 `.mu/brief-<agent>-<attempt>.md` in its cwd (`.mu/.gitignore` keeps the
 worktree clean), and pastes one line telling it to read that file. An
 unconfirmed paste leaves the attempt `unknown`; a replay of the same command
-reads the inbox and reports it `sent` once the worker's run shows. The
+reads the pane and reports it `sent` once a turn has settled past the
+baseline. The
 worker, local or remote, gets its row's preset unless its command already
 picks an approval or sandbox mode, and a `--worktree` spawn adds the trust
 flag. Any CLI outside
@@ -291,8 +288,8 @@ inside an agent, because every pane would inherit that agent's sandbox.
 
 If a pi build cannot load murmur's store or a native module, spawn it with
 `MU_PI_CHANNEL=hooks` set (local, on tmux). Its row records `hooks`, so mu
-drives it like the harnesses above, and murmur 2.x's pi extension writes inbox
-events instead of opening its store. mu's pi extension still serves ctl for
+drives it like the harnesses above: state from its own OSC 7501 record and the
+turn record. mu's pi extension still serves ctl for
 the spawn handshake, delegates and `mu doctor`. It does not help a build that
 loads no extensions. Unset, pi stays on ctl.
 
@@ -302,7 +299,8 @@ brief file and a pasted pointer.
 ## On a remote host
 
 A remote claude, codex, cursor-agent or muse worker is on `hooks` too, with a
-remote key: run murmur 2.x's `murmur init` on the host, and see
+remote key. mu has no state read of a remote hooks worker on this build (it
+fails with a reason until the remote design lands); see
 [Run a worker on another machine](remote.md#a-claude-codex-cursor-agent-or-muse-worker).
 
 ## With no multiplexer

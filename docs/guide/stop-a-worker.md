@@ -25,16 +25,11 @@ keeps the session and its context. It works for remote agents too.
 On tmux these are on the `hooks` channel, and `mu agent abort` presses
 Escape in the pane. The session and its context stay.
 
-- codex and muse confirm the stop with their own interrupt event,
-  cursor-agent with an aborted `stop`. None within `--timeout` is exit 5.
-- claude reports no interrupt, so mu records one: the agent reads `idle?`
-  until its next event, and the result says `stopped: unconfirmed`. A send
-  to `idle?` is allowed; if the Escape only closed an overlay, that send
-  reports `ack: unknown`.
+- Every harness confirms the stop itself: its OSC 7501 record leaves
+  `working`. None within `--timeout` is exit 5.
 - A stopped agent gets no key (exit 0).
-- A remote codex, muse or cursor-agent whose own interrupt has reached its
-  host reads `stopped: confirmed`. Otherwise mu records the interrupt on the
-  host through the profile's `--exec` (`idle?`).
+- A remote hooks worker's state is not read on this build, so its abort
+  refuses with that reason.
 - A turn ended by an abort carries no final text, so no `CLOSE:` block from
   it is applied.
 

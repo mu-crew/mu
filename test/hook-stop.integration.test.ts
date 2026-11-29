@@ -4,21 +4,18 @@
 // mu's own anchor wrapper (src/anchors.ts), so its pid carries an anchor in a
 // temp HOME exactly as a mu pane's harness does, and it runs the hook entry the
 // way a harness runs one: `sh -c '<entry>'` with the Stop payload on stdin,
-// reading the block answer from stdout. A `murmur` on PATH records the
-// `continued` events and answers `murmur pane` from a file. The consuming wait
-// is the real `mu wait --as`.
+// reading the block answer from stdout. The consuming wait is the real
+// `mu wait --as`.
 //
 // Needs dist/ (npm run build). DB-only: no mux opens.
 
 import { type ChildProcess, spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
-  chmodSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
-  readFileSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -45,16 +42,6 @@ const FAKE_HARNESS = `import { execFileSync } from "node:child_process";
 const cmd = process.argv[2] === "nest" ? process.env.FAKE_NEST_CMD : process.env.FAKE_HOOK_CMD;
 const input = process.argv[2] === "nest" ? "" : process.env.FAKE_PAYLOAD;
 process.stdout.write(execFileSync("/bin/sh", ["-c", cmd], { input, encoding: "utf8" }));
-`;
-const FAKE_MURMUR = `#!/bin/sh
-if [ "$1" = pane ]; then
-  [ -n "$MURMUR_PANE_JSON" ] || exit 1
-  cat "$MURMUR_PANE_JSON"
-  exit 0
-fi
-printf '%s|' "$*" >> "$MURMUR_LOG"
-cat >> "$MURMUR_LOG"
-printf '\\n' >> "$MURMUR_LOG"
 `;
 
 let dir: string;
@@ -98,7 +85,6 @@ function baseEnv(extra: Record<string, string> = {}): NodeJS.ProcessEnv {
     MU_DB_PATH: dbPath,
     MU_STATE_DIR: dir,
     MU_SYNC_DIR: "",
-    MURMUR_LOG: join(dir, "murmur.log"),
     ...extra,
   };
 }
@@ -179,17 +165,6 @@ function resultIn(reason: string): { firing?: { kind?: string; ref?: string } } 
   };
 }
 
-/** The `continued` events the fake murmur recorded, as `<args>|<stdin>` lines. */
-function murmurLines(): string[] {
-  try {
-    return readFileSync(join(dir, "murmur.log"), "utf8")
-      .split("\n")
-      .filter((l) => l !== "");
-  } catch {
-    return [];
-  }
-}
-
 function marks(caller: string): string[] {
   const hash = createHash("sha256").update(caller).digest("hex").slice(0, 16);
   try {
@@ -214,8 +189,6 @@ beforeEach(() => {
   // node under the harnesses' names: the hook's walk matches argv, never the binary.
   symlinkSync(process.execPath, join(bin, "claude"));
   symlinkSync(process.execPath, join(bin, "pi"));
-  writeFileSync(join(bin, "murmur"), FAKE_MURMUR);
-  chmodSync(join(bin, "murmur"), 0o755);
   script = join(dir, "fake-harness.mjs");
   writeFileSync(script, FAKE_HARNESS);
   dbPath = join(dir, "mu.db");
@@ -261,16 +234,6 @@ describe.skipIf(!built)("mu hook stop under a fake claude", () => {
     const third = await fireStop(ORCH, { session_id: "s1", stop_hook_active: true });
     expect(third.code).toBe(0);
     expect(third.stdout.trim()).toBe("");
-    // Each block recorded `continued` for the pane; the allow recorded nothing.
-    const lines = murmurLines();
-    expect(lines).toHaveLength(2);
-    for (const l of lines) {
-      expect(l).toContain("hook mu --pane %42|");
-      expect(JSON.parse(l.slice(l.indexOf("|") + 1))).toEqual({
-        event: "continued",
-        session_id: "s1",
-      });
-    }
   });
 
   // a7_ready_engine (flipped from the a7_wait_drain_rca_2 characterisation, which took two blocks):
@@ -304,7 +267,6 @@ describe.skipIf(!built)("mu hook stop under a fake claude", () => {
     const r = await fireStop(ORCH, { session_id: "s1", stop_hook_active: false });
     expect(r.code).toBe(0);
     expect(r.stdout.trim()).toBe("");
-    expect(murmurLines()).toEqual([]);
     // The background wait still gets the event.
     close("t1");
     const out = await bg.done;
@@ -326,7 +288,6 @@ describe.skipIf(!built)("mu hook stop under a fake claude", () => {
     expect(b2?.reason).toContain("2 of 2");
     const r3 = await fireStop(ORCH, { session_id: "s1", stop_hook_active: true }, cap);
     expect(r3.stdout.trim()).toBe("");
-    expect(murmurLines()).toHaveLength(2);
     // A turn the user starts resets the count.
     const b4 = blockOf(
       (await fireStop(ORCH, { session_id: "s1", stop_hook_active: false }, cap)).stdout,
@@ -338,7 +299,6 @@ describe.skipIf(!built)("mu hook stop under a fake claude", () => {
     const r = await fireStop(ORCH, { session_id: "s1", stop_hook_active: false });
     expect(r.code, r.stderr).toBe(0);
     expect(r.stdout.trim()).toBe("");
-    expect(murmurLines()).toEqual([]);
   });
 
   it("a worker that owns an IN_PROGRESS task gets one close nudge per session", async () => {
@@ -350,9 +310,6 @@ describe.skipIf(!built)("mu hook stop under a fake claude", () => {
     expect(b?.reason).toContain("mu task close t1 -w auth");
     const r2 = await fireStop(WORKER, { session_id: "w-s1", stop_hook_active: false });
     expect(r2.stdout.trim()).toBe("");
-    const lines = murmurLines();
-    expect(lines).toHaveLength(1);
-    expect(lines[0]).toContain("--pane %41|");
   });
 
   it("a worker whose turn ends with a CLOSE block: the Stop closes its task with the report, and a later wait applies nothing", async () => {
@@ -364,27 +321,16 @@ describe.skipIf(!built)("mu hook stop under a fake claude", () => {
       channel: "hooks",
     });
     await claimTask(db, "t1", { workstream: "auth", agentName: "w1" });
-    // murmur's view of %41 mid-Stop: session w-s1, the turn's prompt was run 2.
-    const paneJson = join(dir, "pane.json");
-    writeFileSync(
-      paneJson,
-      JSON.stringify({
-        state: "working",
-        agent: { activity: "running", session_id: "w-s1", run_count: 2, updated_at: 1 },
-        attention: [],
-      }),
-    );
     const report =
       'Done.\n\nCLOSE: task=t1 evidence="gate.sh exit 0"\nREPORT:\nFILES: a.ts\nall green\n';
-    const r = await fireStop(
-      WORKER,
-      { session_id: "w-s1", stop_hook_active: false, last_assistant_message: report },
-      { MURMUR_PANE_JSON: paneJson },
-    );
+    const r = await fireStop(WORKER, {
+      session_id: "w-s1",
+      stop_hook_active: false,
+      last_assistant_message: report,
+    });
     expect(r.code, r.stderr).toBe(0);
-    // Let go: no block, so the report stays the turn's last text; no `continued`.
+    // Let go: no block, so the report stays the turn's last text.
     expect(r.stdout.trim()).toBe("");
-    expect(murmurLines()).toEqual([]);
     expect(getTask(db, "t1", "auth")?.status).toBe("CLOSED");
     expect(listNotes(db, "t1", "auth").map((n) => ({ kind: n.kind, content: n.content }))).toEqual([
       { kind: "report", content: "FILES: a.ts\nall green\n" },
@@ -473,7 +419,6 @@ describe.skipIf(!built)("mu hook stop under a fake claude", () => {
     const c = await underClaude.done;
     expect(c.code, c.stderr).toBe(0);
     expect(c.stdout.trim()).toBe("");
-    expect(murmurLines()).toEqual([]);
     // The event is still owed to the orchestrator.
     const w = await run(
       process.execPath,

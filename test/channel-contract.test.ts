@@ -30,10 +30,6 @@ import {
 } from "../src/agents/errors.js";
 import { type AgentRow, getAgent, sendToAgent } from "../src/agents.js";
 import {
-  setMurmurHookRunnerForTests,
-  setMurmurPaneRunnerForTests,
-} from "../src/channels/hooks-pane.js";
-import {
   type AgentChannel,
   agentChannel,
   type ChannelName,
@@ -173,7 +169,7 @@ async function liveHooks(cli = "codex"): Promise<AgentRow> {
   const own = cli === "claude" || cli === "pi";
   fake.freshCommand = cli === "claude" ? "/clear" : "/new";
   fake.freshMode = own ? "immediate" : "first-prompt";
-  fake.onEscape = own ? "silent" : "event";
+  fake.onEscape = "event";
   fake.emit("session_start", { source: "startup" });
   for (let i = 0; i < 3; i++) {
     fake.emit("prompt_submitted");
@@ -197,7 +193,8 @@ async function livePiHooks(): Promise<AgentRow> {
 const HOOKS_PROMISES = {
   name: "hooks",
   channel: hooksChannel,
-  source: "murmur",
+  // The record is the multiplexer's.
+  source: "tmux",
   liveState: "needs_input",
   fence: false,
   // Settle is the pane's `turn_stopped`, polled from murmur (D4).
@@ -206,7 +203,8 @@ const HOOKS_PROMISES = {
   baseline: true,
   receipts: false,
   lastText: true,
-  endedText: false,
+  // The recorder names the turn that wrote the text, so an ended run's text is its own.
+  endedText: true,
   drive: () => {
     fake.emit("prompt_submitted");
     fake.emit("turn_stopped", { text: "run 4" });
@@ -259,24 +257,6 @@ const CONTRACTS: Contract[] = [
   },
   {
     ...HOOKS_PROMISES,
-    label: "hooks (murmur with last_text_run)",
-    // murmur names the run whose turn wrote the text, so an ended run's text is its own.
-    endedText: true,
-    live: () => {
-      fake.textRun = true;
-      return liveHooks();
-    },
-    gone: () =>
-      insertAgent(db, {
-        name: "cdg",
-        workstream: WS,
-        paneId: "%9",
-        cli: "codex",
-        channel: "hooks",
-      }),
-  },
-  {
-    ...HOOKS_PROMISES,
     label: "hooks (pi fallback)",
     live: livePiHooks,
     gone: () =>
@@ -290,7 +270,7 @@ beforeEach(() => {
   servers = [];
   ctlReqs = [];
   pasted = [];
-  fake = fakeHarness(dir, "%3", INC);
+  fake = fakeHarness(dir, "%3", INC, db);
   setMuxForTests(tmuxBackend);
   // %1 holds pi (no murmur option: ctl is its source); %2 a non-pi pane murmur reports working;
   // %3 the hook harness, whose option is what murmur's drain of its inbox published.
@@ -298,6 +278,10 @@ beforeEach(() => {
     withServerIdentity(
       async (args) =>
         fake.tmux(args) ??
+        (args[0] === "display-message" &&
+        !["%1", "%2", "%3"].includes(args[args.indexOf("-t") + 1] ?? "")
+          ? { stdout: "", stderr: `can't find pane: ${args[args.indexOf("-t") + 1]}`, exitCode: 1 }
+          : undefined) ??
         (args[0] === "list-panes"
           ? {
               stdout: `%1||\n%2|working|1000\n%3|${fake.option()}|2000\n`,
@@ -308,14 +292,10 @@ beforeEach(() => {
     ),
   );
   setMurmurRunnerForTests(async () => null);
-  setMurmurPaneRunnerForTests(fake.pane);
-  setMurmurHookRunnerForTests(fake.hook);
   setSleepForTests(async () => {});
   resetAgentStateCacheForTests();
 });
 afterEach(() => {
-  setMurmurPaneRunnerForTests(async () => null);
-  setMurmurHookRunnerForTests(async () => false);
   resetSleep();
   resetTmuxExecutor();
   setMuxForTests(undefined);
@@ -350,11 +330,11 @@ describe.each(CONTRACTS)("AgentChannel contract: $label", (c) => {
   });
 
   it("state: a live agent reads alive, from this channel's source", async () => {
-    const r = (await readAgentStates([agent], { stateDir: target.stateDir })).get(
+    const r = (await readAgentStates([agent], { stateDir: target.stateDir, db })).get(
       `${WS}/${agent.name}`,
     );
     expect(r).toMatchObject({ alive: true, source: c.source, state: c.liveState });
-    const own = (await c.channel.readStates([agent], { stateDir: target.stateDir })).get(
+    const own = (await c.channel.readStates([agent], { stateDir: target.stateDir, db })).get(
       `${WS}/${agent.name}`,
     );
     expect(own).toMatchObject({ alive: true, source: c.source });
@@ -362,7 +342,9 @@ describe.each(CONTRACTS)("AgentChannel contract: $label", (c) => {
 
   it("state: a gone pane reads dead, never a guess", async () => {
     const g = c.gone();
-    const r = (await readAgentStates([g], { stateDir: target.stateDir })).get(`${WS}/${g.name}`);
+    const r = (await readAgentStates([g], { stateDir: target.stateDir, db })).get(
+      `${WS}/${g.name}`,
+    );
     expect(r?.alive).toBe(false);
   });
 
@@ -547,8 +529,14 @@ describe.each(DELIVERY)("AgentChannel delivery contract: $label", (c) => {
       expect(writes()).toEqual([]);
       expect(pasted).toEqual([{ paneId: target.agent.paneId, text: "hello" }]);
     } else {
-      // Cleared, pasted once, submitted; confirmed by the run count rising from 3.
-      expect(sent).toEqual({ transport: "hooks", ack: "confirmed", runCount: 4, sessionId: INC });
+      // Cleared, pasted once, submitted; confirmed by the record flipping to working (3 settled).
+      expect(sent).toEqual({
+        transport: "hooks",
+        ack: "confirmed",
+        runCount: 3,
+        sessionId: INC,
+        runsBefore: 3,
+      });
       expect(typed()).toEqual([
         ["send-keys", "C-u"],
         ["set-buffer"],
@@ -604,19 +592,27 @@ describe.each(DELIVERY)("AgentChannel delivery contract: $label", (c) => {
       expect(fake.calls).toEqual([]);
       return;
     }
+    // The new session's first turn settles after the paste: its Stop names the new session.
+    fake.onRead = () => {
+      if (fake.submitted.includes("start") && fake.record()?.state === "working") {
+        fake.emit("turn_stopped", { text: "started" });
+      }
+      return undefined;
+    };
     const sent = await deliver(target, "start", { fresh: true });
     expect(sent.transport).toBe(c.name);
     if (c.via === "ctl") {
       expect(writes()).toMatchObject([{ op: "fresh", text: "start" }]);
       return;
     }
-    // codex's fresh command, then the text, confirmed by its run in the new session.
+    // codex's fresh command, then the text, confirmed by a settled run in the new session.
     expect(fake.submitted).toEqual(["/new", "start"]);
     expect(sent).toEqual({
       transport: "hooks",
       ack: "confirmed",
       runCount: 1,
       sessionId: `${INC}-2`,
+      runsBefore: 0,
     });
     expect(writes()).toEqual([]);
   });
@@ -636,7 +632,7 @@ describe.each(DELIVERY)("AgentChannel delivery contract: $label", (c) => {
       expect(writes()).toMatchObject([{ op: "interrupt", text: "now", timeoutMs: 1000 }]);
       return;
     }
-    // Idle: no key, just the paste, confirmed by run 4 (the fence is the 3 settled before it).
+    // Idle: no key, just the paste, confirmed by the busy flip (the fence is the 3 settled before it).
     expect(r).toEqual({
       transport: "hooks",
       wasBusy: false,
@@ -644,7 +640,7 @@ describe.each(DELIVERY)("AgentChannel delivery contract: $label", (c) => {
       runs: 3,
       incarnation: INC,
       ack: "confirmed",
-      runCount: 4,
+      runCount: 3,
       sessionId: INC,
     });
     expect(typed().map((c) => c.join(" "))).not.toContain("send-keys Escape");
@@ -762,7 +758,13 @@ describe("the hooks channel: send gate, ack, never resent", () => {
     const sent = await underEnv("MU_SEND_ACK_MS", "1000", () =>
       deliver(target, "anyone there?", { onUndelivered: (w) => warnings.push(w) }),
     );
-    expect(sent).toEqual({ transport: "hooks", ack: "unknown", runCount: 3, sessionId: INC });
+    expect(sent).toEqual({
+      transport: "hooks",
+      ack: "unknown",
+      runCount: 3,
+      sessionId: INC,
+      runsBefore: 3,
+    });
     expect(warnings).toHaveLength(1);
     expect(warnings[0]).toMatchObject({ reason: "unconfirmed" });
     expect(warnings[0]?.message).toContain("not resent");
@@ -773,26 +775,29 @@ describe("the hooks channel: send gate, ack, never resent", () => {
   it("an ack that arrives late, within the window, still confirms it", async () => {
     fake.acks = false;
     let reads = 0;
-    setMurmurPaneRunnerForTests(async (pane) => {
+    fake.onRead = () => {
       reads += 1;
-      // The harness's hook lands between the second and third read.
+      // The harness's record flips to working between the second and third read.
       if (reads === 3) fake.emit("prompt_submitted");
-      return fake.pane(pane);
-    });
+      return undefined;
+    };
     const sent = await underEnv("MU_SEND_ACK_MS", "1000", () => deliver(target, "slow", {}));
-    expect(sent).toMatchObject({ ack: "confirmed", runCount: 4 });
+    expect(sent).toMatchObject({ ack: "confirmed", runCount: 3 });
     expect(pastes()).toBe(1);
   });
 
-  it("a new session that started a run confirms it too", async () => {
+  it("a new session that settled a run confirms it too", async () => {
     fake.acks = false;
-    setMurmurPaneRunnerForTests(async (pane) => {
-      if (fake.calls.some((c) => c[0] === "paste-buffer") && fake.pending() === 0) {
+    let started = false;
+    fake.onRead = () => {
+      if (!started && fake.calls.some((c) => c[0] === "paste-buffer")) {
+        started = true;
         fake.emit("session_start", { source: "clear", session_id: "s2" });
         fake.emit("prompt_submitted", { session_id: "s2" });
+        fake.emit("turn_stopped", { session_id: "s2" });
       }
-      return fake.pane(pane);
-    });
+      return undefined;
+    };
     const sent = await deliver(target, "after a clear", {});
     expect(sent).toMatchObject({ ack: "confirmed", runCount: 1, sessionId: "s2" });
   });
@@ -809,14 +814,17 @@ describe("the hooks channel: send gate, ack, never resent", () => {
     expect(fake.calls).toEqual([]);
   });
 
-  it("running: refused without --force; --force pastes", async () => {
+  it("running: refused without --force; --force pastes, unconfirmed (a working pane shows no flip)", async () => {
     fake.emit("prompt_submitted");
     await expect(deliver(target, "hello", {})).rejects.toMatchObject({
       name: "AgentSendGateError",
       state: "running",
     });
     expect(fake.calls).toEqual([]);
-    expect(await deliver(target, "hello", { force: true })).toMatchObject({ ack: "confirmed" });
+    const forced = await underEnv("MU_SEND_ACK_MS", "200", () =>
+      deliver(target, "hello", { force: true }),
+    );
+    expect(forced).toMatchObject({ ack: "unknown" });
     expect(pastes()).toBe(1);
   });
 
@@ -830,16 +838,19 @@ describe("the hooks channel: send gate, ack, never resent", () => {
     expect(fake.calls).toEqual([]);
   });
 
-  it("idle? (an interrupt mu wrote, unconfirmed) is sendable", async () => {
+  it("an interrupted pane (its record went idle with no Stop) is sendable", async () => {
     fake.emit("prompt_submitted");
-    fake.emit("interrupted", { by: "mu" });
+    fake.emit("interrupted");
     expect(await deliver(target, "go on", {})).toMatchObject({ ack: "confirmed" });
   });
 
-  it("a crashed harness, or a pane murmur cannot report, is unknown: --force pastes, unconfirmed", async () => {
+  it("a crashed harness, or a pane with no record, is unknown: --force pastes, unconfirmed", async () => {
     fake.emit("crashed");
-    await expect(deliver(target, "hello", {})).rejects.toMatchObject({ state: "unknown" });
-    setMurmurPaneRunnerForTests(async () => null);
+    await expect(deliver(target, "hello", {})).rejects.toMatchObject({
+      state: "unknown",
+      reason: "its harness crashed",
+    });
+    fake.onRead = () => true;
     await expect(deliver(target, "hello", {})).rejects.toMatchObject({
       state: "unknown",
       reason: "no OSC 7501 record for the pane",
@@ -855,11 +866,11 @@ describe("the hooks channel: send gate, ack, never resent", () => {
   it("a forced send whose gate read failed is never confirmed by the row's old run count", async () => {
     fake.acks = false;
     let reads = 0;
-    setMurmurPaneRunnerForTests(async (pane) => {
+    // The gate's read finds no record; every later read is the existing turn row, 3 settled.
+    fake.onRead = () => {
       reads += 1;
-      // The gate's read times out; every later read is the existing row, run_count 3.
-      return reads === 1 ? null : fake.pane(pane);
-    });
+      return reads === 1;
+    };
     const sent = await underEnv("MU_SEND_ACK_MS", "500", () =>
       deliver(target, "hello", { force: true }),
     );
@@ -867,18 +878,16 @@ describe("the hooks channel: send gate, ack, never resent", () => {
     expect(pastes()).toBe(1);
   });
 
-  it("an old error outranks a running turn in murmur's word: the gate still reads it running", async () => {
+  it("a turn running after an old failure reads running; a dialog under it is blocked", async () => {
     fake.emit("prompt_submitted");
     fake.emit("turn_failed", { message: "overloaded" });
     fake.emit("prompt_submitted");
-    expect(JSON.parse((await fake.pane("%3")) ?? "{}")).toMatchObject({ state: "error" });
     await expect(deliver(target, "hello", {})).rejects.toMatchObject({
       name: "AgentSendGateError",
       state: "running",
     });
     // A dialog under the same old error: blocked, --force or not, and answer still answers it.
     fake.emit("permission_requested", { message: "Bash" });
-    expect(JSON.parse((await fake.pane("%3")) ?? "{}")).toMatchObject({ state: "error" });
     for (const force of [false, true]) {
       await expect(deliver(target, "hello", { force })).rejects.toMatchObject({
         state: "blocked",
@@ -889,17 +898,13 @@ describe("the hooks channel: send gate, ack, never resent", () => {
     expect(await hooksChannel.answer(target, ["1"], {})).toMatchObject({ ack: "confirmed" });
   });
 
-  it("a pane whose session ended keeps its attention but has no agent row: unknown", async () => {
+  it("a pane whose session ended has no record: unknown", async () => {
     fake.emit("prompt_submitted");
     fake.emit("turn_failed", { message: "overloaded" });
     fake.emit("session_end", { reason: "logout" });
-    expect(JSON.parse((await fake.pane("%3")) ?? "{}")).toMatchObject({
-      state: "error",
-      agent: null,
-    });
     await expect(deliver(target, "hello", {})).rejects.toMatchObject({
       state: "unknown",
-      reason: "no harness row for the pane",
+      reason: "no OSC 7501 record for the pane",
     });
     expect(fake.calls).toEqual([]);
   });
@@ -914,10 +919,10 @@ describe("the hooks channel: send gate, ack, never resent", () => {
 
   it("an empty send is refused before anything is read", async () => {
     let reads = 0;
-    setMurmurPaneRunnerForTests(async (pane) => {
+    fake.onRead = () => {
       reads += 1;
-      return fake.pane(pane);
-    });
+      return undefined;
+    };
     await expect(deliver(target, "", {})).rejects.toMatchObject({ name: "AgentEmptySendError" });
     await expect(deliver(target, "x", { mode: "steer" })).rejects.toBeInstanceOf(
       AgentSteerUnsupportedError,
@@ -944,21 +949,21 @@ describe("the hooks channel: send gate, ack, never resent", () => {
     expect(fake.calls).toHaveLength(1);
   });
 
-  it("an answered dialog no harness event follows: mu writes `continued`, so a send is not refused as blocked", async () => {
+  it("an answered dialog the harness's record does not leave: mu writes nothing, and the pane still reads blocked", async () => {
     fake.answers = false;
     fake.emit("prompt_submitted");
     fake.emit("permission_requested", { message: "Bash" });
-    await underEnv("MU_SEND_ACK_MS", "500", () => hooksChannel.answer(target, ["1"], {}));
-    expect(fake.muEvents).toEqual([{ event: "continued", session_id: INC }]);
-    // The turn runs on (a long tool call): running, which --force overrides; never blocked.
-    await expect(deliver(target, "hello", {})).rejects.toMatchObject({ state: "running" });
-    expect(await deliver(target, "hello", { force: true })).toMatchObject({ ack: "confirmed" });
+    await underEnv("MU_SEND_ACK_MS", "200", () => hooksChannel.answer(target, ["1"], {}));
+    for (const force of [false, true]) {
+      await expect(deliver(target, "hello", { force })).rejects.toMatchObject({
+        state: "blocked",
+      });
+    }
   });
 
-  it("a dialog answer the harness confirms writes nothing of mu's own", async () => {
+  it("a dialog answer the harness's record leaves is confirmed", async () => {
     fake.emit("permission_requested", { message: "Bash" });
     expect(await hooksChannel.answer(target, ["1"], {})).toMatchObject({ ack: "confirmed" });
-    expect(fake.muEvents).toEqual([]);
   });
 });
 
@@ -985,8 +990,7 @@ describe("the hooks channel never falls back to ctl (D4, D15)", () => {
       expect(await agentChannel(target).interrupt(target, "y", { timeoutMs: 1000 })).toMatchObject({
         transport: "hooks",
         wasBusy: true,
-        // pi, like claude, reports no interrupt of its own: mu records it, unconfirmed.
-        stopped: cli === "pi" ? "unconfirmed" : "confirmed",
+        stopped: "confirmed",
       });
       fake.emit("prompt_submitted");
       expect(await agentChannel(target).abort(target, { timeoutMs: 1000 })).toMatchObject({
@@ -1049,7 +1053,13 @@ describe("a hooks pi named by its command gets pi's harness row (D15)", () => {
     ]);
   });
 
-  it("fresh pastes pi's /new, confirmed by the new session", async () => {
+  it("fresh pastes pi's /new, confirmed by a settled run in the new session", async () => {
+    fake.onRead = () => {
+      if (fake.submitted.includes("start") && fake.record()?.state === "working") {
+        fake.emit("turn_stopped", { text: "started" });
+      }
+      return undefined;
+    };
     const sent = await deliver(target, "start", { fresh: true });
     expect(fake.submitted).toEqual(["/new", "start"]);
     expect(sent).toEqual({
@@ -1057,6 +1067,7 @@ describe("a hooks pi named by its command gets pi's harness row (D15)", () => {
       ack: "confirmed",
       runCount: 1,
       sessionId: `${INC}-2`,
+      runsBefore: 0,
     });
   });
 });

@@ -283,9 +283,10 @@ attempt; a live worker whose run ended in an API error is sent its brief again i
 reaped, never duplicated). Each retry costs one run of the ceiling; a remote worker's tree is never
 touched. At the ceiling, or for anything it will not guess, it reports an `attention` move.
 On a claude or cursor-agent worker the API error is its failed turn (`StopFailure`, an error
-`stop`): the retry clears the pane's `error` in murmur, writes a new brief file and pastes its
-pointer again, so each later failure gets its own retry. muse's failed turn reaches murmur but
-its row is unverified, so it parks the attempt as a human need instead. codex reports no failed
+`stop`): the retry acknowledges the pane's `error` record (mu's own mark, `hook_acks`: a reader cannot
+clear an OSC record), writes a new brief file and pastes its pointer again, so each later failure gets
+its own retry. muse's failed turn is an `error` record too, but its row is unverified, so it parks the
+attempt as a human need instead. codex reports no failed
 turn at all: a failed codex turn is neither retried nor parked.
 
 `mu next --refute [--refute-cli <key>]` also launches ONE checker per task a worker closed as `done`

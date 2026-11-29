@@ -139,8 +139,8 @@ mu never infers agent state from pane text. Each state source reports it:
 | Agent | Send, abort, wait | State |
 | --- | --- | --- |
 | pi on `ctl` (any backend, local or remote over `ssh -L` or a carrier's forward) | control socket, exact | control socket |
-| claude, codex, cursor-agent, muse on tmux (`hooks`), local; pi on its `MU_PI_CHANNEL=hooks` fallback | clear the input line, paste, then Enter; confirmed by the harness's `run_count`, never resent | murmur's pane inbox, fed by the harness's own hooks |
-| claude, codex, cursor-agent, muse on tmux (`hooks`), `--host` | clear the input line, paste, then Enter; `ack: sent`, confirmed by the next wait or send gate's read of the node | murmur on the node, relayed into the local pane's inbox |
+| claude, codex, cursor-agent, muse on tmux (`hooks`), local; pi on its `MU_PI_CHANNEL=hooks` fallback | clear the input line, paste, then Enter; confirmed by the record's busy flip or a settled-turn rise, never resent | the pane's OSC 7501 record and mu's Stop recorder (`hook_turns`) |
+| claude, codex, cursor-agent, muse on tmux (`hooks`), `--host` | clear the input line, paste, then Enter; `ack: sent`, confirmed by the next wait or send gate's read of the node | none yet: a remote hooks worker's state read fails with a reason (u6) |
 | other CLI on Rex | mux (paste, then Enter) | the agent's own OSC 7501 report |
 | other CLI on vtmux | none: send refused | the pane's native OSC 7501 report |
 | other CLI on vanilla tmux | none: send refused | murmur |

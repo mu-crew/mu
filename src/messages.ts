@@ -147,14 +147,10 @@ export const MESSAGES = {
     `pi refused to switch agent ${name} to ${model}: ${reason}; the model is unchanged`,
   "agent.abort_timeout": (name: string, ms: number) =>
     `agent ${name} was still busy ${ms}ms after the abort`,
-  "agent.fresh_unconfirmed": (name: string, ws: string, command: string, ms: number) =>
-    `pasted ${command} to agent ${name}, but no new session started within ${ms}ms: the text was not sent and ${command} is not resent; read the pane (mu agent read ${name} -w ${ws}) before trying again`,
+  "agent.interrupt_unconfirmed": (name: string) =>
+    `agent ${name}'s channel did not confirm the stop: mu sent the interrupt, but the agent may still be running; read the pane before sending again`,
   "agent.fresh_text_unconfirmed": (name: string, command: string, ms: number) =>
     `pasted ${command} and the text to agent ${name}, but no run in a new session showed within ${ms}ms: the send is unconfirmed (it may have reached the old session) and is not resent; read the pane before sending again`,
-  "agent.interrupt_unconfirmed": (name: string) =>
-    `agent ${name}'s harness reports no interrupt: mu pressed Escape and recorded it as idle? (unconfirmed); if the Escape only closed an overlay, the send that follows reads unknown`,
-  "agent.interrupt_unrecorded": (name: string, ws: string) =>
-    `pressed Escape on agent ${name}, whose harness reports no interrupt, but murmur did not record mu's interrupted event (murmur absent, older than murmur hook mu, or it refused it): the agent still reads running, and nothing was sent; read the pane (mu agent read ${name} -w ${ws}) before trying again`,
   "agent.fresh_remote": (name: string, ws: string, command: string) =>
     `agent ${name} runs on a host: a fresh session there is confirmed only by polling its node, which mu never does; nothing was sent. Send ${command} first (mu agent send ${name} ${command} -w ${ws}), then the text once the pane shows the new session (mu agent read ${name} -w ${ws})`,
   "agent.fresh_needs_ctl": (name: string, cli: string) =>

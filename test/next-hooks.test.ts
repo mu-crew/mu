@@ -1,13 +1,13 @@
 // The executor's `hooks` path (spec D17, U22): `mu task auto --cli claude`
 // dispatches a task through the brief file and its pasted pointer; each claude
-// `StopFailure` (murmur's `turn_failed`) gets one charged in-place retry that
-// clears the pane's `error`, writes the stored brief to the retry's file and
-// pastes the pointer again, keyed on the harness session and the turns settled
-// before it, up to the run ceiling; a harness whose `turn_failed` row is
-// unverified (muse: murmur maps its `StopFailure`) parks the attempt
-// `needs_human` (codex reports no failed turn at all, so murmur never raises
-// one for it); an unconfirmed hooks attempt is resumed through the inbox, not
-// parked blind.
+// `StopFailure` (an OSC `error` record) gets one charged in-place retry that
+// acknowledges the pane's `error` (mu's own mark: a reader cannot clear an OSC record),
+// writes the stored brief to the retry's file and pastes the pointer again,
+// keyed on the harness session and the turns settled before it, up to the run
+// ceiling; a harness whose `turn_failed` row is unverified (muse) parks the
+// attempt `needs_human` (codex reports no failed turn at all, so no `error`
+// record is raised for it); an unconfirmed hooks attempt is resumed from the pane's
+// record and turn row, not parked blind.
 // Real SQLite, real spawn, journal and claim; a fake hook harness
 // (test/_fake-harness.ts) stands in for the worker on pane %1 behind a mock tmux.
 
@@ -24,12 +24,7 @@ import {
   setCommandResolverForTests,
 } from "../src/agents.js";
 import { readAttempt } from "../src/auto-attempt.js";
-import {
-  setMurmurClearRunnerForTests,
-  setMurmurHookRunnerForTests,
-  setMurmurPaneRunnerForTests,
-} from "../src/channels/hooks-pane.js";
-import { hooksTurnFailure } from "../src/channels/index.js";
+import { acknowledgeTurnFailure, hooksTurnFailure } from "../src/channels/index.js";
 import { type Db, openDb } from "../src/db.js";
 import { openHumanNeeds } from "../src/human-needed.js";
 import { executeNext, type NextResult } from "../src/next.js";
@@ -72,10 +67,7 @@ beforeEach(() => {
   resetAgentStateCacheForTests();
   ensureWorkstream(db, "d");
   // The first pane the mock tmux opens is %1: the fake worker's.
-  fake = fakeHarness(dir, "%1", "sess-1");
-  setMurmurPaneRunnerForTests(fake.pane);
-  setMurmurHookRunnerForTests(fake.hook);
-  setMurmurClearRunnerForTests(fake.clear);
+  fake = fakeHarness(dir, "%1", "sess-1", db);
   state = freshMockState();
   const tmux = mockTmux(state).executor;
   mux = installMux("tmux", async (args) => fake.tmux(args) ?? tmux(args));
@@ -83,9 +75,6 @@ beforeEach(() => {
 
 afterEach(() => {
   mux.restore();
-  setMurmurPaneRunnerForTests(null);
-  setMurmurHookRunnerForTests(null);
-  setMurmurClearRunnerForTests(null);
   setMurmurRunnerForTests(null);
   resetAgentStateCacheForTests();
   resetSleep();
@@ -126,8 +115,20 @@ function task(id: string, cli: string, max = 3): void {
  * murmur as `turn_failed`. Stamped a minute back, so no event of the test can
  * share its millisecond and read as raised by the failure.
  */
-const failTurn = (message = "overloaded_error: Overloaded") =>
-  fake.emit("turn_failed", { message, now: Date.now() - 60_000 });
+const acked = (): number[] =>
+  (
+    db.prepare("SELECT error_since AS t FROM hook_acks WHERE pane_id = '%1'").all() as {
+      t: number;
+    }[]
+  ).map((r) => r.t);
+let tick = 0;
+const failTurn = (
+  message = "overloaded_error: Overloaded",
+  fields: Record<string, unknown> = {},
+): void => {
+  tick += 10;
+  fake.emit("turn_failed", { message, now: Date.now() - 60_000 + tick, ...fields });
+};
 
 describe("the executor on hooks: dispatch, an in-place retry per verified turn_failed (spec D17)", () => {
   it("claude: dispatched through the brief file; a StopFailure gets one retry that writes the brief file and pastes the pointer; the run closes", async () => {
@@ -149,7 +150,8 @@ describe("the executor on hooks: dispatch, an in-place retry per verified turn_f
     expect(receiptOf("a", "auto:1")).toMatchObject({
       state: "sent",
       transport: "hooks",
-      incarnation: "sess-1",
+      // No Stop has run yet: the harness's session is not known, and no turn has settled.
+      incarnation: null,
       runs: 0,
     });
     const worker = getAgent(db, "a-1", "d");
@@ -160,10 +162,11 @@ describe("the executor on hooks: dispatch, an in-place retry per verified turn_f
 
     // The turn fails on an API error (claude's StopFailure): ONE retry, in place.
     failTurn();
+    const failedAt = fake.errorAt();
     const second = await run();
     expect(kinds(second)).toEqual(["retry:a"]);
-    // The failure it answers was acknowledged in murmur before the paste.
-    expect(fake.clears).toBe(1);
+    // The failure it answers was acknowledged (mu's own mark of the error record) before the paste.
+    expect(acked()).toEqual([failedAt]);
     expect(second.moves[0]).toMatchObject({ key: "auto:2", agent: "a-1", state: "sent" });
     expect(second.moves[0]?.reason).toMatch(/overloaded_error/);
     expect(runsOf("a")).toBe(2);
@@ -181,19 +184,21 @@ describe("the executor on hooks: dispatch, an in-place retry per verified turn_f
     expect(pastes()).toHaveLength(2);
     expect(state.panes.size).toBe(1);
     expect(getAgent(db, "a-1", "d")?.incarnation).toBe(worker?.incarnation);
-    // session_id is the retry's incarnation; the run_count read before the paste is its runs.
+    // The turns settled before the paste are its runs (the failed turn settled none).
     expect(receiptOf("a", "auto:2")).toMatchObject({
       state: "sent",
       transport: "hooks",
-      incarnation: "sess-1",
-      runs: 1,
+      incarnation: null,
+      runs: 0,
       agentId: worker?.incarnation,
     });
 
     // While the retried turn runs, and after it settles, the old error is gone: no new failure.
     expect(kinds(await run())).toEqual([]);
+    // The retried turn replaced the error record by working, and settles.
+    expect(fake.record()?.state).toBe("working");
     fake.emit("turn_stopped", { text: "fixed it" });
-    expect(JSON.parse((await fake.pane("%1")) ?? "{}").attention).toEqual([]);
+    expect(fake.record()?.state).toBe("idle");
     expect(kinds(await run())).toEqual([]);
     expect(fake.submitted).toHaveLength(2);
     expect(runsOf("a")).toBe(2);
@@ -222,13 +227,13 @@ describe("the executor on hooks: dispatch, an in-place retry per verified turn_f
     expect(third.moves[0]).toMatchObject({ key: "auto:3", state: "sent" });
     expect(third.moves[0]?.reason).toMatch(/Internal server error/);
     expect(runsOf("a")).toBe(3);
-    expect(fake.clears).toBe(2);
     expect(fake.submitted).toHaveLength(3);
     expect(fake.submitted[2]).toContain(briefPath("a-1", "auto:3"));
+    // The turn that settled between them is the one run the pane has.
     expect(receiptOf("a", "auto:3")).toMatchObject({
       state: "sent",
       incarnation: "sess-1",
-      runs: 3,
+      runs: 1,
     });
 
     // The third run's turn fails too: no run is left, so the orchestrator is told, nothing sent.
@@ -238,24 +243,23 @@ describe("the executor on hooks: dispatch, an in-place retry per verified turn_f
     expect(last.moves[0]?.reason).toMatch(/failed turn and a used its 3 run/);
     expect(runsOf("a")).toBe(3);
     expect(fake.submitted).toHaveLength(3);
-    expect(fake.clears).toBe(2);
   });
 
-  it("claude: a failure murmur cannot clear is reported, never retried or charged", async () => {
+  it("claude: a failure mu cannot record its answer to is reported, never retried or charged", async () => {
     task("a", "claude");
     fake.emit("session_start", { source: "startup" });
     await run();
     failTurn();
-    // `murmur clear` that took nothing away (absent, or another tmux server).
-    setMurmurClearRunnerForTests(async () => true);
+    // The mark cannot be written (a locked or damaged table): sending anyway could answer twice.
+    db.exec("ALTER TABLE hook_acks RENAME TO hook_acks_away");
     const r = await run();
     expect(kinds(r)).toEqual(["attention:a"]);
-    expect(r.moves[0]?.reason).toMatch(/could not clear its error/);
+    expect(r.moves[0]?.reason).toMatch(/could not record that it answered its error/);
     expect(runsOf("a")).toBe(1);
     expect(fake.submitted).toHaveLength(1);
     expect(readAttempt(db, tid("a")).record?.key).toBe("auto:1");
-    // Once murmur can clear it, the same failure is retried.
-    setMurmurClearRunnerForTests(fake.clear);
+    // Once the mark can be written, the same failure is retried.
+    db.exec("ALTER TABLE hook_acks_away RENAME TO hook_acks");
     expect(kinds(await run())).toEqual(["retry:a"]);
     expect(runsOf("a")).toBe(2);
   });
@@ -271,7 +275,7 @@ describe("the executor on hooks: dispatch, an in-place retry per verified turn_f
     expect(kinds(first)).toEqual(["spawn:c"]);
     expect(receiptOf("c", "auto:1")).toMatchObject({ state: "sent", transport: "hooks" });
 
-    // murmur maps muse's StopFailure to turn_failed; no run has recorded one.
+    // muse's StopFailure is an `error` record, but its turn_failed row is unverified.
     failTurn("stream disconnected");
     const second = await run();
     expect(kinds(second)).toEqual(["needs_human:c"]);
@@ -285,8 +289,8 @@ describe("the executor on hooks: dispatch, an in-place retry per verified turn_f
     expect(needs[0]?.reason).toMatch(/auto:1 of task c was delivered and its turn failed/);
     expect(needs[0]?.reason).toMatch(/stream disconnected/);
     expect(needs[0]?.reason).not.toMatch(/cannot be confirmed/);
-    // Nothing was cleared: the error stays for the human.
-    expect(fake.clears).toBe(0);
+    // Nothing was acknowledged: the error stays for the human.
+    expect(acked()).toEqual([]);
     // Nothing was charged or pasted for it, and the worker keeps its task.
     expect(runsOf("c")).toBe(1);
     expect(fake.submitted).toHaveLength(1);
@@ -301,10 +305,15 @@ describe("the executor on hooks: dispatch, an in-place retry per verified turn_f
   it("a claude failure in another session than its brief's is reported, never retried", async () => {
     task("a", "claude");
     fake.emit("session_start", { source: "startup" });
+    fake.emit("prompt_submitted");
+    fake.emit("turn_stopped", { text: "warm" });
     await run();
+    // The brief was sent to a session that had settled a turn; the pane now runs another one.
     fake.emit("session_start", { source: "clear", session_id: "sess-2" });
     fake.emit("prompt_submitted", { session_id: "sess-2" });
-    fake.emit("turn_failed", { session_id: "sess-2", message: "boom", now: Date.now() + 60_000 });
+    fake.emit("turn_stopped", { session_id: "sess-2", text: "other" });
+    fake.emit("prompt_submitted", { session_id: "sess-2" });
+    failTurn("boom", { session_id: "sess-2" });
     const r = await run();
     expect(kinds(r)).toEqual(["attention:a"]);
     expect(r.moves[0]?.reason).toMatch(/another session/);
@@ -323,7 +332,9 @@ describe("an unconfirmed hooks attempt is resumed through the inbox (spec D17)",
       expect(first.moves[0]).toMatchObject({ kind: "spawn", state: "unknown" });
     });
     expect(receiptOf("a", "auto:1")).toMatchObject({ state: "unknown", transport: "hooks" });
+    // The pointer's turn settled: a settled turn since the send is the run it started.
     fake.emit("prompt_submitted");
+    fake.emit("turn_stopped", { text: "done" });
     const second = await run();
     expect(second.moves[0]).toMatchObject({
       kind: "replay",
@@ -356,6 +367,7 @@ describe("an unconfirmed hooks attempt is resumed through the inbox (spec D17)",
 
 describe("hooksTurnFailure: the last turn failed, and nothing happened since", () => {
   const target = () => ({
+    db,
     agent: {
       name: "w",
       workstreamName: "d",
@@ -370,11 +382,40 @@ describe("hooksTurnFailure: the last turn failed, and nothing happened since", (
   it("reads the failed turn's session, settled turns and message", async () => {
     fake.emit("session_start", { source: "startup" });
     fake.emit("prompt_submitted");
-    fake.emit("turn_failed", { message: "rate_limit" });
+    fake.emit("turn_stopped", { text: "first" });
+    fake.emit("prompt_submitted");
+    fake.emit("turn_failed", { message: "rate_limit", now: 1_700_000_005_000 });
     expect(await hooksTurnFailure(target())).toEqual({
       sessionId: "sess-1",
       runs: 1,
       error: "rate_limit",
+      errorAt: 1_700_000_005_000,
+    });
+  });
+
+  it("a turn that failed before any Stop has no session and no settled turn", async () => {
+    fake.emit("session_start", { source: "startup" });
+    fake.emit("prompt_submitted");
+    fake.emit("turn_failed", { message: "rate_limit", now: 1_700_000_005_000 });
+    expect(await hooksTurnFailure(target())).toEqual({
+      sessionId: null,
+      runs: 0,
+      error: "rate_limit",
+      errorAt: 1_700_000_005_000,
+    });
+  });
+
+  it("an acknowledged failure is none; a later one, with a newer time, is its own", async () => {
+    fake.emit("session_start", { source: "startup" });
+    fake.emit("prompt_submitted");
+    fake.emit("turn_failed", { message: "one", now: 1_700_000_005_000 });
+    expect(await acknowledgeTurnFailure(target())).toBe(true);
+    expect(await hooksTurnFailure(target())).toBeUndefined();
+    fake.emit("prompt_submitted", { now: 1_700_000_006_000 });
+    fake.emit("turn_failed", { message: "two", now: 1_700_000_007_000 });
+    expect(await hooksTurnFailure(target())).toMatchObject({
+      error: "two",
+      errorAt: 1_700_000_007_000,
     });
   });
 
@@ -388,12 +429,11 @@ describe("hooksTurnFailure: the last turn failed, and nothing happened since", (
     expect(await hooksTurnFailure(target())).toBeUndefined();
   });
 
-  it("a pane with no error, or murmur not answering, is none", async () => {
+  it("a pane with no error, or no record, is none", async () => {
+    expect(await hooksTurnFailure(target())).toBeUndefined();
     fake.emit("session_start", { source: "startup" });
     fake.emit("prompt_submitted");
     fake.emit("turn_stopped", { text: "ok" });
-    expect(await hooksTurnFailure(target())).toBeUndefined();
-    setMurmurPaneRunnerForTests(async () => null);
     expect(await hooksTurnFailure(target())).toBeUndefined();
   });
 });

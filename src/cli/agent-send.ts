@@ -307,13 +307,13 @@ async function cmdSendInterrupt(
     });
     return;
   }
-  // An unconfirmed stop or paste is reported by the channels whose interrupt can leave one.
-  if (r.stopped === "unconfirmed")
-    console.error(pc.yellow(say("agent.interrupt_unconfirmed", name)));
   if (undelivered !== undefined) {
     console.error(pc.yellow(`warning: ${undelivered}`));
     return;
   }
+  // An unconfirmed stop is reported by the channels whose interrupt can leave one.
+  if (r.stopped === "unconfirmed")
+    console.error(pc.yellow(say("agent.interrupt_unconfirmed", name)));
   const how = channelNamed(transport, db)?.describeInterrupt(r) ?? `via ${transport}`;
   const receipt = r.receipt === undefined ? "" : "; no reply, but its receipt confirms it landed";
   console.log(pc.dim(`sent ${Buffer.byteLength(text)} bytes to ${name} (${how}${receipt})`));

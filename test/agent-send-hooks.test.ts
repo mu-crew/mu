@@ -4,14 +4,10 @@
 // (test/_fake-harness.ts) writes murmur inbox events for pane %3 and answers
 // the keys mu types into it.
 
-import { mkdtempSync, readdirSync, rmSync } from "node:fs";
+import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import {
-  setMurmurHookRunnerForTests,
-  setMurmurPaneRunnerForTests,
-} from "../src/channels/hooks-pane.js";
 import { type Db, openDb } from "../src/db.js";
 import { runStopHook, type StopDecision, type StopHookDeps } from "../src/hook-stop.js";
 import { claimTask } from "../src/tasks/claim.js";
@@ -23,7 +19,6 @@ import { insertTestAgent as insertAgent } from "./_agent-pane.js";
 import { withEnv } from "./_env.js";
 import { type FakeHarness, fakeHarness } from "./_fake-harness.js";
 import { rmFixtureDir } from "./_fs.js";
-import { installMurmurHooks } from "./_murmur-hooks.js";
 import { installMux, type MuxHarness } from "./_mux.js";
 import { runCli, runCliJson } from "./_runCli.js";
 
@@ -34,6 +29,8 @@ let mux: MuxHarness;
 let fake: FakeHarness;
 /** What `paneResult` reads of the agent's pane: running, exited (a retained pane), or gone. */
 let paneState: "live" | "dead" | "gone";
+/** An async action a test runs when mu next reads the pane (a hook that runs as a turn ends). */
+let atRead: (() => Promise<void>) | undefined;
 
 beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), "mash-"));
@@ -48,15 +45,17 @@ beforeEach(() => {
     channel: "hooks",
   });
   insertAgent(db, { name: "pia", workstream: "auth", paneId: "%1", cli: "pi", channel: "ctl" });
-  fake = fakeHarness(dir, "%3", "sess-1");
+  fake = fakeHarness(dir, "%3", "sess-1", db);
   paneState = "live";
+  // A codex that has taken a prompt and settled it: an idle record and one settled turn.
   fake.emit("session_start", { source: "startup" });
+  fake.emit("prompt_submitted");
+  fake.emit("turn_stopped", { text: "earlier" });
   setSleepForTests(async () => {});
-  setMurmurPaneRunnerForTests(fake.pane);
-  setMurmurHookRunnerForTests(fake.hook);
-  mux = installMux(
-    "tmux",
-    async (args) =>
+  atRead = undefined;
+  mux = installMux("tmux", async (args) => {
+    await atRead?.();
+    return (
       fake.tmux(args) ??
       (args[0] === "display-message" && paneState === "gone"
         ? { stdout: "", stderr: `can't find pane: ${args[args.indexOf("-t") + 1]}`, exitCode: 1 }
@@ -76,14 +75,13 @@ beforeEach(() => {
                 : `%1||\n%3|${fake.option()}|1\n`,
         stderr: "",
         exitCode: 0,
-      },
-  );
+      }
+    );
+  });
 });
 
 afterEach(() => {
   mux.restore();
-  setMurmurPaneRunnerForTests(async () => null);
-  setMurmurHookRunnerForTests(async () => false);
   resetSleep();
   db.close();
   rmFixtureDir(dir);
@@ -181,12 +179,16 @@ describe("mu agent send to a hooks agent", () => {
       dbPath,
     );
     expect(refused.exitCode).toBe(4);
-    const forced = await runCliJson(
-      ["agent", "send", "cdx", "hi", "-w", "auth", "--force", "--json"],
-      dbPath,
-    );
-    expect(forced.exitCode).toBeNull();
-    expect(forced.data).toMatchObject({ transport: "hooks", ack: "confirmed", runCount: 2 });
+    // A pane already working shows no busy flip, and no turn settled: the paste is unconfirmed.
+    let forced: Awaited<ReturnType<typeof runCliJson>> | undefined;
+    await withEnv("MU_SEND_ACK_MS", "100", async () => {
+      forced = await runCliJson(
+        ["agent", "send", "cdx", "hi", "-w", "auth", "--force", "--json"],
+        dbPath,
+      );
+    });
+    expect(forced?.exitCode).toBeNull();
+    expect(forced?.data).toMatchObject({ transport: "hooks", ack: "unknown", runCount: 1 });
     const pi = await runCliJson(
       ["agent", "send", "pia", "hi", "-w", "auth", "--force", "--json"],
       dbPath,
@@ -214,21 +216,14 @@ describe("mu agent send to a hooks agent", () => {
 });
 
 describe("a check sent to a just-spawned codex pane (tasks-or-calls: another family)", () => {
-  /** A codex pane before its first prompt: murmur has no row for it, as codex's session starts with that prompt. */
+  /** A codex pane before its first prompt: an idle record and no turn row, as codex's session starts with that prompt. */
   const beforeFirstPrompt = (): void => {
-    for (const f of readdirSync(fake.inbox)) rmSync(join(fake.inbox, f));
+    fake.beforeFirstPrompt();
     fake.onSubmit = () => {
       fake.emit("session_start", { source: "startup" });
       fake.emit("prompt_submitted");
     };
   };
-  /** murmur on PATH with codex's hooks installed: the exemption needs them for a local worker. */
-  let restoreHooks: () => void;
-  beforeEach(() => {
-    restoreHooks = installMurmurHooks(dir, ["codex"]);
-  });
-  afterEach(() => restoreHooks());
-
   it("--fresh --wait is refused (its state reads unknown) and types nothing", async () => {
     beforeFirstPrompt();
     const { doc, exitCode } = await runCliJson(
@@ -241,14 +236,16 @@ describe("a check sent to a just-spawned codex pane (tasks-or-calls: another fam
     expect(fake.calls).toEqual([]);
   });
 
-  it("a plain send passes the gate (no row, live pane): pasted once, confirmed by run 1", async () => {
+  it("a plain send passes the gate (a record, no turn row, live pane): pasted once, confirmed by the busy flip", async () => {
     beforeFirstPrompt();
     const { data, exitCode } = await runCliJson(
       ["agent", "send", "cdx", "refute F1", "-w", "auth", "--json"],
       dbPath,
     );
     expect(exitCode).toBeNull();
-    expect(data).toMatchObject({ transport: "hooks", ack: "confirmed", runCount: 1 });
+    expect(data).toMatchObject({ transport: "hooks", ack: "confirmed" });
+    // No turn has settled, so there is no count to report.
+    expect(data).not.toHaveProperty("runCount");
     expect(fake.submitted).toEqual(["refute F1"]);
   });
 
@@ -276,7 +273,7 @@ describe("a check sent to a just-spawned codex pane (tasks-or-calls: another fam
     await withEnv("MU_SEND_ACK_MS", "50", async () => {
       await runCliJson(["agent", "send", "cdx", "hi", "-w", "auth", "--json"], dbPath);
     });
-    expect(sendOps().at(-1)).toMatch(/ ack=unknown at=\d{4}-\d\d-\d\dT[^ ,]+Z/);
+    expect(sendOps().at(-1)).toMatch(/ ack=unknown runs=0 at=\d{4}-\d\d-\d\dT[^ ,]+Z/);
     fake.screen = () =>
       "  Do you trust the contents of this directory?\n› 1. Yes, continue\n  2. No, quit\n";
     await withEnv("MU_HOOK_SILENCE_MS", "1", async () => {
@@ -326,14 +323,14 @@ describe("a check sent to a just-spawned codex pane (tasks-or-calls: another fam
         fake.emit("session_start", { source: "startup" });
         fake.emit("prompt_submitted");
       });
-    setMurmurPaneRunnerForTests(async (pane) => {
+    fake.onRead = () => {
       if (pending !== null && ++reads >= 10) {
         const fire = pending;
         pending = null;
         fire();
       }
-      return fake.pane(pane);
-    });
+      return undefined;
+    };
     let first: Awaited<ReturnType<typeof runCliJson>> | undefined;
     let later: Awaited<ReturnType<typeof runCliJson>> | undefined;
     await withEnv("MU_SEND_ACK_MS", "500", async () => {
@@ -348,40 +345,10 @@ describe("a check sent to a just-spawned codex pane (tasks-or-calls: another fam
         later = await runCliJson(["agent", "send", "cdx", "again", "-w", "auth", "--json"], dbPath);
       });
     });
-    expect(first?.data).toMatchObject({ transport: "hooks", ack: "confirmed", runCount: 1 });
+    expect(first?.data).toMatchObject({ transport: "hooks", ack: "confirmed" });
     expect(later?.data).toMatchObject({ ack: "unknown", delivered: false });
     expect(JSON.stringify(later?.data)).toContain("within 500ms");
     expect(fake.submitted).toEqual(["refute F1", "again"]);
-  });
-
-  it("a forced send to a no-row codex pane mu has sent to, or one without murmur's hooks, waits only MU_SEND_ACK_MS", async () => {
-    beforeFirstPrompt();
-    fake.onSubmit = null;
-    fake.acks = false;
-    // mu's first send, but the pane's harness has no murmur hooks: no event will ever come.
-    restoreHooks();
-    restoreHooks = installMurmurHooks(dir, ["claude"]);
-    const forced = async (): Promise<Awaited<ReturnType<typeof runCliJson>> | undefined> => {
-      let r: Awaited<ReturnType<typeof runCliJson>> | undefined;
-      await withEnv("MU_SEND_ACK_MS", "300", async () => {
-        await withEnv("MU_FIRST_SEND_ACK_MS", "60000", async () => {
-          r = await runCliJson(
-            ["agent", "send", "cdx", "hi", "-w", "auth", "--force", "--json"],
-            dbPath,
-          );
-        });
-      });
-      return r;
-    };
-    const hookless = await forced();
-    expect(hookless?.data).toMatchObject({ ack: "unknown", delivered: false });
-    expect(JSON.stringify(hookless?.data)).toContain("within 300ms");
-    // With the hooks, a send after that first one (forced: the gate reads no row) is not a first prompt.
-    restoreHooks();
-    restoreHooks = installMurmurHooks(dir, ["codex"]);
-    const later = await forced();
-    expect(later?.data).toMatchObject({ ack: "unknown", delivered: false });
-    expect(JSON.stringify(later?.data)).toContain("within 300ms");
   });
 
   it("an agent mu has sent to since its spawn (a rebuilt murmur store lost its row) is refused unless --force", async () => {
@@ -403,20 +370,10 @@ describe("a check sent to a just-spawned codex pane (tasks-or-calls: another fam
     op.run("0", "g0", "2026-01-01T00:00:00.000Z");
     const first = await runCliJson(["agent", "send", "cdx", "hi", "-w", "auth", "--json"], dbPath);
     expect(first.exitCode).toBeNull();
-    expect(first.data).toMatchObject({ ack: "confirmed", runCount: 1 });
+    expect(first.data).toMatchObject({ ack: "confirmed" });
   });
 
-  it("murmur's codex hooks not installed: refused unless --force (no event will ever come)", async () => {
-    beforeFirstPrompt();
-    restoreHooks();
-    restoreHooks = installMurmurHooks(dir, ["claude"]);
-    const r = await runCliJson(["agent", "send", "cdx", "hi", "-w", "auth", "--json"], dbPath);
-    expect(r.exitCode).toBe(4);
-    expect(JSON.stringify(r.doc)).toContain("no row for the pane");
-    expect(fake.calls).toEqual([]);
-  });
-
-  it("a dead or gone pane, or a harness whose session starts at once (claude), is still refused unless --force", async () => {
+  it("a dead or gone pane is still refused unless --force; an immediate-start harness (claude) with a record needs no session id", async () => {
     beforeFirstPrompt();
     for (const state of ["dead", "gone"] as const) {
       paneState = state;
@@ -426,20 +383,21 @@ describe("a check sent to a just-spawned codex pane (tasks-or-calls: another fam
     }
     paneState = "live";
     db.prepare("UPDATE agents SET cli = 'claude' WHERE name = 'cdx'").run();
+    // Its record is the readiness (D6): no turn row, no session id yet, and the send goes through.
     const claude = await runCliJson(["agent", "send", "cdx", "hi", "-w", "auth", "--json"], dbPath);
-    expect(claude.exitCode).toBe(4);
-    expect(JSON.stringify(claude.doc)).toContain("no row for the pane");
-    expect(fake.calls).toEqual([]);
+    expect(claude.exitCode).toBeNull();
+    expect(claude.data).toMatchObject({ transport: "hooks", ack: "confirmed" });
+    expect(fake.submitted).toEqual(["hi"]);
   });
 
   it("--wait, as the recipe says: pasted, confirmed by the first run, and its last text answers", async () => {
     beforeFirstPrompt();
     const text = "VERDICT: F1 REFUTED the guard runs first\nEVIDENCE: src/x.ts:12";
     let reads = 0;
-    setMurmurPaneRunnerForTests(async (pane) => {
+    fake.onRead = () => {
       if (fake.submitted.length > 0 && ++reads === 3) fake.emit("turn_stopped", { text });
-      return fake.pane(pane);
-    });
+      return undefined;
+    };
     const { data, exitCode } = await runCliJson(
       ["agent", "send", "cdx", "refute F1", "-w", "auth", "--wait", "--json"],
       dbPath,
@@ -522,7 +480,7 @@ describe("mu agent send --interrupt, --fresh, --wait and mu agent abort on hooks
       wasBusy: true,
       stopped: "confirmed",
       ack: "confirmed",
-      runCount: 2,
+      runCount: 1,
       runs: 1,
       incarnation: "sess-1",
       delivered: true,
@@ -535,23 +493,45 @@ describe("mu agent send --interrupt, --fresh, --wait and mu agent abort on hooks
     ]);
   });
 
-  it("--interrupt a running claude: mu records idle?, says so, and the send still lands", async () => {
+  it("--interrupt a running claude: its record leaves working, the send lands, and mu writes nothing", async () => {
     asClaude();
+    fake.onEscape = "event";
     fake.emit("prompt_submitted");
     const r = await runCli(
       ["agent", "send", "cdx", "stop that", "-w", "auth", "--interrupt"],
       dbPath,
     );
     expect(r.exitCode).toBeNull();
-    expect(r.stdout).toContain(
-      "via hooks, interrupted a busy run, unconfirmed: idle?, confirmed: run 2",
+    expect(r.stdout).toContain("via hooks, interrupted a busy run, confirmed: run 1");
+    expect(r.stderr).toBe("");
+    expect(fake.submitted).toEqual(["stop that"]);
+  });
+
+  it("--interrupt whose Escape did not stop the turn: exit 5, the text not sent", async () => {
+    asClaude();
+    fake.emit("prompt_submitted");
+    const r = await runCliJson(
+      [
+        "agent",
+        "send",
+        "cdx",
+        "stop that",
+        "-w",
+        "auth",
+        "--interrupt",
+        "--timeout",
+        "0.2",
+        "--json",
+      ],
+      dbPath,
     );
-    expect(r.stderr).toContain("idle? (unconfirmed)");
-    expect(fake.muEvents).toEqual([{ event: "interrupted", session_id: "sess-1" }]);
+    expect(r.exitCode).toBe(5);
+    expect(r.doc).toMatchObject({ error: "AgentAbortTimeoutError" });
+    expect(fake.calls.filter((c) => c.includes("Escape"))).toHaveLength(1);
+    expect(fake.submitted).toEqual([]);
   });
 
   it("--interrupt whose paste is not acknowledged: delivered false, unconfirmed, nothing armed", async () => {
-    asClaude();
     fake.emit("prompt_submitted");
     fake.acks = false;
     let r: Awaited<ReturnType<typeof runCliJson>> | undefined;
@@ -563,7 +543,7 @@ describe("mu agent send --interrupt, --fresh, --wait and mu agent abort on hooks
     });
     expect(r?.exitCode).toBeNull();
     expect(r?.data).toMatchObject({
-      stopped: "unconfirmed",
+      stopped: "confirmed",
       ack: "unknown",
       delivered: false,
       undelivered: { reason: "unconfirmed" },
@@ -572,7 +552,7 @@ describe("mu agent send --interrupt, --fresh, --wait and mu agent abort on hooks
     expect(fake.calls.filter((c) => c[0] === "paste-buffer")).toHaveLength(1);
   });
 
-  it("mu agent abort: codex confirmed and settled; claude reads idle?, unsettled", async () => {
+  it("mu agent abort: confirmed and settled by the record leaving working; an Escape that does nothing is exit 5", async () => {
     fake.emit("prompt_submitted");
     const codex = await runCliJson(["agent", "abort", "cdx", "-w", "auth", "--json"], dbPath);
     expect(codex.exitCode).toBeNull();
@@ -584,17 +564,27 @@ describe("mu agent send --interrupt, --fresh, --wait and mu agent abort on hooks
       stopped: "confirmed",
     });
     expect(fake.submitted).toEqual([]);
-    asClaude();
-    fake.emit("prompt_submitted");
-    const claude = await runCli(["agent", "abort", "cdx", "-w", "auth"], dbPath);
-    expect(claude.exitCode).toBeNull();
-    expect(claude.stdout).toContain("busy → idle?");
     const idle = await runCli(["agent", "abort", "cdx", "-w", "auth"], dbPath);
     expect(idle.stdout).toContain("nothing to abort");
+    asClaude();
+    fake.emit("prompt_submitted");
+    const silent = await runCliJson(
+      ["agent", "abort", "cdx", "-w", "auth", "--timeout", "0.2", "--json"],
+      dbPath,
+    );
+    expect(silent.exitCode).toBe(5);
+    expect(silent.doc).toMatchObject({ error: "AgentAbortTimeoutError" });
   });
 
-  it("--fresh: the harness's fresh command, then the text, confirmed by a run in the new session", async () => {
+  it("--fresh: the harness's fresh command, then the text, confirmed by a settled run in the new session", async () => {
     fake.freshMode = "first-prompt";
+    // The new session's first turn settles after mu's paste: its Stop names the new session.
+    fake.onRead = () => {
+      if (fake.submitted.length === 2 && fake.record()?.state === "working") {
+        fake.emit("turn_stopped", { text: "fresh" });
+      }
+      return undefined;
+    };
     const { data, exitCode } = await runCliJson(
       ["agent", "send", "cdx", "start over", "-w", "auth", "--fresh", "--json"],
       dbPath,
@@ -610,19 +600,19 @@ describe("mu agent send --interrupt, --fresh, --wait and mu agent abort on hooks
     expect(fake.submitted).toEqual(["/new", "start over"]);
   });
 
-  it("--fresh to claude with no new session after /clear: exit 5, the text not sent", async () => {
+  it("--fresh to claude when /clear started no new session: the text still follows, unconfirmed and never resent", async () => {
     asClaude();
     fake.freshMode = "ignored";
     let r: Awaited<ReturnType<typeof runCliJson>> | undefined;
-    await withEnv("MU_SEND_ACK_MS", "500", async () => {
+    await withEnv("MU_SEND_ACK_MS", "200", async () => {
       r = await runCliJson(
         ["agent", "send", "cdx", "start over", "-w", "auth", "--fresh", "--json"],
         dbPath,
       );
     });
-    expect(r?.exitCode).toBe(5);
-    expect(r?.doc).toMatchObject({ error: "AgentFreshUnconfirmedError" });
-    expect(fake.submitted).toEqual(["/clear"]);
+    expect(r?.exitCode).toBeNull();
+    expect(r?.data).toMatchObject({ fresh: true, ack: "unknown", delivered: false });
+    expect(fake.submitted).toEqual(["/clear", "start over"]);
   });
 
   it("send --wait: settle returns the turn's last text, and its CLOSE block closes the task", async () => {
@@ -630,19 +620,19 @@ describe("mu agent send --interrupt, --fresh, --wait and mu agent abort on hooks
     await claimTask(db, "t1", { workstream: "auth", agentName: "cdx" });
     const text = 'Done.\n\nCLOSE: task=t1 evidence="npm test: 3 passed"\nREPORT:\nall done';
     let reads = 0;
-    setMurmurPaneRunnerForTests(async (pane) => {
+    fake.onRead = () => {
       // The harness ends the turn after the paste's ack and the wait's first read saw it running:
       // a text read only once the turn is over cannot be told from an earlier turn's.
       if (fake.submitted.length > 0 && ++reads === 3) fake.emit("turn_stopped", { text });
-      return fake.pane(pane);
-    });
+      return undefined;
+    };
     const { data, exitCode } = await runCliJson(
       ["agent", "send", "cdx", "do t1", "-w", "auth", "--wait", "--json"],
       dbPath,
     );
     expect(exitCode).toBeNull();
     expect(data).toMatchObject({
-      firing: { kind: "settled", ref: "agent:auth/cdx", incarnation: "sess-1", runs: 1 },
+      firing: { kind: "settled", ref: "agent:auth/cdx", incarnation: "sess-1", runs: 2 },
       sent: { transport: "hooks", ack: "confirmed", delivered: true },
       snapshots: [{ settled: true, lastText: text, close: { applied: true, task: "t1" } }],
     });
@@ -679,9 +669,9 @@ describe("mu agent send --interrupt, --fresh, --wait and mu agent abort on hooks
     };
     let decision: StopDecision | undefined;
     let reads = 0;
-    setMurmurPaneRunnerForTests(async (pane) => {
+    // codex runs mu's Stop hook as the turn ends: it records the turn and applies the block.
+    atRead = async () => {
       if (fake.submitted.length > 0 && ++reads === 3) {
-        // codex runs its Stop hooks (mu's, murmur's) as the turn ends: mu's applies the block.
         decision = await runStopHook(
           db,
           "codex",
@@ -695,10 +685,9 @@ describe("mu agent send --interrupt, --fresh, --wait and mu agent abort on hooks
           {},
           deps,
         );
-        fake.emit("turn_stopped", { text });
+        fake.go("idle");
       }
-      return fake.pane(pane);
-    });
+    };
     const { data, exitCode } = await runCliJson(
       ["agent", "send", "cdx", "do t1", "-w", "auth", "--wait", "--json"],
       dbPath,
@@ -707,7 +696,7 @@ describe("mu agent send --interrupt, --fresh, --wait and mu agent abort on hooks
     expect(decision).toMatchObject({ decision: "allow" });
     expect(decision?.decision === "allow" && decision.why).toContain("applied (t1 closed)");
     expect(data).toMatchObject({
-      firing: { kind: "settled", ref: "agent:auth/cdx", incarnation: "sess-1", runs: 1 },
+      firing: { kind: "settled", ref: "agent:auth/cdx", incarnation: "sess-1", runs: 2 },
       snapshots: [
         {
           settled: true,
@@ -726,12 +715,12 @@ describe("mu agent send --interrupt, --fresh, --wait and mu agent abort on hooks
 
   it("send --wait: a dialog the turn opens ends the wait as input, never as a finished run", async () => {
     let reads = 0;
-    setMurmurPaneRunnerForTests(async (pane) => {
+    fake.onRead = () => {
       if (fake.submitted.length > 0 && ++reads === 2) {
         fake.emit("permission_requested", { message: "Bash" });
       }
-      return fake.pane(pane);
-    });
+      return undefined;
+    };
     const { data, exitCode } = await runCliJson(
       ["agent", "send", "cdx", "do t1", "-w", "auth", "--wait", "--json"],
       dbPath,

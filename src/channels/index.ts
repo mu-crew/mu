@@ -25,7 +25,7 @@ export {
 export { deliver } from "./deliver.js";
 export { agentChannel, channelTarget, readAgentStates } from "./dispatch.js";
 export { ANSWER_KEY_NAMES, hooksChannel, hooksRunBaseline } from "./hooks.js";
-export { sendAckMs, writeMuEvent } from "./hooks-pane.js";
+export { sendAckMs } from "./hooks-pane.js";
 export {
   acknowledgeTurnFailure,
   awaitHooksSession,

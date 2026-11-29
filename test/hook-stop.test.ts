@@ -1,7 +1,7 @@
 // `mu hook stop` (spec D7, U10): the process-chain guards and the Stop
 // decision, in-process. Process tables are the shapes U0 recorded (a launcher
 // and its binary under a pane shell, a nested `claude -p` behind a shell); the
-// consuming wait, the holder check and murmur are injected. The real
+// consuming wait and the holder check are injected. The real
 // subprocess path is test/hook-stop.integration.test.ts.
 
 import { mkdtempSync, rmSync } from "node:fs";
@@ -377,7 +377,6 @@ describe("hook-stop: runStopHook", () => {
   let mux: MuxHarness;
   let waits: { caller: string; timeoutS: number }[];
   let outcomes: StopWaitOutcome[];
-  let events: { pane: string; event: Record<string, unknown> }[];
   let holder: boolean;
 
   beforeEach(() => {
@@ -388,7 +387,6 @@ describe("hook-stop: runStopHook", () => {
     mux = installMux("tmux", async () => ({ stdout: "", stderr: "", exitCode: 0 }));
     waits = [];
     outcomes = [];
-    events = [];
     holder = false;
   });
   afterEach(() => {
@@ -413,10 +411,6 @@ describe("hook-stop: runStopHook", () => {
         const next = outcomes.shift();
         if (next === undefined) throw new Error("unexpected wait");
         return next;
-      },
-      writeEvent: async (pane, event) => {
-        events.push({ pane, event });
-        return true;
       },
       skillMd: () => "<!-- mu:keep-driving -->\nKeep driving.\n<!-- /mu:keep-driving -->",
     };
@@ -514,7 +508,7 @@ describe("hook-stop: runStopHook", () => {
     });
   });
 
-  it("an event blocks with the consumed result, records continued, and resets the empty count", async () => {
+  it("an event blocks with the consumed result and resets the empty count", async () => {
     outcomes.push(
       { kind: "timeout" },
       { kind: "events", data: { firing: { kind: "closed", ref: "task:auth/t1" } } },
@@ -538,10 +532,6 @@ describe("hook-stop: runStopHook", () => {
     expect(waits).toEqual([
       { caller: "auth/orch", timeoutS: 590 },
       { caller: "auth/orch", timeoutS: 590 },
-    ]);
-    expect(events).toEqual([
-      { pane: "%9", event: { event: "continued", session_id: "s1" } },
-      { pane: "%9", event: { event: "continued", session_id: "s1" } },
     ]);
     expect(readKeepDriving(db, "s1").emptyBlocks).toBe(0);
   });
@@ -608,7 +598,6 @@ describe("hook-stop: runStopHook", () => {
       expect(d).toMatchObject({ decision: "allow" });
       expect(d.decision === "allow" && d.why).toContain("superseded by a newer wait of auth/orch");
       expect(waits).toHaveLength(1);
-      expect(events).toEqual([]);
     });
 
     it("nothing consumed and no live holder: it waits once more and blocks with what that wait consumed", async () => {
@@ -660,7 +649,6 @@ describe("hook-stop: runStopHook", () => {
     const d = await runStopHook(db, "claude", stop(), {}, deps());
     expect(d).toMatchObject({ decision: "allow" });
     expect(waits).toEqual([]);
-    expect(events).toEqual([]);
   });
 
   it("nothing owed, a busy caller and a failed wait each let the turn end", async () => {
@@ -668,7 +656,6 @@ describe("hook-stop: runStopHook", () => {
     for (let i = 0; i < 3; i++) {
       expect((await runStopHook(db, "claude", stop(), {}, deps())).decision).toBe("allow");
     }
-    expect(events).toEqual([]);
   });
 
   it("empty blocks stop at MU_KEEP_DRIVING_MAX in a row; a turn the user starts resets the count", async () => {
@@ -680,7 +667,6 @@ describe("hook-stop: runStopHook", () => {
     const capped = await runStopHook(db, "claude", resumed, {}, deps({}, env));
     expect(capped).toMatchObject({ decision: "allow" });
     expect(capped.decision === "allow" && capped.why).toContain("cap 2");
-    expect(events).toHaveLength(2);
     // The user types again: a fresh turn (stop_hook_active false) may block again.
     expect((await runStopHook(db, "claude", stop(), {}, deps({}, env))).decision).toBe("block");
     expect(readKeepDriving(db, "s1").emptyBlocks).toBe(1);
@@ -696,8 +682,6 @@ describe("hook-stop: runStopHook", () => {
     if (d.decision !== "block") return;
     expect(d.why).toBe("close");
     expect(d.reason).toContain("mu task close t1 -w auth");
-    // continued goes to the agent row's pane, not the env's.
-    expect(events).toEqual([{ pane: "%41", event: { event: "continued", session_id: "w-s1" } }]);
     expect((await runStopHook(db, "claude", stop("w-s1"), {}, deps(worker))).decision).toBe(
       "allow",
     );
@@ -781,8 +765,7 @@ describe("hook-stop: runStopHook", () => {
     );
     expect(d).toMatchObject({ decision: "allow" });
     expect(d.decision === "allow" && d.why).toContain("CLOSE block for t1: applied (t1 closed)");
-    // No block: the report stays the turn's last text, and no `continued` is written.
-    expect(events).toEqual([]);
+    // No block: the report stays the turn's last text.
     expect(readTurnRecord(db, { paneId: "%41", identity: null })?.turns).toBe(1);
     expect(getTask(db, "t1", "auth")?.status).toBe("CLOSED");
     expect(notes("t1")).toEqual([
@@ -880,7 +863,6 @@ describe("hook-stop: runStopHook", () => {
     expect(getTask(db, "t1", "auth")?.status).toBe("IN_PROGRESS");
     expect(getTask(db, "t2", "auth")?.status).toBe("IN_PROGRESS");
     expect(db.prepare("SELECT COUNT(*) AS n FROM agent_settles").get()).toEqual({ n: 0 });
-    expect(events).toEqual([]);
   });
 
   it("a CLOSE block for a task the worker does not own is no report: the nudge still fires", async () => {
@@ -966,7 +948,6 @@ describe("hook-stop: runStopHook", () => {
     };
     expect((await runStopHook(db, "claude", stop(), {}, nested)).decision).toBe("allow");
     expect(waits).toEqual([]);
-    expect(events).toEqual([]);
   });
 
   it("a consumed event still blocks when the bookkeeping after the wait fails", async () => {
@@ -984,25 +965,6 @@ describe("hook-stop: runStopHook", () => {
     const d = await runStopHook(db, "claude", stop(), {}, failing);
     expect(d).toMatchObject({ decision: "block", why: "events" });
     expect(d.decision === "block" && d.reason).toContain('"ref":"task:auth/t1"');
-    // continued falls back to the env's pane.
-    expect(events).toEqual([{ pane: "%9", event: { event: "continued", session_id: "s1" } }]);
-  });
-
-  it("a failing murmur does not undo a block", async () => {
-    outcomes.push({ kind: "events", data: { firing: { kind: "closed" } } });
-    const d = await runStopHook(
-      db,
-      "claude",
-      stop(),
-      {},
-      {
-        ...deps(),
-        writeEvent: async () => {
-          throw new Error("murmur gone");
-        },
-      },
-    );
-    expect(d).toMatchObject({ decision: "block", why: "events" });
   });
 
   it("drops codex's title-generation Stop", async () => {
@@ -1072,7 +1034,6 @@ describe("hook-stop: runStopHook", () => {
       ).toEqual({ decision: "allow", why: `turn ${status}` });
     }
     expect(waits).toEqual([]);
-    expect(events).toEqual([]);
   });
 
   it("cursor-agent: loop_count 0 is a turn the user started and resets the empty count", async () => {

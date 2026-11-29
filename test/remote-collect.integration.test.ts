@@ -24,7 +24,6 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { AgentReplacedError } from "../src/agents/errors.js";
 import { closeAgent, getAgent, insertAgent } from "../src/agents.js";
-import { setMurmurHookRunnerForTests } from "../src/channels/hooks-pane.js";
 import { classifyError } from "../src/cli/handle.js";
 import { type Db, openDb } from "../src/db.js";
 import {
@@ -169,7 +168,7 @@ describe("collect", () => {
     expect(gitIn(local, "cat-file", "-t", head)).toBe("commit");
   });
 
-  it("a remote hook harness worker (spec D11): its commits, then its last turn's CLOSE block closes its task once", async () => {
+  it("a remote hook harness worker (spec D11): its commits collect; its close is refused until its node can be read (u6)", async () => {
     const node = fakeRemoteNode(dir);
     addHost(db, {
       name: "hk",
@@ -185,30 +184,16 @@ describe("collect", () => {
     ).run(row.incarnation);
     addTask(db, { workstream: "auth", localId: "t1", title: "t1" });
     await claimTask(db, "t1", { workstream: "auth", agentName: "worker-1" });
-    const relayed: string[] = [];
-    setMurmurHookRunnerForTests(async (_pane, event) => {
-      relayed.push(String(event.event));
-      return true;
+    // The node's state read is not built until u6: the commits still collect, and the close
+    // says why it was not applied, rather than closing on a turn nobody read.
+    const head = commitIn("worker-1", "a.txt");
+    const r = await collect("worker-1");
+    expect(r).toMatchObject({
+      head,
+      changed: true,
+      close: { applied: false, task: null, reason: expect.stringContaining("host was not read") },
     });
-    try {
-      const head = commitIn("worker-1", "a.txt");
-      node.emit("session_start", { source: "startup" });
-      node.emit("prompt_submitted");
-      node.emit("turn_stopped", {
-        text: 'did it\nCLOSE: task=t1 evidence="make: ok"\nREPORT:\nall',
-      });
-      const r = await collect("worker-1");
-      expect(r).toMatchObject({ head, changed: true, close: { applied: true, task: "t1" } });
-      expect(getTask(db, "t1", "auth")?.status).toBe("CLOSED");
-      expect(relayed).toEqual(["session_start", "prompt_submitted", "turn_stopped"]);
-      // A second collect reads the same turn: applied once.
-      expect((await collect("worker-1")).close).toMatchObject({
-        applied: false,
-        reason: "already applied",
-      });
-    } finally {
-      setMurmurHookRunnerForTests(null);
-    }
+    expect(getTask(db, "t1", "auth")?.status).toBe("IN_PROGRESS");
   });
 
   it("a pi worker's collect reads no node and carries no close", async () => {

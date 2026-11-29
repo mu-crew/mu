@@ -37,7 +37,7 @@ describe("openDb", () => {
     expect(existsSync(dirname(nested))).toBe(true);
   });
 
-  it("applies exactly the 33 v14 tables", () => {
+  it("applies exactly the 34 v14 tables", () => {
     const db = openDb({ path: dbPath });
     const tables = (
       db
@@ -53,6 +53,7 @@ describe("openDb", () => {
       "checks",
       "delegate_calls",
       "effects",
+      "hook_acks",
       "hook_turns",
       "host_channels",
       "host_profiles",
@@ -81,7 +82,7 @@ describe("openDb", () => {
       "workstreams",
       "worktrees",
     ]);
-    expect(tables).toHaveLength(33);
+    expect(tables).toHaveLength(34);
     expect([...tables].sort()).toEqual(tables);
     // The literal 14 is a deliberate pin: bumping the schema must touch this test.
     const v = (
@@ -453,6 +454,7 @@ describe("openDb", () => {
       "checks",
       "delegate_calls",
       "effects",
+      "hook_acks",
       "hook_turns",
       "host_channels",
       "host_profiles",

@@ -1,7 +1,7 @@
 // The hooks channel's pane report on OSC 7501 + the Stop recorder's turn row:
 // the mapping, the send gate, the ack helpers, and the liveness guard.
 
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, renameSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -12,9 +12,10 @@ import {
   freshStarted,
   type HooksPane,
   hooksPaneOf,
-  hooksReadFailure,
+  NO_RECORD,
   pollPane,
   readHooksPane,
+  readHooksPaneResult,
   resetHooksPaneForTests,
   runInNewSession,
   runStarted,
@@ -63,7 +64,6 @@ describe("hooksPaneOf: the OSC record and the turn row, as one report", () => {
       errorAt: null,
       lastText: "hello",
       lastTextRun: 2,
-      confirmed: true,
     });
   });
 
@@ -330,8 +330,10 @@ describe("readHooksPane: the multiplexer's record and the recorder's row", () =>
     current = program({ state: "idle", sinceMs: Date.now() });
     // Under vitest the real default DB is refused: unknown, with the reason, never silent nulls.
     expect(await readHooksPane("%3")).toBeUndefined();
-    expect(hooksReadFailure()).toContain("could not be opened");
-    expect(sendGate(undefined, Date.now(), STALE)).toMatchObject({
+    const failed = await readHooksPaneResult("%3");
+    expect(failed.why).toContain("could not be opened");
+    // The reason travels with the read it belongs to, into the gate.
+    expect(sendGate(failed.pane, Date.now(), STALE, failed.why)).toMatchObject({
       state: "unknown",
       reason: expect.stringContaining("could not be opened"),
     });
@@ -342,8 +344,40 @@ describe("readHooksPane: the multiplexer's record and the recorder's row", () =>
         runCount: 1,
         sessionId: "s1",
       });
-      expect(hooksReadFailure()).toBeUndefined();
+      expect((await readHooksPaneResult("%3")).why).toBeUndefined();
     });
+  });
+
+  it("a record-less read says so, and a failed read does not name that cause", async () => {
+    current = undefined;
+    expect(await readHooksPaneResult("%3", null, db)).toEqual({ pane: undefined, why: NO_RECORD });
+  });
+
+  it("the read-only handle reopens when the DB file is replaced or removed under it", async () => {
+    agent("claude");
+    stop("one");
+    current = program({ state: "idle", sinceMs: Date.now() });
+    const path = join(dir, "mu.db");
+    await withEnv("MU_DB_PATH", path, async () => {
+      expect(await readHooksPane("%3")).toMatchObject({ runCount: 1 });
+      // Another file at the path (a restored copy with two turns): a new inode, read afresh.
+      const other = openDb({ path: join(dir, "other.db") });
+      insertAgent(other, { name: "w1", workstream: "ws", paneId: "%3", cli: "claude" });
+      recordStop(other, { paneId: "%3", identity: null }, { session_id: "s1" });
+      recordStop(other, { paneId: "%3", identity: null }, { session_id: "s1" });
+      other.close();
+      db.close();
+      // The replacement carries its own journal files, not the old file's.
+      for (const ext of ["-wal", "-shm"]) rmSync(`${path}${ext}`, { force: true });
+      renameSync(join(dir, "other.db"), path);
+      expect(await readHooksPane("%3")).toMatchObject({ runCount: 2 });
+      // The file gone: not read from the old inode, and the reason is the open's.
+      for (const ext of ["", "-wal", "-shm"]) rmSync(`${path}${ext}`, { force: true });
+      const gone = await readHooksPaneResult("%3");
+      expect(gone.pane).toBeUndefined();
+      expect(gone.why).toContain("could not be opened");
+    });
+    db = openDb({ path: join(dir, "again.db") });
   });
 
   it("a fast turn between polls: idle -> idle with the count up still confirms", async () => {

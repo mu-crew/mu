@@ -25,6 +25,9 @@ import type {
   ChannelWatch,
 } from "./types.js";
 
+/** A reading without the channel's own marks, as it reaches mu. */
+const stripMarks = ({ unanswered: _u, ...turn }: ChannelReading): ChannelReading => turn;
+
 type TurnRead = Exclude<ChannelImpl["readTurns"], "base">;
 
 /**
@@ -61,9 +64,12 @@ export async function composedStates(
       if (agent === undefined) continue;
       const live = liveness.get(key);
       if (live !== undefined) readings.set(key, readingWithLiveness(turn, await live(agent)));
-      else if (views && (turn.ctl === "missing" || turn.ctl === "refused"))
+      else if (
+        views &&
+        (turn.ctl === "missing" || turn.ctl === "refused" || turn.unanswered === true)
+      )
         unanswered.set(key, turn);
-      else readings.set(key, await withJobLiveness(turn, stateRefJob(agent)));
+      else readings.set(key, await withJobLiveness(stripMarks(turn), stateRefJob(agent)));
     }
   }
   // A plugin channel's agent it gave no reading for: unknown turn, its liveness still the job's
@@ -92,7 +98,7 @@ export async function composedStates(
     const turn = unanswered.get(key);
     const agent = byKey.get(key);
     if (turn === undefined || agent === undefined) readings.set(key, view);
-    else readings.set(key, await withJobLiveness(turn, stateRefJob(agent), view));
+    else readings.set(key, await withJobLiveness(stripMarks(turn), stateRefJob(agent), view));
   }
   return readings;
 }

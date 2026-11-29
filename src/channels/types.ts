@@ -3,9 +3,9 @@
 // A pane agent is reached through exactly one channel. `ctl` is pi's control
 // socket: exact state, a blocking watch of a run's end, run baselines, msgId
 // receipts, a write fence and the settled run's text. `hooks` is a hook
-// harness's pane on tmux: state from murmur's pane inbox, delivery by paste,
-// confirmed by the harness's `run_count`. `mux` is what the multiplexer and
-// murmur report for any other pane: state only, polled. The
+// harness's pane on tmux: state from its OSC 7501 record and the Stop
+// recorder's turn row, delivery by paste, confirmed by a busy flip or a settled-turn
+// rise. `mux` is what the multiplexer reports for any other pane: state only, polled. The
 // wait engine (src/wait.ts) reads agents through this seam
 // (`WaitOptions.readAgents` / `watchAgent`, built in src/wait-ctl.ts).
 //
@@ -62,7 +62,7 @@ export interface ChannelCaps {
   >;
   /** `mid-turn`: a steer joins the running turn; `as-send`: sent as plain text; `none`: refused. */
   steer: "mid-turn" | "as-send" | "none";
-  /** `exact`: the stop is confirmed; `unconfirmed`: it may read `idle?`; `none`: refused. */
+  /** `exact`: the stop is confirmed; `unconfirmed`: it may not be (a plugin channel's); `none`: refused. */
   interrupt: "exact" | "unconfirmed" | "none";
   /** `in-place`: a new session in the same job; `new-job`: close then spawn; `none`: refused. */
   fresh: "in-place" | "new-job" | "none";
@@ -115,7 +115,7 @@ export interface ChannelTarget {
  * <key> --json`), after its events were relayed into the local pane's inbox.
  */
 export interface RemoteSnapshot {
-  /** murmur's word for the worker (`working`, `idle`, `idle?`, `blocked`, ...); null: nothing claimed the key. */
+  /** The worker's state word (`working`, `idle`, `blocked`, ...); null: nothing claimed the key. */
   state: string | null;
   harness: string | null;
   sessionId: string | null;
@@ -214,7 +214,14 @@ export type MessageCheck =
  * typecheck). Liveness is the job's word (`withJobLiveness`, src/jobs/kinds.ts),
  * applied by the channel layer (./compose.ts), never by a channel.
  */
-export type ChannelReading = Omit<StateReading, "alive"> & { readonly alive?: never };
+export type ChannelReading = Omit<StateReading, "alive"> & {
+  readonly alive?: never;
+  /**
+   * The channel could not read the agent's turn (hooks: no OSC record on the pane): its
+   * liveness is the view's, as for a control socket that does not answer (compose.ts).
+   */
+  readonly unanswered?: true;
+};
 
 /**
  * An observation as a channel's watch reports it: a dead agent is only the
@@ -236,6 +243,8 @@ export interface ChannelReadOptions {
   now?: number;
   /** Roots the derived control socket path (spawn uses the DB's directory). */
   stateDir?: string;
+  /** mu's DB, when the caller has it open: the hooks channel reads its turn rows from it. */
+  db?: Db;
   /** Keys (`<workstream>/<name>`) whose state another channel owns: read only whether the pane is alive. */
   livenessOnly?: ReadonlySet<string>;
 }
@@ -252,6 +261,7 @@ export interface SentFacts {
   incarnation?: string;
   ack?: "confirmed" | "unknown" | "sent";
   runCount?: number;
+  runsBefore?: number;
   sessionId?: string;
   msgId?: string;
 }
@@ -306,8 +316,7 @@ export interface ChannelImpl extends ChannelDelivery {
    * The channel's own batched, non-blocking read of its agents, keyed
    * `<workstream>/<name>`: turn state and its link (a ctl agent whose socket
    * does not answer reads `unknown` with `ctl` `missing` or `refused`).
-   * `base`: the channel's state is the shared pane read (murmur's pane
-   * options, the multiplexer's status), read with the view in one batch.
+   * `base`: the channel's state is the shared pane read (the multiplexer's status), read with the view in one batch.
    */
   readonly readTurns:
     | ((
@@ -388,8 +397,13 @@ export type SendResult = {
    * confirms it (spec D11).
    */
   ack?: "confirmed" | "unknown" | "sent";
-  /** hooks only: the agent's `run_count` at the ack, else the one the gate read before the paste. */
+  /** hooks only: the agent's settled-turn count at the ack, else the one the gate read before the paste. */
   runCount?: number;
+  /**
+   * hooks only: the settled-turn count the gate read before the paste (0 for a pane with no turn
+   * row): the wait's baseline, so a turn that already settled by the ack is past it (D7).
+   */
+  runsBefore?: number;
   /** hooks only: the harness session the run count belongs to. */
   sessionId?: string;
   /**
@@ -444,7 +458,7 @@ export type DeliveryOptions = SendOptions & {
   /**
    * Internal, hooks only: mu has recorded no send to this agent since its
    * spawn (`sentSinceSpawn`). A plain send may then pass a codex or muse pane
-   * murmur has no row for yet without `force` (spec D4); absent, it is refused.
+   * has no turn row for yet without `force` (spec D4); absent, it is refused.
    * Such a pane's ack also waits `MU_FIRST_SEND_ACK_MS`, not `MU_SEND_ACK_MS`.
    * A fresh task spawn's pointer passes it with `force`.
    */
@@ -523,14 +537,9 @@ export type InterruptResult = {
   incarnation?: string;
   /** ctl only: set when the reply never arrived and `status {msgId}` confirmed the interrupt landed. */
   receipt?: "confirmed-after-timeout";
-  /**
-   * hooks only, when the agent was busy: `confirmed` when the harness itself
-   * reported the stop (codex's and muse's `Interrupt`, cursor-agent's aborted
-   * `stop`, or a turn that ended on its own), `unconfirmed` when it reports
-   * none (claude): mu wrote `interrupted`, which murmur reads as `idle?`.
-   */
+  /** When the agent was busy: `confirmed` when its channel saw the stop (hooks: its own record left `working`), else `unconfirmed` (a plugin channel's). */
   stopped?: "confirmed" | "unconfirmed";
-  /** hooks only: the text's paste, confirmed by `run_count` as a send is (SendResult.ack). */
+  /** hooks only: the text's paste, confirmed by a busy flip or a turn rise as a send is (SendResult.ack). */
   ack?: "confirmed" | "unknown" | "sent";
   /** hooks only: the agent's `run_count` at the ack, else the one read before the paste. */
   runCount?: number;
@@ -548,7 +557,7 @@ export interface AbortOutcome {
   aborted: boolean;
   /** pi had queued messages before the abort (pi returns them to the editor). */
   pending: boolean;
-  /** hooks only, when an abort was sent: as InterruptResult.stopped (`unconfirmed`: settled is false). */
+  /** When an abort was sent: as InterruptResult.stopped (`unconfirmed`: settled is false). */
   stopped?: "confirmed" | "unconfirmed";
 }
 

@@ -64,8 +64,6 @@ export {
   AgentExistsError,
   AgentExtensionOutdatedError,
   AgentFreshNeedsCtlError,
-  AgentFreshUnconfirmedError,
-  AgentInterruptUnrecordedError,
   AgentLockBusyError,
   AgentModelNeedsCtlError,
   AgentModelRefusedError,

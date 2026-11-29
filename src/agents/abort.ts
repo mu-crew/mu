@@ -8,8 +8,8 @@
 // interruptAgent (`mu agent send --interrupt`) is abort + send as one
 // ctl op with a msgId receipt; an extension without msgId is refused up
 // front (AgentExtensionOutdatedError), never half-served. On hooks both
-// press the harness's interrupt key, confirmed by its own event where it has
-// one (claude has none: `idle?`). A channel that cannot abort (mux) refuses
+// press the harness's interrupt key, confirmed by its own status record
+// leaving `working`. A channel that cannot abort (mux) refuses
 // both with AgentAbortNeedsCtlError.
 
 import { getAgent } from "../agents.js";

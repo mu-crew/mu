@@ -22,10 +22,7 @@ import { JobSpecUnsupportedError, RemoteBaseRefError } from "../src/agents/spawn
 import { spawnForTask } from "../src/agents/task-spawn.js";
 import { getAgent, sendToAgent } from "../src/agents.js";
 import { getCarrierJobByName, listCarrierJobs } from "../src/carrier-jobs.js";
-import {
-  setMurmurHookRunnerForTests,
-  setMurmurPaneRunnerForTests,
-} from "../src/channels/hooks-pane.js";
+import { REMOTE_HOOKS_UNSUPPORTED } from "../src/channels/hooks-remote.js";
 import { channelTarget } from "../src/channels/index.js";
 import { cmdWait } from "../src/cli/wait.js";
 import { ctlSocketPath, remoteCtlSocketPath } from "../src/ctl/path.js";
@@ -46,7 +43,6 @@ import { agentRevision } from "../src/revision.js";
 import { addTask } from "../src/tasks/edit.js";
 import { getTask, taskIdFor } from "../src/tasks.js";
 import { INC, withHello } from "./_ctl-ext.js";
-import { type FakeHarness, fakeHarness } from "./_fake-harness.js";
 import { type FakeRemoteNode, fakeRemoteNode } from "./_fake-remote-node.js";
 import { copyGitFixture, gitIn as git } from "./_git.js";
 import { fakePlugin, jobSeams, linkSeam } from "./_plugin.js";
@@ -527,23 +523,14 @@ describe("admission follows the link's slots (§4.2, §I)", () => {
   });
 });
 
-describe("a hook harness on remote hooks, read through the plugin's link (spec D11)", () => {
+describe("a hook harness on remote hooks (spec D11): spawned, its state read refused until u6", () => {
   let node: FakeRemoteNode;
-  let fake: FakeHarness;
 
   beforeEach(() => {
     node = fakeRemoteNode(h.dir);
-    fake = fakeHarness(h.dir, "%1", "sess-1");
-    setMurmurPaneRunnerForTests(fake.pane);
-    setMurmurHookRunnerForTests(fake.hook);
   });
 
-  afterEach(() => {
-    setMurmurPaneRunnerForTests(null);
-    setMurmurHookRunnerForTests(null);
-  });
-
-  it("a tmux-like backend: hooks with a remote key in the env and the anchor, read by link.exec", async () => {
+  it("a tmux-like backend: hooks with a remote key in the env and the anchor; its read fails with a reason", async () => {
     await staticPlugin({}, {}, { pathPrefix: join(node.dir, "bin") });
     forwardOnView({ anchorsPanes: true, pasteToPane: async () => {} });
     await h.spawn({ cli: "claude", cwd: remote });
@@ -563,11 +550,14 @@ describe("a hook harness on remote hooks, read through the plugin's link (spec D
     expect(spec.cmd).toContain(key);
     expect(viewCommand()).not.toContain("</dev/null");
 
-    node.emit("session_start", { source: "startup" });
+    // The node's state read is not built until u6: it fails with a reason and runs nothing there.
+    const execsBefore = h.calls("link.exec").length;
     const r = await channelTarget(h.db, row).remote?.read();
-    expect(r).toMatchObject({ ok: true, snapshot: { sessionId: "sess-1" } });
-    const execs = h.calls("link.exec").map((c) => String(c.params.script));
-    expect(execs.some((s) => s.includes("murmur pane --remote"))).toBe(true);
+    expect(r).toMatchObject({
+      ok: false,
+      reason: expect.stringContaining(REMOTE_HOOKS_UNSUPPORTED),
+    });
+    expect(h.calls("link.exec")).toHaveLength(execsBefore);
   });
 
   it("a backend that does not anchor and paste: the harness is on mux, interactive, no key", async () => {

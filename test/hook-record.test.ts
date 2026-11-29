@@ -3,7 +3,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { type Db, openDb } from "../src/db.js";
-import { readTurnRecord, recordStop, recordText } from "../src/hook-record.js";
+import {
+  readErrorAck,
+  readTurnRecord,
+  recordStop,
+  recordText,
+  writeErrorAck,
+} from "../src/hook-record.js";
 
 // Minimal native payloads: the sibling murmur release fixtures are unavailable.
 const fixtures = JSON.parse(
@@ -136,5 +142,35 @@ describe("hook turn recorder", () => {
       recordText(db, key, payload);
     }
     expect(readTurnRecord(db, key)).toBeUndefined();
+  });
+});
+
+describe("error acknowledgement (hook_acks)", () => {
+  it("none until written; the last write wins; a later error time is not covered by it", () => {
+    expect(readErrorAck(db, key)).toBeUndefined();
+    expect(writeErrorAck(db, key, 1_700_000_000_000)).toBe(true);
+    expect(readErrorAck(db, key)).toBe(1_700_000_000_000);
+    expect(writeErrorAck(db, key, 1_700_000_005_000)).toBe(true);
+    expect(readErrorAck(db, key)).toBe(1_700_000_005_000);
+  });
+
+  it("is per pane and per mux identity; an unfenced read sees the pane's mark", () => {
+    writeErrorAck(db, key, 10);
+    expect(readErrorAck(db, { paneId: "%8", identity: "server-a" })).toBeUndefined();
+    expect(readErrorAck(db, { paneId: "%7", identity: "server-b" })).toBeUndefined();
+    expect(readErrorAck(db, { paneId: "%7", identity: null })).toBe(10);
+    writeErrorAck(db, { paneId: "%9", identity: null }, 20);
+    expect(readErrorAck(db, { paneId: "%9", identity: "server-a" })).toBe(20);
+    // One row per pane and identity, however often it is acknowledged.
+    writeErrorAck(db, { paneId: "%9", identity: null }, 30);
+    const n = db.prepare("SELECT COUNT(*) AS n FROM hook_acks WHERE pane_id = '%9'").get() as {
+      n: number;
+    };
+    expect(n.n).toBe(1);
+  });
+
+  it("a write that cannot be made says false, never throws", () => {
+    db.exec("DROP TABLE hook_acks");
+    expect(writeErrorAck(db, key, 1)).toBe(false);
   });
 });

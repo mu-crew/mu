@@ -26,7 +26,7 @@ Follow [merge](merge.md): inline, or past ~4 workers through a merge task.
 
 `--steer`: after the tool. `--interrupt`: now, kills the tool. `--fresh`: unrelated work.
 
-`hooks`: `--interrupt` is Escape (claude then reads `idle?`); `ack: unknown`: never resend.
+`hooks`: `--interrupt` is Escape (exit 5 if stuck); `ack: unknown`: never resend.
 
 ## Delegate waves
 

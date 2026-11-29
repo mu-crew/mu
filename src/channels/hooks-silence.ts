@@ -42,7 +42,7 @@ export async function hookSilence(
   if (pane === undefined) return undefined;
   if (pane.activity !== null) {
     if (pane.activity === "running" || pane.blocked !== null) return undefined;
-    if (sent.runs === undefined || pane.runCount !== sent.runs) return undefined;
+    if (sent.runs === undefined || (pane.runCount ?? 0) !== sent.runs) return undefined;
     if (pane.updatedAt === null || pane.updatedAt >= sent.at) return undefined;
   }
   const tail = await paneTail(agent.paneId, agent.paneIdentity);

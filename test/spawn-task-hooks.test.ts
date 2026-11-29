@@ -3,7 +3,7 @@
 // writes the brief to `.mu/brief-<agent>-<attempt key>.md` (with
 // `.mu/.gitignore`), pastes ONE line pointing at it, and confirms it by
 // run_count. An unconfirmed paste is UNKNOWN, and a replay promotes it to
-// `sent` only once the inbox shows the run. A fake hook harness
+// `sent` only once a settled turn shows the run. A fake hook harness
 // (test/_fake-harness.ts) stands in for the worker on pane %1.
 
 import { existsSync, mkdtempSync, readdirSync, readFileSync } from "node:fs";
@@ -19,10 +19,6 @@ import {
   spawnAgent,
   spawnForTask,
 } from "../src/agents.js";
-import {
-  setMurmurHookRunnerForTests,
-  setMurmurPaneRunnerForTests,
-} from "../src/channels/hooks-pane.js";
 import { type Db, openDb } from "../src/db.js";
 import { addTask } from "../src/tasks/edit.js";
 import { getTask, selectTaskNotes, taskIdFor } from "../src/tasks.js";
@@ -31,7 +27,6 @@ import { ensureWorkstream } from "../src/workstream.js";
 import { withEnv } from "./_env.js";
 import { type FakeHarness, fakeHarness } from "./_fake-harness.js";
 import { rmFixtureDir } from "./_fs.js";
-import { installMurmurHooks } from "./_murmur-hooks.js";
 import { installMux, type MuxHarness } from "./_mux.js";
 import { runCliJson } from "./_runCli.js";
 import { freshMockState, type MockState, mockTmux } from "./_verbs-mock.js";
@@ -42,10 +37,12 @@ let db: Db;
 let mux: MuxHarness;
 let state: MockState;
 let fake: FakeHarness;
-/** Every `murmur pane` read, in order (the pane id each asked about). */
-let reads: string[];
+/** How many reads of the pane's record there have been. */
+let reads: number;
 /** How many reads came before the (first) paste. */
 let readsAtPaste: number;
+/** Side effects timed to a read (the harness acting after mu has looked). */
+let atRead: ((n: number) => void) | null;
 let saved: Record<string, string | undefined>;
 
 beforeEach(() => {
@@ -60,26 +57,25 @@ beforeEach(() => {
   ensureWorkstream(db, "auth");
   addTask(db, { localId: "t1", workstream: "auth", title: "T", impact: 50, effortDays: 1 });
   // The first pane the mock tmux opens is %1: the fake worker's.
-  fake = fakeHarness(dir, "%1", "sess-1");
-  reads = [];
+  fake = fakeHarness(dir, "%1", "sess-1", db);
+  reads = 0;
   readsAtPaste = -1;
-  setMurmurPaneRunnerForTests(async (pane) => {
-    reads.push(pane);
-    return fake.pane(pane);
-  });
-  setMurmurHookRunnerForTests(fake.hook);
+  atRead = null;
+  fake.onRead = (n) => {
+    reads = n;
+    atRead?.(n);
+    return undefined;
+  };
   state = freshMockState();
   const tmux = mockTmux(state).executor;
   mux = installMux("tmux", async (args) => {
-    if (args[0] === "paste-buffer" && readsAtPaste < 0) readsAtPaste = reads.length;
+    if (args[0] === "paste-buffer" && readsAtPaste < 0) readsAtPaste = reads;
     return fake.tmux(args) ?? tmux(args);
   });
 });
 
 afterEach(() => {
   mux.restore();
-  setMurmurPaneRunnerForTests(null);
-  setMurmurHookRunnerForTests(null);
   resetSleep();
   resetCommandResolverForTests();
   db.close();
@@ -110,12 +106,9 @@ const paneCmd = (id: string) => state.panes.get(id)?.command ?? "";
 describe("a hooks worker's task brief: a file and a one-line pointer (spec D17)", () => {
   it("claude: waits for session_start, writes the brief file, pastes one pointer, confirmed by run_count", async () => {
     // The session starts on the third read, as a harness that takes a moment to boot.
-    const pane = fake.pane;
-    setMurmurPaneRunnerForTests(async (id) => {
-      reads.push(id);
-      if (reads.length === 3) fake.emit("session_start", { source: "startup" });
-      return pane(id);
-    });
+    atRead = (n) => {
+      if (n === 3) fake.emit("session_start", { source: "startup" });
+    };
     const out = await spawnForTask(db, req());
     // Two empty readiness reads, the one that saw the session, then the paste gate's.
     expect(readsAtPaste).toBe(4);
@@ -129,11 +122,11 @@ describe("a hooks worker's task brief: a file and a one-line pointer (spec D17)"
     expect(fake.submitted[0]).toContain(briefPath());
     expect(fake.submitted[0]).not.toContain("\n");
     expect(fake.submitted[0]).not.toContain("do the thing");
-    // The receipt: hooks, the session as incarnation, the turns settled before the brief's run.
+    // The receipt: hooks; no Stop has run, so no session id and no settled turn before the brief's run.
     expect(receipt()).toMatchObject({
       state: "sent",
       transport: "hooks",
-      incarnation: "sess-1",
+      incarnation: null,
       runs: 0,
     });
     expect(getTask(db, "t1", "auth")?.ownerId).toBe(getAgent(db, "worker-1", "auth")?.incarnation);
@@ -172,11 +165,26 @@ describe("a hooks worker's task brief: a file and a one-line pointer (spec D17)"
     expect(receipt()).toMatchObject({
       state: "sent",
       transport: "hooks",
-      incarnation: "sess-1",
+      incarnation: null,
       runs: 0,
     });
     expect(paneCmd("%1")).toMatch(/ mu-anchor 'codex --dangerously-bypass-approvals-and-sandbox'$/);
   });
+
+  it.each(["codex", "muse"])(
+    "%s: an idle record and no turn row yet is its pre-prompt state: pasted, confirmed by the busy flip",
+    async (cli) => {
+      fake.beforeFirstPrompt();
+      fake.onSubmit = () => {
+        fake.emit("session_start", { source: "startup" });
+        fake.emit("prompt_submitted");
+      };
+      const out = await spawnForTask(db, req(cli));
+      expect(out).toMatchObject({ state: "sent", brief: "recorded" });
+      expect(receipt()).toMatchObject({ state: "sent", incarnation: null, runs: 0 });
+      expect(pastes()).toHaveLength(1);
+    },
+  );
 
   it("killed between pane and claim: the replay claims, writes and pastes once; a second replay sends nothing", async () => {
     fake.emit("session_start", { source: "startup" });
@@ -228,12 +236,12 @@ describe("a hooks worker's task brief: a file and a one-line pointer (spec D17)"
       const out = await spawnForTask(db, req());
       expect(out).toMatchObject({ state: "unknown", brief: "pending" });
     });
-    // The baseline the replay compares against: the session and its count before the pointer.
+    // The baseline the replay compares against: no Stop yet, so no session and no settled turn.
     expect(receipt()).toMatchObject({
       state: "unknown",
       transport: "hooks",
-      incarnation: "sess-1",
-      runs: 0,
+      incarnation: null,
+      runs: null,
     });
     expect(briefs()).toEqual([]);
     // The pane and the claim are kept: the prompt may be running.
@@ -244,8 +252,9 @@ describe("a hooks worker's task brief: a file and a one-line pointer (spec D17)"
     expect(quiet).toMatchObject({ state: "unknown", replay: true, checked: "not-accepted" });
     expect(pastes()).toHaveLength(1);
 
-    // The worker took the pointer late (a dialog closed, a slow start): its run reaches the inbox.
+    // The worker took the pointer late (a dialog closed, a slow start): its turn settles.
     fake.emit("prompt_submitted");
+    fake.emit("turn_stopped", { text: "done" });
     const promoted = await spawnForTask(db, req());
     expect(promoted).toMatchObject({
       state: "sent",
@@ -269,6 +278,7 @@ describe("a hooks worker's task brief: a file and a one-line pointer (spec D17)"
     expect(receipt()).toMatchObject({ state: "unknown", incarnation: "sess-1", runs: 1 });
     expect(await spawnForTask(db, req())).toMatchObject({ state: "unknown", replay: true });
     fake.emit("prompt_submitted");
+    fake.emit("turn_stopped", { text: "the pointer's" });
     expect(await spawnForTask(db, req())).toMatchObject({ state: "sent", replay: true });
     expect(receipt()?.runs).toBe(1);
   });
@@ -281,12 +291,14 @@ describe("a hooks worker's task brief: a file and a one-line pointer (spec D17)"
       expect(out).toMatchObject({ state: "unknown", brief: "pending" });
     });
     expect(receipt()).toMatchObject({ state: "unknown", transport: "hooks", incarnation: null });
+    // No record at all: the replay cannot read the pane, and says so.
     expect(await spawnForTask(db, req("codex"))).toMatchObject({
       state: "unknown",
-      checked: "not-accepted",
+      checked: "unreachable",
     });
     fake.emit("session_start", { source: "startup" });
     fake.emit("prompt_submitted");
+    fake.emit("turn_stopped", { text: "done" });
     expect(await spawnForTask(db, req("codex"))).toMatchObject({
       state: "sent",
       replay: true,
@@ -299,13 +311,16 @@ describe("a hooks worker's task brief: a file and a one-line pointer (spec D17)"
 
   it("a run in another session than the baseline's never promotes (a /clear and a prompt typed by hand)", async () => {
     fake.emit("session_start", { source: "startup" });
+    fake.emit("prompt_submitted");
+    fake.emit("turn_stopped", { text: "earlier" });
     fake.acks = false;
     await withEnv("MU_SEND_ACK_MS", "500", async () => {
       await spawnForTask(db, req());
     });
-    expect(receipt()).toMatchObject({ state: "unknown", incarnation: "sess-1", runs: 0 });
+    expect(receipt()).toMatchObject({ state: "unknown", incarnation: "sess-1", runs: 1 });
     fake.emit("session_start", { source: "clear", session_id: "sess-2" });
     fake.emit("prompt_submitted", { session_id: "sess-2" });
+    fake.emit("turn_stopped", { session_id: "sess-2", text: "typed by hand" });
     expect(await spawnForTask(db, req())).toMatchObject({
       state: "unknown",
       replay: true,
@@ -326,12 +341,6 @@ describe("a hooks worker's task brief: a file and a one-line pointer (spec D17)"
 });
 
 describe("spawn --send (no --task) to a first-prompt harness", () => {
-  /** murmur on PATH with codex's and muse's hooks: the exemption needs them for a local worker. */
-  let restoreHooks: () => void;
-  beforeEach(() => {
-    restoreHooks = installMurmurHooks(dir, ["codex", "muse"]);
-  });
-  afterEach(() => restoreHooks());
   /** codex and muse report their session only with the first prompt (U0): the real order. */
   const firstPromptStarts = (): void => {
     fake.onSubmit = () => {
@@ -341,7 +350,7 @@ describe("spawn --send (no --task) to a first-prompt harness", () => {
   };
 
   it.each(["codex", "muse"])(
-    "%s: no murmur row yet, the pane is live: pasted without --force, confirmed by run 1",
+    "%s: no record yet, the pane is live: pasted without --force, confirmed by its first turn",
     async (cli) => {
       firstPromptStarts();
       const r = await runCliJson(
@@ -365,14 +374,13 @@ describe("spawn --send (no --task) to a first-prompt harness", () => {
       fake.onSubmit = () => {
         after = 0;
       };
-      setMurmurPaneRunnerForTests(async (pane) => {
+      atRead = () => {
         if (after !== undefined && ++after >= 10) {
           after = undefined;
           fake.emit("session_start", { source: "startup" });
           fake.emit("prompt_submitted");
         }
-        return fake.pane(pane);
-      });
+      };
       await withEnv("MU_SEND_ACK_MS", "300", async () => {
         await withEnv("MU_FIRST_SEND_ACK_MS", "5000", async () => {
           if (how === "task") {
@@ -401,13 +409,13 @@ describe("spawn --send (no --task) to a first-prompt harness", () => {
     },
   );
 
-  it("claude (its session starts at once): no row still reads unknown and is refused", async () => {
+  it("claude (its session starts at once): no record still reads unknown and is refused", async () => {
     const r = await runCliJson(
       ["agent", "spawn", "worker-1", "-w", "auth", "--cli", "claude", "--send", "hello", "--json"],
       join(dir, "mu.db"),
     );
     expect(r.exitCode).toBe(4);
-    expect(JSON.stringify(r.doc)).toContain("no row for the pane");
+    expect(JSON.stringify(r.doc)).toContain("no OSC 7501 record for the pane");
     expect(pastes()).toHaveLength(0);
   });
 });
@@ -425,37 +433,26 @@ describe("a codex task spawn behind a launcher wrapper: ready screen, then one s
     const at = fake.calls.findIndex((c) => c[0] === "paste-buffer");
     return fake.calls.slice(0, at < 0 ? fake.calls.length : at);
   };
-  let restoreHooks: () => void;
   beforeEach(() => {
-    restoreHooks = installMurmurHooks(dir, ["codex"]);
     fake.onSubmit = () => {
       fake.emit("session_start", { source: "startup" });
       fake.emit("prompt_submitted");
     };
   });
-  afterEach(() => restoreHooks());
 
-  it("the 10 s window's cause: hooks that run murmur by path still give the first prompt MU_FIRST_SEND_ACK_MS", async () => {
-    // An eval rig's (or any hand-written) hook config: murmur's entry under an interpreter.
-    restoreHooks();
-    restoreHooks = installMurmurHooks(
-      dir,
-      ["codex"],
-      (h) => `'/usr/bin/node' '/opt/src/murmur-next/dist/cli.js' hook ${h}`,
-    );
+  it("the first prompt gets MU_FIRST_SEND_ACK_MS, not MU_SEND_ACK_MS, whatever hook entry the harness runs", async () => {
     // codex reads the paste 10 ack polls after it: past MU_SEND_ACK_MS, within the first window.
     let after: number | undefined;
     fake.onSubmit = () => {
       after = 0;
     };
-    setMurmurPaneRunnerForTests(async (pane) => {
+    atRead = () => {
       if (after !== undefined && ++after >= 10) {
         after = undefined;
         fake.emit("session_start", { source: "startup" });
         fake.emit("prompt_submitted");
       }
-      return fake.pane(pane);
-    });
+    };
     await withEnv("MU_SEND_ACK_MS", "300", async () => {
       await withEnv("MU_FIRST_SEND_ACK_MS", "5000", async () => {
         expect(await spawnForTask(db, req("codex"))).toMatchObject({ state: "sent" });
@@ -516,8 +513,6 @@ describe("a codex task spawn behind a launcher wrapper: ready screen, then one s
   });
 
   it("claude is unchanged: no screen read, no retry", async () => {
-    restoreHooks();
-    restoreHooks = installMurmurHooks(dir, ["claude"]);
     fake.onSubmit = null;
     fake.emit("session_start", { source: "startup" });
     fake.screen = READY;

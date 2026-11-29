@@ -771,8 +771,8 @@ async function allocate(ctx: Ctx, task: string): Promise<NextMove> {
  *          is allocated again by the same pass, with the brief saying the
  *          previous attempt died. Local workers only.
  *   retry  re-read the worker (still idle on the same pi, at the errored run,
- *          nothing pending, no dialog), on `hooks` clear the failed turn's
- *          `error` in murmur (else `attention`, nothing charged), then one
+ *          nothing pending, no dialog), on `hooks` acknowledge the failed turn's
+ *          `error` locally (else `attention`, nothing charged), then one
  *          transaction charges the run and reserves the in-place attempt,
  *          then the guarded journaled send.
  *   park   end the delivered attempt `needs_human` (a failed turn on a harness
@@ -829,21 +829,22 @@ async function recover(
   if (
     now === undefined ||
     !idleAtError(now) ||
-    now.incarnation !== act.target.pi ||
+    (now.incarnation ?? null) !== act.target.pi ||
     now.runs !== act.target.errorRuns ||
+    now.errorAt !== act.target.errorAt ||
     now.lastError === undefined
   ) {
     return skip("the worker is no longer idle at the errored run: left to the wait");
   }
-  // hooks: murmur keeps the error and its first time until it is cleared, so the
-  // retry acknowledges the one it answers, before anything is charged: a later
+  // hooks: the pane's error record keeps its time until the harness replaces it, so the
+  // retry acknowledges the one it answers (mu's mark), before anything is charged: a later
   // failure in the pane is then raised afresh, never read as this one.
   if (now.channel === "hooks" && !(await acknowledgeTurnFailure(channelTarget(db, row)))) {
     return {
       kind: "attention",
       task: act.task,
       agent: row.name,
-      reason: `${row.name} stopped on a failed turn, but murmur could not clear its error (murmur clear --pane ${row.paneId}): not retried, as a later failure would read as this one`,
+      reason: `${row.name} stopped on a failed turn, but mu could not record that it answered its error (the pane ${row.paneId} reads stopped on it): not retried, as a later failure would read as this one`,
     };
   }
   const reserved = reserveRetry(db, ws, act.task, act.target);

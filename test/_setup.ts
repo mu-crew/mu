@@ -14,14 +14,10 @@
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
-import { inject } from "vitest";
+import { afterEach, inject } from "vitest";
 import { setTtyWriterForTests } from "../extension/delegate-osc.js";
 import { setPaneOptionRunnerForTests } from "../extension/delegate-pane-option.js";
 import { setLocalLaunchFlagsForTests } from "../src/agents/spawn-presets.js";
-import {
-  setMurmurHookRunnerForTests,
-  setMurmurPaneRunnerForTests,
-} from "../src/channels/hooks-pane.js";
 import { sandboxMarkerEnvNames } from "../src/harnesses.js";
 import { setProcessTableReaderForTests } from "../src/hook-chain.js";
 import { setMuzzleRunnerForTests } from "../src/muzzle-queue.js";
@@ -81,17 +77,12 @@ setPaneOptionRunnerForTests(async () => undefined);
 // fake launchers on PATH.
 setLocalLaunchFlagsForTests(() => []);
 
-// Baseline: no real murmur pane. The hooks channel's send gate and ack ask
-// `murmur pane <pane> --json`, which drains the developer's real inbox; the
-// fast tier spawns no subprocess. test/channel-contract.test.ts drives a fake
-// harness through it. Likewise `murmur hook mu`, which writes into that inbox.
-setMurmurPaneRunnerForTests(async () => null);
-setMurmurHookRunnerForTests(async () => false);
-
 // Baseline: no real process table for `mu hook stop`. Its walk reads anchors
 // under the real HOME, where a developer's own mu panes live; a test run from
 // such a pane would act as that agent. test/hook-stop.test.ts injects tables.
 setProcessTableReaderForTests(() => null);
+// A test that installed a table (a fake harness that crashed) leaves none to the next.
+afterEach(() => setProcessTableReaderForTests(() => null));
 
 // Baseline: no spawn-time control-socket handshake. No test pane runs
 // the mu pi extension, so the 30s default would stall every pi spawn.

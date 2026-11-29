@@ -18,15 +18,17 @@
 // still UNKNOWN, not unsent.
 //
 // On `hooks` (spec D17) the worker was launched with no prompt, and the write
-// is: wait for its `session_start` (its harness's hello), write the brief to
+// is: wait for its pane's OSC 7501 record (a first-prompt harness has none to
+// wait for, and no session id exists before the first Stop), write the brief to
 // `.mu/brief-<agent>-<key>.md` in its cwd (with `.mu/.gitignore`), journal
-// `sending` with that read as the baseline, then paste ONE line pointing at
-// the file, confirmed by `run_count`. An unconfirmed paste is UNKNOWN; a
-// replay reads the inbox for a run past the baseline instead of a msgId. A
-// remote `hooks` worker (spec D11) is read on its node for the session, its
-// file is written there through the host's exec template (a brief over 96 KB
-// is refused before the spawn), and its paste is `sent`, confirmed by the
-// next read.
+// `sending` with that read as the baseline (session and settled turns, both
+// nullable), then paste ONE line pointing at the file, confirmed by the
+// record's busy flip or a settled-turn rise. An unconfirmed paste is UNKNOWN; a
+// replay reads the pane for a settled turn past the baseline instead of a msgId.
+// A remote `hooks` worker (spec D11) is not read (its state read is not built,
+// u6): its file is written on the host through the host's exec template (a
+// brief over 96 KB is refused before the spawn), and its paste is `sent` with
+// no baseline.
 //
 // Replay (same task + attempt key). The saved registry id + pane are compared
 // with the agent now holding the name; a deleted or replaced one is reported
@@ -728,7 +730,7 @@ async function drive(
       firstSent ??
       (hooksText !== undefined
         ? // A just-launched worker has no turn to wait for, and a first-prompt harness
-          // (codex, muse) no murmur row yet: the gate's unknown is expected, never a
+          // (codex, muse) no turn row yet: the gate's unknown is expected, never a
           // dialog (a dialog is refused even so). An in-place retry is gated as usual.
           // A fresh spawn's pointer is its first prompt: a first-prompt harness's ack gets
           // MU_FIRST_SEND_ACK_MS.

@@ -155,10 +155,10 @@ cursor-agent, muse) is on the `hooks` channel instead
 paste through `MuxBackend.pasteToPane` and submits it. The paste cannot
 confirm itself; the pane's OSC 7501 record flipping busy, or the Stop
 recorder's settled-turn count rising, within `MU_SEND_ACK_MS` confirms it (neither can tell mu's paste from the user typing in the pane). Otherwise the send is `unknown` and is
-never resent. Its interrupt and abort are the harness's Escape, confirmed by
-its own interrupt event, or recorded by mu as `interrupted` (`idle?`) where
-it has none (claude); its settle is the pane's `turn_stopped`, whose text is
-the last text. None of it touches ctl.
+never resent. Its interrupt and abort are the harness's Escape, confirmed when the
+harness's own record leaves working (none within `--timeout` is exit 5); its
+settle is a rise in the Stop recorder's settled turns, whose text is the last
+text, or a new `error` record (a failed turn). None of it touches ctl.
 
 A pi agent's `/new`, `/reload` and `/compact [instructions]` go
 through the `command` op. Any other slash command to a pi agent raises

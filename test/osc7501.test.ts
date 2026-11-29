@@ -18,11 +18,7 @@ import {
   setTtyWriterForTests,
 } from "../extension/delegate-osc.js";
 import { resetAgentStateCacheForTests } from "../src/agent-state.js";
-import {
-  readHooksPane,
-  sendGate,
-  setMurmurPaneRunnerForTests,
-} from "../src/channels/hooks-pane.js";
+import { readHooksPane, sendGate } from "../src/channels/hooks-pane.js";
 import { readAgentStates } from "../src/channels/index.js";
 import { type Db, openDb } from "../src/db.js";
 import { murmurDoctorCheck } from "../src/doctor-summary.js";
@@ -327,7 +323,7 @@ describe("batched state read on tmux", () => {
   });
 });
 
-describe("hooks channel on vtmux without murmur", () => {
+describe("hooks channel on vtmux", () => {
   let dir: string;
   let db: Db;
   beforeEach(() => {
@@ -335,13 +331,11 @@ describe("hooks channel on vtmux without murmur", () => {
     db = openDb({ path: join(dir, "mu.db") });
   });
   afterEach(() => {
-    setMurmurPaneRunnerForTests(null);
     db.close();
     rmSync(dir, { recursive: true, force: true });
   });
   const read = async (fields: string) => {
     setMuxForTests(tmuxBackend);
-    setMurmurPaneRunnerForTests(async () => null);
     // A record changed just now: a stale one reads unknown, not working.
     const fresh = fields.replace(/\|1700$/, `|${Math.floor(Date.now() / 1000)}`);
     setTmuxExecutor(async () => ok(`${fresh}\n`));
@@ -365,7 +359,7 @@ describe("hooks channel on vtmux without murmur", () => {
 describe("state precedence on tmux", () => {
   const agent = { name: "w1", workstreamName: "ws", paneId: "%3" };
 
-  it("vtmux's report beats murmur (no murmur hooks needed)", async () => {
+  it("vtmux's report answers the base read (no hook recorder needed)", async () => {
     setMuxForTests(tmuxBackend);
     setTmuxExecutor(
       withServerIdentity(async (args) => {
@@ -380,7 +374,7 @@ describe("state precedence on tmux", () => {
 });
 
 describe("doctor row on vtmux", () => {
-  it("is ok when vtmux-program-status is on, without murmur", () => {
+  it("is ok when vtmux-program-status is on", () => {
     const c = murmurDoctorCheck("vtmux", { vtmuxProgramStatus: true });
     expect(c.status).toBe("ok");
     expect(c.detail).toContain("vtmux");

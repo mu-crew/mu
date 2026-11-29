@@ -4,7 +4,7 @@
 // enables WAL + foreign keys, applies the schema idempotently, and
 // exposes the live Database handle.
 //
-// Schema (v14; the DDL and EXPECTED_TABLES, the exact list of 33 tables, are
+// Schema (v14; the DDL and EXPECTED_TABLES, the exact list of 34 tables, are
 // in src/db-schema.ts, re-exported here), by group:
 //   - entity (portable: they sync): workstreams, tasks, task_edges, task_notes,
 //     checks (src/db-checks.ts).
@@ -16,7 +16,7 @@
 //     collected_head), worktrees, task_auto, delegate_calls, human_needs,
 //     wait_cursors, wait_registrations, wait_resumes, wait_action_receipts,
 //     agent_settles, spawn_receipts, host_profiles, host_channels,
-//     remote_recovery, carrier_jobs, keep_driving, hook_turns
+//     remote_recovery, carrier_jobs, keep_driving, hook_turns, hook_acks
 //   - ops log:  ops (the single append-only record of every change:
 //               VISION.md § 2b)
 //   - sync:     sync_peers (per-peer watermarks),

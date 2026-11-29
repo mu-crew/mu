@@ -6,8 +6,9 @@
 // `hook_turns` row (`readTurnRecord`). Nothing here asks murmur. A pane with
 // no OSC record reads `undefined`: unknown, never idle.
 
+import { statSync } from "node:fs";
+
 import { type Db, defaultDbPath, openDb } from "../db.js";
-import { execFileCapture } from "../exec-file.js";
 import { HARNESS_TABLE, type Harness, harnessOfCli } from "../harnesses.js";
 import { harnessFromArgs, type ProcessTable, readProcessTableCached } from "../hook-chain.js";
 import { readTurnRecord, type TurnRecord } from "../hook-record.js";
@@ -54,191 +55,6 @@ export interface HooksPane {
    * to its turn when it is absent (a legacy report).
    */
   lastTextRun?: number | null;
-  /** True except on the legacy test seam: a native record has no unconfirmed `idle?` interrupt. */
-  confirmed: boolean;
-  /**
-   * Set only by `parseHooksPane` (the legacy test seam, which u3b/u5 delete):
-   * `runCount` counts submitted prompts, so a running pane's open turn is in it.
-   */
-  promptCount?: true;
-}
-
-export type MurmurPaneRunner = (paneId: string) => Promise<string | null>;
-
-let runnerForTests: MurmurPaneRunner | null = null;
-
-/** mu's own tmux server for a murmur call: the private socket when one is set. */
-function serverRoute(): string[] {
-  const socket = process.env.MU_TMUX_SOCKET;
-  return socket !== undefined && socket.length > 0 ? ["-L", socket] : [];
-}
-
-/**
- * TEST SEAM, transitional (u3b replaces it): a runner that answers a pane with
- * a `murmur pane --json` document is parsed as that report and bypasses the
- * OSC read; null (or an answer of null) reads the pane natively. mu never runs
- * `murmur pane`.
- */
-export function setMurmurPaneRunnerForTests(run: MurmurPaneRunner | null): void {
-  runnerForTests = run;
-}
-
-/**
- * Whose event mu writes: `mu`'s own (an interrupt it sent reads `idle?` until
- * the harness speaks), or `harness`, one a remote worker's harness reported on
- * its node that mu relays (`murmur hook mu --by harness`), so the origin pane
- * reads it as the node did.
- */
-export type MuEventOrigin = "mu" | "harness";
-
-/** Write one of mu's own events into the pane's inbox; true when murmur took it. */
-export type MurmurHookRunner = (
-  paneId: string,
-  event: Record<string, unknown>,
-  opts?: { by?: MuEventOrigin },
-) => Promise<boolean>;
-
-let hookRunnerForTests: MurmurHookRunner | null = null;
-
-/**
- * Set once a murmur on PATH refused `--by` (older than it): later relays write
- * without it, as mu's, rather than pay a refused exec each time.
- */
-let byRefused = false;
-
-/** True when murmur's `hook mu` refused `--by` as an option it does not know. */
-const refusedBy = (r: { exitCode: number | null; stderr: string }): boolean =>
-  r.exitCode === 2 && /unknown option.*--by/.test(r.stderr);
-
-const defaultHookRunner: MurmurHookRunner = async (paneId, event, opts = {}) => {
-  const base = ["hook", "mu", "--pane", paneId, ...serverRoute()];
-  const run = (args: string[]) =>
-    execFileCapture("murmur", args, { timeoutMs: 5_000, input: JSON.stringify(event) });
-  try {
-    if (opts.by === "harness" && !byRefused) {
-      const r = await run([...base, "--by", "harness"]);
-      // An older murmur refuses the flag before it reads the event: written as
-      // mu's below, as before it existed (a relayed interrupt reads `idle?`).
-      if (!refusedBy(r)) return r.exitCode === 0;
-      byRefused = true;
-    }
-    return (await run(base)).exitCode === 0;
-  } catch {
-    return false;
-  }
-};
-
-/** Forget that murmur refused `--by` (tests swap the murmur on PATH). */
-export function resetMurmurFeaturesForTests(): void {
-  byRefused = false;
-}
-
-/** Replace `murmur hook mu` (tests: a fake harness's inbox). null restores the real one. */
-export function setMurmurHookRunnerForTests(run: MurmurHookRunner | null): void {
-  hookRunnerForTests = run;
-}
-
-/**
- * Record mu's own vocabulary event for a pane through `murmur hook mu --pane`
- * (spec D3); `by: "harness"` relays one a remote worker's harness reported.
- * Best effort: false when murmur is absent or refused it.
- */
-export async function writeMuEvent(
-  paneId: string,
-  event: Record<string, unknown>,
-  opts: { by?: MuEventOrigin } = {},
-): Promise<boolean> {
-  try {
-    return await (hookRunnerForTests ?? defaultHookRunner)(paneId, event, opts);
-  } catch {
-    return false;
-  }
-}
-
-/** Acknowledge every attention request on a pane (`murmur clear --pane`); true when murmur ran. */
-export type MurmurClearRunner = (paneId: string) => Promise<boolean>;
-
-let clearRunnerForTests: MurmurClearRunner | null = null;
-
-const defaultClearRunner: MurmurClearRunner = async (paneId) => {
-  // The pane's server named outright (`-L`), as mu's own calls are routed: from
-  // outside a private server, `murmur clear` would otherwise find the server
-  // from `$TMUX`, else the default one. A murmur older than `clear -L` refuses
-  // the option (murmur's clear itself always exits 0), so it is asked again
-  // without it, as before.
-  const base = ["clear", "--pane", paneId];
-  const route = serverRoute();
-  try {
-    if (route.length > 0) {
-      const r = await execFileCapture("murmur", [...base, ...route], { timeoutMs: 5_000 });
-      if (r.exitCode === 0) return true;
-    }
-    return (await execFileCapture("murmur", base, { timeoutMs: 5_000 })).exitCode === 0;
-  } catch {
-    return false;
-  }
-};
-
-/** Replace `murmur clear` (tests: a fake harness's attention). null restores the real one. */
-export function setMurmurClearRunnerForTests(run: MurmurClearRunner | null): void {
-  clearRunnerForTests = run;
-}
-
-/**
- * Acknowledge the pane's attention through `murmur clear --pane` on mu's tmux
- * server (the focus hook's own write: attention only, never activity, counts
- * or session).
- * murmur reports nothing back, so a caller that needs it gone reads the pane
- * after. Best effort: false when murmur is absent or failed.
- */
-export async function clearPaneAttention(paneId: string): Promise<boolean> {
-  try {
-    return await (clearRunnerForTests ?? defaultClearRunner)(paneId);
-  } catch {
-    return false;
-  }
-}
-
-const str = (v: unknown): string | null => (typeof v === "string" ? v : null);
-const num = (v: unknown): number | null => (typeof v === "number" && Number.isFinite(v) ? v : null);
-
-/** Parse `murmur pane --json`; undefined when it is not a pane report. */
-export function parseHooksPane(stdout: string): HooksPane | undefined {
-  let doc: unknown;
-  try {
-    doc = JSON.parse(stdout);
-  } catch {
-    return undefined;
-  }
-  if (typeof doc !== "object" || doc === null || !("state" in doc)) return undefined;
-  const d = doc as { state: unknown; agent?: unknown; attention?: unknown };
-  const agent =
-    typeof d.agent === "object" && d.agent !== null ? (d.agent as Record<string, unknown>) : null;
-  const attention = (Array.isArray(d.attention) ? d.attention : []).filter(
-    (a): a is { kind: string; message?: unknown; requested_at?: unknown } =>
-      typeof a === "object" && a !== null && typeof (a as { kind?: unknown }).kind === "string",
-  );
-  const blocked = attention.find((a) => a.kind === "blocked");
-  const error = attention.find((a) => a.kind === "error");
-  return {
-    state: str(d.state),
-    // A row without an activity word is still a row: unknown activity, never "no row".
-    activity: agent === null ? null : (str(agent.activity) ?? ""),
-    attention: attention.map((a) => a.kind),
-    sessionId: str(agent?.session_id),
-    runCount: num(agent?.run_count),
-    updatedAt: num(agent?.updated_at),
-    blocked: blocked === undefined ? null : (str(blocked.message) ?? ""),
-    error: error === undefined ? null : (str(error.message) ?? ""),
-    errorAt: error === undefined ? null : num(error.requested_at),
-    lastText: str(agent?.last_text),
-    // Absent from an older murmur's report: unknown, never "no turn wrote it".
-    ...(agent !== null && "last_text_run" in agent
-      ? { lastTextRun: num(agent.last_text_run) }
-      : {}),
-    confirmed: agent?.confirmed !== false && d.state !== "idle?",
-    promptCount: true,
-  };
 }
 
 const children = (table: ProcessTable, pid: number): number[] => {
@@ -333,7 +149,6 @@ export function hooksPaneOf(
     lastText: turn?.lastText ?? null,
     lastTextRun: turn === undefined ? null : turn.lastTextTurn,
     updatedAt: program.sinceMs,
-    confirmed: true,
   };
   const none = { blocked: null, error: null, errorAt: null };
   if (ctx.crashed === true) {
@@ -372,32 +187,61 @@ export function hooksPaneOf(
 
 const noSession = (idle: HooksPane): HooksPane => ({ ...idle, state: null, activity: null });
 
-/** Why the last `readHooksPane` answered `undefined` for a reason beyond "no record"; else undefined. */
-let unreadableWhy: string | undefined;
-
-/** The reason the last read could not be answered (mu's database unreadable), for a refusal's text. */
-export function hooksReadFailure(): string | undefined {
-  return unreadableWhy;
+/** A read of one pane: the report, or why there is none (always set when there is none). */
+export interface HooksPaneRead {
+  pane: HooksPane | undefined;
+  /** Why `pane` is undefined: no record, or what could not be read. Undefined when it is not. */
+  why: string | undefined;
 }
 
-let ownDb: { path: string; db: Db } | undefined;
+/** What a read with no OSC record says (the pane's harness has not reported, or ended its session). */
+export const NO_RECORD = "no OSC 7501 record for the pane";
+
+interface OwnDb {
+  path: string;
+  db: Db;
+  dev: number;
+  ino: number;
+}
+
+let ownDb: OwnDb | undefined;
+
+const closeQuietly = (db: Db): void => {
+  try {
+    db.close();
+  } catch {
+    // best effort
+  }
+};
 
 /**
  * The DB to read the turn row from: the caller's, else one read-only handle of mu's own,
- * opened once and reused (a poll never opens or writes). undefined with the reason in `why`.
+ * opened once and reused (a poll never opens or writes). The handle remembers the file it
+ * opened (device and inode) and reopens when the path now names another file or none: a DB
+ * replaced or unlinked under a long watch is never read from the old file. undefined db with
+ * the reason in `why` when it cannot be opened.
  */
 function turnDb(db: Db | undefined): Db | { why: string } {
   if (db !== undefined) return db;
   try {
     const path = defaultDbPath();
-    if (ownDb?.path === path) return ownDb.db;
-    try {
-      ownDb?.db.close();
-    } catch {
-      // best effort
+    if (ownDb !== undefined) {
+      let same = false;
+      if (ownDb.path === path) {
+        try {
+          const st = statSync(path);
+          same = st.dev === ownDb.dev && st.ino === ownDb.ino;
+        } catch {
+          same = false;
+        }
+      }
+      if (same) return ownDb.db;
+      closeQuietly(ownDb.db);
+      ownDb = undefined;
     }
     const opened = openDb({ path, readonly: true });
-    ownDb = { path, db: opened };
+    const st = statSync(path);
+    ownDb = { path, db: opened, dev: st.dev, ino: st.ino };
     return opened;
   } catch (e) {
     ownDb = undefined;
@@ -409,58 +253,45 @@ function turnDb(db: Db | undefined): Db | { why: string } {
 
 /** Close the shared read-only handle (tests that swap `MU_DB_PATH`). */
 export function resetHooksPaneForTests(): void {
-  try {
-    ownDb?.db.close();
-  } catch {
-    // best effort
-  }
+  if (ownDb !== undefined) closeQuietly(ownDb.db);
   ownDb = undefined;
-  unreadableWhy = undefined;
 }
 
 /**
  * Read one pane: its OSC 7501 record from the multiplexer (on `identity`'s server),
- * the turn row from `db` (else mu's own read-only handle). undefined: no record (no harness
- * has reported, the status is off, or the pane is gone), or the turn row could not be read
- * (`hooksReadFailure` says why): either way unknown, never a known pane with silent nulls.
- * Never throws.
+ * the turn row from `db` (else mu's own read-only handle). `pane` undefined: no record (no
+ * harness has reported, the status is off, or the pane is gone), or the turn row could not be
+ * read: either way unknown, never a known pane with silent nulls, and `why` says which, in
+ * the result itself (never state shared between concurrent reads). Never throws.
  */
-export async function readHooksPane(
+export async function readHooksPaneResult(
   paneId: string,
   identity?: string | null,
   db?: Db,
-): Promise<HooksPane | undefined> {
-  unreadableWhy = undefined;
-  if (runnerForTests !== null) {
-    let stdout: string | null;
-    try {
-      stdout = await runnerForTests(paneId);
-    } catch {
-      stdout = null;
-    }
-    if (stdout !== null) return parseHooksPane(stdout);
-  }
+): Promise<HooksPaneRead> {
   const key = identity ?? null;
   let mux: Awaited<ReturnType<typeof activeMux>>;
   let program: PaneProgram | undefined;
   try {
     mux = await activeMux();
     program = await vtmuxPaneProgram(mux, paneId, key);
-  } catch {
-    return undefined;
+  } catch (e) {
+    return {
+      pane: undefined,
+      why: `the multiplexer could not be read (${e instanceof Error ? e.message : String(e)})`,
+    };
   }
-  if (program === undefined) return undefined;
+  if (program === undefined) return { pane: undefined, why: NO_RECORD };
   const source = turnDb(db);
-  if ("why" in source) {
-    unreadableWhy = source.why;
-    return undefined;
-  }
+  if ("why" in source) return { pane: undefined, why: source.why };
   let turn: TurnRecord | undefined;
   try {
     turn = readTurnRecord(source, { paneId, identity: key });
   } catch (e) {
-    unreadableWhy = `mu's turn record could not be read (${e instanceof Error ? e.message : String(e)})`;
-    return undefined;
+    return {
+      pane: undefined,
+      why: `mu's turn record could not be read (${e instanceof Error ? e.message : String(e)})`,
+    };
   }
   const expected = expectedHarness(source, paneId, key);
   // Rex drops a record whose owner pid is gone (its own filter); vtmux keeps it.
@@ -469,7 +300,16 @@ export async function readHooksPane(
     turn === undefined &&
     expected !== undefined &&
     HARNESS_TABLE[expected].startupSessionStart === "first-prompt";
-  return hooksPaneOf(program, turn, { crashed, noSessionYet });
+  return { pane: hooksPaneOf(program, turn, { crashed, noSessionYet }), why: undefined };
+}
+
+/** {@link readHooksPaneResult}'s pane: undefined when there is none, whatever the reason. */
+export async function readHooksPane(
+  paneId: string,
+  identity?: string | null,
+  db?: Db,
+): Promise<HooksPane | undefined> {
+  return (await readHooksPaneResult(paneId, identity, db)).pane;
 }
 
 /** A non-negative integer env value in ms, else `fallback`. */
@@ -487,7 +327,7 @@ export function sendAckMs(): number {
 
 /**
  * How long the first paste to a first-prompt harness's pane (codex, muse: no
- * murmur row before that prompt) waits for its hook event:
+ * turn row before that prompt) waits for its hook event:
  * `MU_FIRST_SEND_ACK_MS`, default 60 s. A launcher may install plugins before
  * the harness draws and reads the paste, well past `MU_SEND_ACK_MS`.
  */
@@ -524,13 +364,14 @@ export type SendGate =
  * pane now). A stopped agent is sendable, whether it reads `idle`, `done`,
  * `error` or is waiting on a non-permission question.
  */
-export function sendGate(pane: HooksPane | undefined, now: number, stale: number): SendGate {
+export function sendGate(
+  pane: HooksPane | undefined,
+  now: number,
+  stale: number,
+  why?: string,
+): SendGate {
   if (pane === undefined) {
-    return {
-      ok: false,
-      state: "unknown",
-      reason: unreadableWhy ?? "no OSC 7501 record for the pane",
-    };
+    return { ok: false, state: "unknown", reason: why ?? NO_RECORD };
   }
   if (pane.state === null) {
     return { ok: false, state: "unknown", reason: "no row for the pane" };
@@ -641,10 +482,6 @@ export async function pollPane(
  * turn row has settled none: 0, a new session's baseline. undefined: no OSC record.
  */
 export function settledRuns(pane: HooksPane): number | undefined {
-  if (pane.promptCount === true) {
-    if (pane.runCount === null || pane.activity === null) return undefined;
-    return pane.activity === "running" ? Math.max(0, pane.runCount - 1) : pane.runCount;
-  }
   if (pane.runCount !== null) return pane.runCount;
   return pane.activity === null ? undefined : 0;
 }

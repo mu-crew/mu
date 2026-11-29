@@ -177,23 +177,16 @@ and put `murmur` on the PATH the profile's `--exec` sees.
 - The worker gets its row's auto-approve preset in its remote command, as
   a local worker does.
 - The spawn gives the worker a remote key (`MU_REMOTE_KEY` and its anchor).
-  Its hooks on the host write under that key to murmur's remote area, never
-  the host's own `murmur status`.
+  The key is the identity its hooks on the host will report under.
 - On tmux the local pane carries `@mu_host <host>`, so murmur names the
   host the worker runs on rather than `here`.
-- mu reads that area with `murmur pane --remote <key> --json` through
-  `--exec`, and copies what it read into the local pane's inbox, only on a
-  send (and `--interrupt`, abort, answer), during `mu agent wait` and `mu
-  wait` (every few seconds), and on `collect`. Each read is one `--exec`
-  and passes the host's channel admission: at `--max-sessions 1` the
-  worker's pane holds the only slot, so give such a host 2 or more.
-- `mu agent send` pastes into the pane and returns `ack: sent`; the next
-  wait confirms the run. A host that cannot be read makes the send `unknown`
-  (`--force` pastes anyway). `--interrupt` and abort press Escape. codex,
-  muse and cursor-agent report their own interrupt, which reads confirmed
-  (`idle`) once it reaches the host; otherwise mu records the interrupt on
-  the host (`idle?`). `--fresh` is refused: send the harness's fresh command,
-  then the text.
+- mu has no state read of a remote hooks worker on this build: the OSC 7501
+  record plus Stop recorder read of a node is not built yet. A send gate,
+  `mu agent wait`, abort, answer and `collect`'s close refuse with that
+  reason (a `collect` still fetches the commits); `--force` pastes anyway.
+- `mu agent send` pastes into the pane and returns `ack: sent`, with no
+  baseline. `--fresh` is refused: send the harness's fresh command, then the
+  text.
 - A `mu wait` that times out on a worker with no hook event
   `MU_HOOK_SILENCE_MS` (60 s) after mu's last send adds a notice with its
   pane's last lines: a dialog may hold the prompt, or its hooks never run.
@@ -234,9 +227,9 @@ the likely cause. Start that shell by its absolute path in the template
 (`/usr/bin/zsh -ilc`).
 
 - The `harnesses` step lists what it found; it fails only when it found none.
-  The `hooks` step needs murmur 2.x's `murmur hook <harness>` entries in each found
-  hook harness's own config (`murmur init` on the host); a missing
-  `mu hook stop` entry is a warning (it never acts for a remote worker).
+  The `hooks` step checks each found hook harness's own config for the hook
+  entries; a missing `mu hook stop` entry is a warning (it never acts for a
+  remote worker).
   For codex it warns when its `config.toml` records no hook trust at all
   (no `trusted_hash`): codex skips an untrusted hook. Run `codex` once on
   the host and trust them at its review. mu does not check each hook's

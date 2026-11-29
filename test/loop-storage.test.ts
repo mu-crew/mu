@@ -71,6 +71,7 @@ const NEW_TABLES = [
   "agent_settles",
   "carrier_jobs",
   "delegate_calls",
+  "hook_acks",
   "hook_turns",
   "host_channels",
   "host_profiles",
@@ -1087,7 +1088,7 @@ describe("machine-local state", () => {
       expect(PORTABLE_TABLES as readonly string[]).not.toContain(t);
       expect(EXPECTED_TABLES).toContain(t);
     }
-    expect(EXPECTED_TABLES).toHaveLength(33);
+    expect(EXPECTED_TABLES).toHaveLength(34);
     expect(PORTABLE_TABLES).toEqual(["checks", "task_edges", "task_notes", "tasks", "workstreams"]);
   });
 

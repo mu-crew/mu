@@ -1,11 +1,7 @@
 // The hooks channel's native path, end to end through its real call sites: `deliver` (the
 // send, its gate and ack) and `hooksChannel.watch` read an OSC 7501 record from a fake
 // multiplexer joined with `hook_turns` rows the Stop recorder wrote, over a real temp DB.
-// No murmur runner is installed: nothing here goes through `setMurmurPaneRunnerForTests`.
-//
-// Old tests that still do (they pin the legacy murmur 2.x read, u3b/u5 migrate or remove them):
-// agent-send-hooks, channel-hooks-verbs, hooks-pane-murmur, hooks-remote, hooks-ready,
-// spawn-task-hooks, next-hooks, channel-contract (hooks rows), doctor-hooks.
+// The fake harness in test/_fake-harness.ts drives the same reader for the other hooks tests.
 
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -14,7 +10,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { AgentSendGateError } from "../src/agents/errors.js";
 import { insertAgent } from "../src/agents.js";
 import { resetHooksPaneForTests } from "../src/channels/hooks-pane.js";
-import { channelTarget, deliver, hooksChannel } from "../src/channels/index.js";
+import { channelTarget, deliver, hooksChannel, hooksRunBaseline } from "../src/channels/index.js";
 import { type Db, openDb } from "../src/db.js";
 import { type ProcessRow, setProcessTableReaderForTests } from "../src/hook-chain.js";
 import { recordStop } from "../src/hook-record.js";
@@ -132,6 +128,22 @@ describe("deliver on the native hooks path", () => {
     await ACK(async () => {
       const r = await deliver(t, "next", {});
       expect(r).toMatchObject({ ack: "confirmed", runCount: 2 });
+    });
+  });
+
+  it("a wait after a confirmed fast turn starts from the count read before the paste, unchanged", async () => {
+    const t = target("claude");
+    stop("one");
+    record = idle();
+    // Two turns settle before mu looks again: the count read afterwards is 3, the baseline is 1.
+    onPaste = () => {
+      stop("two");
+      stop("three");
+    };
+    await ACK(async () => {
+      const r = await deliver(t, "next", {});
+      expect(r).toMatchObject({ ack: "confirmed", runCount: 3, runsBefore: 1 });
+      expect(hooksRunBaseline(r)).toEqual({ runs: 1, incarnation: "s1" });
     });
   });
 

@@ -154,3 +154,36 @@ export function recordText(db: Db, key: PaneKey, payload: unknown): void {
     /* best effort */
   }
 }
+
+/**
+ * The `error` record time (OSC 7501 `state_time`, epoch ms) a retry acknowledged on this pane,
+ * or undefined. A reader cannot clear a vtmux record (only the harness's `state=clear` does),
+ * so mu keeps its own mark: an error at or before it was answered, a later one is new.
+ */
+export function readErrorAck(db: Db, key: PaneKey): number | undefined {
+  const row = db
+    .prepare(`SELECT error_since AS errorSince FROM hook_acks
+    WHERE pane_id = ? AND (identity IS NULL OR ? IS NULL OR identity = ?)
+    ORDER BY identity IS ? DESC, acked_at DESC, rowid DESC LIMIT 1`)
+    .get(key.paneId, key.identity, key.identity, key.identity) as
+    | { errorSince: number }
+    | undefined;
+  return row?.errorSince;
+}
+
+/** Record that the `error` record stamped `errorSince` was answered. False when it could not be written. */
+export function writeErrorAck(db: Db, key: PaneKey, errorSince: number): boolean {
+  try {
+    db.prepare(`INSERT INTO hook_acks (pane_id, identity, error_since, acked_at) VALUES (?, ?, ?, ?)
+      ON CONFLICT (pane_id, COALESCE(identity, '')) DO UPDATE SET
+      error_since = excluded.error_since, acked_at = excluded.acked_at`).run(
+      key.paneId,
+      key.identity,
+      errorSince,
+      Date.now(),
+    );
+    return true;
+  } catch {
+    return false;
+  }
+}

@@ -72,7 +72,7 @@ const RECIPE_NEEDLES: Record<string, readonly string[]> = {
   "adversarial-review.md": ["native subagent under `mu task check"],
   "course-correct.md": ["native subagent"],
   "test-health.md": ["native-subagent check"],
-  "orchestrator-loop.md": ["mu orchestrate -w <ws> --cli <harness>", "`hooks`:", "`idle?`"],
+  "orchestrator-loop.md": ["mu orchestrate -w <ws> --cli <harness>", "`hooks`:", "exit 5 if stuck"],
   "worker.md": ["**Not pi:**", ".mu/brief-", "mu task park"],
   "models.md": ["`--model <id>`", "harness's own flag"],
   "remote-workers.md": ["`hooks`", "ack: sent"],

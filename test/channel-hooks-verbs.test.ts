@@ -1,9 +1,9 @@
 // The `hooks` channel's interrupt, abort, fresh, settle and last text (spec
-// D4, U9), against a fake hook harness (test/_fake-harness.ts) that writes
-// murmur inbox events for pane %3 and answers the keys mu types into it as the
-// harness's hooks would: codex and muse report an interrupt, claude reports
-// none; claude's `/clear` starts its new session at once, codex's `/new` on the
-// first prompt.
+// D4, U9), against a fake hook harness (test/_fake-harness.ts) that sets pane %3's
+// OSC 7501 record and writes its Stop rows, and answers the keys mu types into it
+// as the harness would: Escape on a working turn takes its record to idle (or,
+// for a harness that ignores it, does nothing); claude's `/clear` starts its new
+// session at once, codex's `/new` on the first prompt.
 
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -12,17 +12,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { resetAgentStateCacheForTests, setMurmurRunnerForTests } from "../src/agent-state.js";
 import {
   AgentAbortTimeoutError,
-  AgentFreshUnconfirmedError,
-  AgentInterruptUnrecordedError,
   AgentRestartedError,
   AgentSendGateError,
 } from "../src/agents/errors.js";
 import type { AgentRow } from "../src/agents.js";
-import {
-  readHooksPane,
-  setMurmurHookRunnerForTests,
-  setMurmurPaneRunnerForTests,
-} from "../src/channels/hooks-pane.js";
+import { readHooksPane } from "../src/channels/hooks-pane.js";
 import {
   channelTarget,
   type DeliveryTarget,
@@ -61,7 +55,7 @@ function displayMessage(args: readonly string[]) {
 beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), "mhv-"));
   db = openDb({ path: join(dir, "mu.db") });
-  fake = fakeHarness(dir, "%3", SESSION);
+  fake = fakeHarness(dir, "%3", SESSION, db);
   setMuxForTests(tmuxBackend);
   paneLive = true;
   setTmuxExecutor(
@@ -78,14 +72,10 @@ beforeEach(() => {
     ),
   );
   setMurmurRunnerForTests(async () => null);
-  setMurmurPaneRunnerForTests(fake.pane);
-  setMurmurHookRunnerForTests(fake.hook);
   setSleepForTests(async () => {});
   resetAgentStateCacheForTests();
 });
 afterEach(() => {
-  setMurmurPaneRunnerForTests(async () => null);
-  setMurmurHookRunnerForTests(async () => false);
   resetSleep();
   resetTmuxExecutor();
   setMuxForTests(undefined);
@@ -108,7 +98,7 @@ function live(cli: "claude" | "codex" | "cursor-agent"): DeliveryTarget {
   });
   fake.freshCommand = cli === "claude" ? "/clear" : cli === "codex" ? "/new" : "/new-chat";
   fake.freshMode = cli === "claude" ? "immediate" : "first-prompt";
-  fake.onEscape = cli === "claude" ? "silent" : "event";
+  fake.onEscape = "event";
   fake.emit("session_start", { source: "startup" });
   for (let i = 1; i <= 3; i++) {
     fake.emit("prompt_submitted");
@@ -135,31 +125,21 @@ async function underEnv<T>(key: string, value: string, fn: () => Promise<T>): Pr
 }
 
 describe("interrupt on hooks", () => {
-  it("claude reports no interrupt: mu writes `interrupted`, the agent reads idle?, and the text is sent", async () => {
+  it("claude: Escape, its record leaves working, then the text is sent and confirmed", async () => {
     const t = live("claude");
     fake.emit("prompt_submitted");
-    const words: (string | null)[] = [];
-    setMurmurPaneRunnerForTests(async (pane) => {
-      const out = await fake.pane(pane);
-      words.push((JSON.parse(out ?? "{}") as { state: string | null }).state);
-      return out;
-    });
     const r = await hooksChannel.interrupt(t, "go on", { timeoutMs: 1000 });
     expect(r).toEqual({
       transport: "hooks",
       wasBusy: true,
       pending: false,
-      stopped: "unconfirmed",
-      runs: 4,
+      stopped: "confirmed",
+      runs: 3,
       incarnation: SESSION,
       ack: "confirmed",
-      runCount: 5,
+      runCount: 3,
       sessionId: SESSION,
     });
-    expect(fake.muEvents).toEqual([{ event: "interrupted", session_id: SESSION }]);
-    // The gate before the paste read mu's unconfirmed idle, and sent into it.
-    expect(words).toContain("idle?");
-    expect(words.indexOf("idle?")).toBeLessThan(words.lastIndexOf("working"));
     expect(typed()).toEqual([
       "send-keys Escape",
       "send-keys C-u",
@@ -170,42 +150,51 @@ describe("interrupt on hooks", () => {
     expect(fake.submitted).toEqual(["go on"]);
   });
 
-  it("the Escape only closed an overlay: the send gets no ack, reports unknown, and is not resent", async () => {
+  it("the Escape only closed an overlay: the turn runs on, AgentAbortTimeoutError, the text never sent", async () => {
     const t = live("claude");
     fake.emit("prompt_submitted");
     fake.onEscape = "overlay";
+    const err = await hooksChannel
+      .interrupt(t, "go on", { timeoutMs: 300 })
+      .catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(AgentAbortTimeoutError);
+    expect(typed()).toEqual(["send-keys Escape"]);
+    expect(fake.submitted).toEqual([]);
+  });
+
+  it("the interrupted turn confirmed but the paste got no ack: unknown, and not resent", async () => {
+    const t = live("claude");
+    fake.emit("prompt_submitted");
     fake.acks = false;
-    const r = await underEnv("MU_SEND_ACK_MS", "500", () =>
+    const r = await underEnv("MU_SEND_ACK_MS", "200", () =>
       hooksChannel.interrupt(t, "go on", { timeoutMs: 1000 }),
     );
-    expect(r).toMatchObject({ wasBusy: true, stopped: "unconfirmed", ack: "unknown" });
+    expect(r).toMatchObject({ wasBusy: true, stopped: "confirmed", ack: "unknown" });
     // No fence from an unconfirmed paste: a wait must not count from a guess.
     expect(r.runs).toBeUndefined();
     expect(pastes()).toBe(1);
   });
 
-  it("codex confirms with its own Interrupt: nothing of mu's is written", async () => {
+  it("codex: the same, and nothing of mu's is written", async () => {
     const t = live("codex");
     fake.emit("prompt_submitted");
     const r = await hooksChannel.interrupt(t, "go on", { timeoutMs: 1000 });
-    expect(r).toMatchObject({ wasBusy: true, stopped: "confirmed", ack: "confirmed", runCount: 5 });
-    expect(fake.muEvents).toEqual([]);
+    expect(r).toMatchObject({ wasBusy: true, stopped: "confirmed", ack: "confirmed", runCount: 3 });
   });
 
-  it("a harness that reports interrupts but stays silent: AgentAbortTimeoutError, the text never sent", async () => {
+  it("a harness that ignores Escape: AgentAbortTimeoutError, the text never sent", async () => {
     const t = live("codex");
     fake.emit("prompt_submitted");
-    fake.onEscape = "overlay";
+    fake.onEscape = "silent";
     const err = await hooksChannel
       .interrupt(t, "go on", { timeoutMs: 500 })
       .catch((e: unknown) => e);
     expect(err).toBeInstanceOf(AgentAbortTimeoutError);
     expect(typed()).toEqual(["send-keys Escape"]);
     expect(fake.submitted).toEqual([]);
-    expect(fake.muEvents).toEqual([]);
   });
 
-  it("a blocked agent: Escape declines the dialog and the turn's end confirms it", async () => {
+  it("a blocked agent: Escape declines the dialog and the harness going idle confirms it", async () => {
     const t = live("codex");
     fake.emit("prompt_submitted");
     fake.emit("permission_requested", { message: "Bash" });
@@ -214,25 +203,9 @@ describe("interrupt on hooks", () => {
     expect(fake.submitted).toEqual(["do this instead"]);
   });
 
-  it("claude, and murmur will not record mu's `interrupted`: refused after the Escape, never idle?, nothing sent", async () => {
-    const t = live("claude");
-    fake.emit("prompt_submitted");
-    setMurmurHookRunnerForTests(async () => false);
-    const err = await hooksChannel
-      .interrupt(t, "go on", { timeoutMs: 1000 })
-      .catch((e: unknown) => e);
-    expect(err).toBeInstanceOf(AgentInterruptUnrecordedError);
-    expect(typed()).toEqual(["send-keys Escape"]);
-    expect(fake.submitted).toEqual([]);
-    await expect(hooksChannel.abort(t, { timeoutMs: 1000 })).rejects.toBeInstanceOf(
-      AgentInterruptUnrecordedError,
-    );
-    expect((await readHooksPane("%3"))?.state).toBe("working");
-  });
-
-  it("a pane murmur cannot report is refused before any key", async () => {
+  it("a pane with no record is refused before any key", async () => {
     const t = live("codex");
-    setMurmurPaneRunnerForTests(async () => null);
+    fake.onRead = () => true;
     await expect(hooksChannel.interrupt(t, "x", { timeoutMs: 100 })).rejects.toMatchObject({
       name: "AgentSendGateError",
       state: "unknown",
@@ -242,7 +215,7 @@ describe("interrupt on hooks", () => {
 });
 
 describe("abort on hooks", () => {
-  it("codex: Escape, confirmed by its Interrupt; onAbort runs once; nothing pasted", async () => {
+  it("Escape, confirmed by the record leaving working; onAbort runs once; nothing pasted", async () => {
     const t = live("codex");
     fake.emit("prompt_submitted");
     let aborts = 0;
@@ -265,44 +238,61 @@ describe("abort on hooks", () => {
     expect(pastes()).toBe(0);
   });
 
-  it("claude: unconfirmed, so not settled; mu's `interrupted` makes it read idle?", async () => {
+  it("an Escape the harness ignores: AgentAbortTimeoutError, the pane still working, mu wrote nothing", async () => {
     const t = live("claude");
     fake.emit("prompt_submitted");
-    const r = await hooksChannel.abort(t, { timeoutMs: 1000 });
-    expect(r).toMatchObject({ aborted: true, settled: false, stopped: "unconfirmed" });
-    expect((await readHooksPane("%3"))?.state).toBe("idle?");
+    fake.onEscape = "silent";
+    await expect(hooksChannel.abort(t, { timeoutMs: 300 })).rejects.toBeInstanceOf(
+      AgentAbortTimeoutError,
+    );
+    expect((await readHooksPane("%3", null, db))?.state).toBe("working");
   });
 });
 
+/** The fresh session's first turn settles after mu's paste: its Stop names the new session. */
+function settleFreshTurn(): void {
+  fake.onRead = () => {
+    if (fake.submitted.includes("start over") && fake.record()?.state === "working") {
+      fake.emit("turn_stopped", { text: "fresh" });
+    }
+    return undefined;
+  };
+}
+
 describe("fresh on hooks", () => {
-  it("claude: /clear, then the text once its new session started, confirmed in that session", async () => {
+  it("claude: /clear, then the text, confirmed by a settled turn in the new session", async () => {
     const t = live("claude");
+    settleFreshTurn();
     const sent = await deliver(t, "start over", { fresh: true });
     expect(sent).toEqual({
       transport: "hooks",
       ack: "confirmed",
       runCount: 1,
       sessionId: `${SESSION}-2`,
+      runsBefore: 0,
     });
     expect(fake.submitted).toEqual(["/clear", "start over"]);
   });
 
-  it("claude: no new session after /clear: AgentFreshUnconfirmedError, the text is not sent", async () => {
+  it("claude: no new session after /clear: the text follows and is unknown, never confirmed or resent", async () => {
     const t = live("claude");
     fake.freshMode = "ignored";
-    const err = await underEnv("MU_SEND_ACK_MS", "500", () =>
-      deliver(t, "start over", { fresh: true }).catch((e: unknown) => e),
+    const warnings: string[] = [];
+    const sent = await underEnv("MU_SEND_ACK_MS", "200", () =>
+      deliver(t, "start over", { fresh: true, onUndelivered: (w) => warnings.push(w.message) }),
     );
-    expect(err).toBeInstanceOf(AgentFreshUnconfirmedError);
-    expect((err as Error).message).toContain("the text was not sent");
-    expect(fake.submitted).toEqual(["/clear"]);
+    expect(sent).toMatchObject({ transport: "hooks", ack: "unknown" });
+    expect(warnings).toHaveLength(1);
+    expect(fake.submitted).toEqual(["/clear", "start over"]);
   });
 
   it("codex ignored /new: its run in the old session never confirms the fresh send", async () => {
     const t = live("codex");
     fake.freshMode = "ignored";
+    // The text runs, and settles, in the old session.
+    settleFreshTurn();
     const warnings: string[] = [];
-    const sent = await underEnv("MU_SEND_ACK_MS", "500", () =>
+    const sent = await underEnv("MU_SEND_ACK_MS", "200", () =>
       deliver(t, "start over", { fresh: true, onUndelivered: (w) => warnings.push(w.message) }),
     );
     expect(sent).toMatchObject({ transport: "hooks", ack: "unknown" });
@@ -318,6 +308,7 @@ describe("fresh on hooks", () => {
       AgentSendGateError,
     );
     expect(fake.calls).toEqual([]);
+    settleFreshTurn();
     const sent = await deliver(t, "start over", { fresh: true, force: true });
     expect(sent).toMatchObject({ ack: "confirmed", sessionId: `${SESSION}-2` });
     expect(typed()[0]).toBe("send-keys Escape");
@@ -354,69 +345,27 @@ describe("settle and last text on hooks", () => {
     expect(await w?.settled).toMatchObject({ settled: true, runs: 4, lastText: "run 4" });
   });
 
-  it("a turn the harness interrupted carries no text, never the previous turn's", async () => {
+  it("an interrupted turn records no Stop: the watch does not settle on it, and the next turn's text is its own", async () => {
     const t = live("codex");
     const w = await hooksChannel.watch(t, signal(), { afterRuns: 3 });
     fake.emit("prompt_submitted");
     fake.emit("interrupted");
-    const r = await w?.settled;
-    expect(r).toMatchObject({ settled: true, runs: 4 });
-    expect(r?.lastText).toBeUndefined();
+    const pending = await Promise.race([
+      w?.settled,
+      new Promise<string>((r) => setTimeout(() => r("pending"), 30)),
+    ]);
+    expect(pending).toBe("pending");
+    fake.emit("prompt_submitted");
+    fake.emit("turn_stopped", { text: "run 4" });
+    expect(await w?.settled).toMatchObject({ settled: true, runs: 4, lastText: "run 4" });
   });
 
-  it("idle? (an interrupt mu wrote) settles with no text", async () => {
-    const t = live("claude");
-    fake.emit("prompt_submitted");
-    fake.emit("turn_stopped", { text: "partial" });
-    fake.emit("prompt_submitted");
-    const w = await hooksChannel.watch(t, signal(), {});
-    await fake.hook("%3", { event: "interrupted", session_id: SESSION });
-    const r = await w?.settled;
-    expect(r).toMatchObject({ settled: true, runs: 5 });
-    expect(r?.lastText).toBeUndefined();
-  });
-
-  it("a turn that ended before the watch first read it carries no text: a murmur without last_text_run cannot say whose it is", async () => {
-    const t = live("codex");
-    // Interrupted by the harness: murmur keeps run 3's text.
-    fake.emit("prompt_submitted");
-    fake.emit("interrupted");
-    const r = await hooksChannel.lastRun(t, { afterRuns: 3, ms: 100 });
-    expect(r).toMatchObject({ settled: true, runs: 4 });
-    expect(r?.lastText).toBeUndefined();
-    // Failed: its error, never run 3's text.
-    fake.emit("prompt_submitted");
-    fake.emit("turn_failed", { message: "overloaded" });
-    const failed = await hooksChannel.lastRun(t, { afterRuns: 4, ms: 100 });
-    expect(failed).toMatchObject({ settled: true, runs: 5, lastError: "overloaded" });
-    expect(failed?.lastText).toBeUndefined();
-    // Even a turn that did write its text: the read cannot tell it from a kept one.
-    fake.emit("prompt_submitted");
-    fake.emit("turn_stopped", { text: "run 6\nCLOSE: T1" });
-    const ended = await hooksChannel.lastRun(t, { afterRuns: 5, ms: 100 });
-    expect(ended).toMatchObject({ settled: true, runs: 6 });
-    expect(ended?.lastText).toBeUndefined();
-  });
-
-  it("idle? that ended before lastRun started carries no text", async () => {
-    const t = live("claude");
-    fake.emit("prompt_submitted");
-    fake.emit("turn_stopped", { text: "partial" });
-    fake.emit("prompt_submitted");
-    await fake.hook("%3", { event: "interrupted", session_id: SESSION });
-    const r = await hooksChannel.lastRun(t, { afterRuns: 4, ms: 100 });
-    expect(r).toMatchObject({ settled: true, runs: 5 });
-    expect(r?.lastText).toBeUndefined();
-  });
-
-  it("a text equal to the previous turn's carries none from a murmur without last_text_run: it cannot be told from a kept one", async () => {
+  it("a text equal to the previous turn's is the turn's own: the recorder names the turn that wrote it", async () => {
     const t = live("codex");
     const w = await hooksChannel.watch(t, signal(), { afterRuns: 3 });
     fake.emit("prompt_submitted");
     fake.emit("turn_stopped", { text: "run 3" });
-    const r = await w?.settled;
-    expect(r).toMatchObject({ settled: true, runs: 4 });
-    expect(r?.lastText).toBeUndefined();
+    expect(await w?.settled).toMatchObject({ settled: true, runs: 4, lastText: "run 3" });
   });
 
   it("cursor-agent's text that lands after its stop is waited for", async () => {
@@ -425,11 +374,11 @@ describe("settle and last text on hooks", () => {
     fake.emit("prompt_submitted", { generation_id: "g4" });
     fake.emit("turn_stopped", { generation_id: "g4" });
     let reads = 0;
-    setMurmurPaneRunnerForTests(async (pane) => {
-      // afterAgentResponse, a few reads after the stop was drained.
+    // afterAgentResponse, a few reads after the stop.
+    fake.onRead = () => {
       if (++reads === 3) fake.emit("turn_stopped", { generation_id: "g4", text: "late" });
-      return fake.pane(pane);
-    });
+      return undefined;
+    };
     expect(await w?.settled).toMatchObject({ settled: true, runs: 4, lastText: "late" });
   });
 
@@ -473,7 +422,7 @@ describe("settle and last text on hooks", () => {
     expect(await caught).toBeInstanceOf(AgentRestartedError);
   });
 
-  it("a text at murmur's 64 KB cap lost its tail: marked truncated", async () => {
+  it("a text at the 64 KB cap lost its tail: marked truncated", async () => {
     const t = live("codex");
     const w = await hooksChannel.watch(t, signal(), { afterRuns: 3 });
     fake.emit("prompt_submitted");
@@ -481,22 +430,22 @@ describe("settle and last text on hooks", () => {
     expect(await w?.settled).toMatchObject({ settled: true, lastTextTruncated: true });
   });
 
-  it("an aborted watch ends unknown; murmur going silent hands the agent back to polling", async () => {
+  it("an aborted watch ends unknown; a record that vanishes hands the agent back to polling", async () => {
     const t = live("codex");
     const stop = new AbortController();
     const w = await hooksChannel.watch(t, stop.signal, { afterRuns: 3 });
     stop.abort();
     expect(await w?.settled).toMatchObject({ settled: false, status: "unknown" });
     const w2 = await hooksChannel.watch(t, signal(), { afterRuns: 3 });
-    setMurmurPaneRunnerForTests(async () => null);
+    fake.onRead = () => true;
     expect(await w2?.settled).toMatchObject({
       settled: false,
       status: "unknown",
-      reason: "murmur pane did not answer",
+      reason: "no OSC 7501 record for the pane",
     });
   });
 
-  it("a pane that dies under a held watch reads dead, though murmur still has its row running", async () => {
+  it("a pane that dies under a held watch reads dead, though its record still says working", async () => {
     const t = live("codex");
     fake.emit("prompt_submitted");
     const w = await hooksChannel.watch(t, signal(), {});
@@ -533,12 +482,8 @@ describe("settle and last text on hooks", () => {
   });
 });
 
-describe("last text from a murmur that names the turn that wrote it (last_text_run)", () => {
+describe("last text of a turn that ended before the read", () => {
   const signal = () => new AbortController().signal;
-
-  beforeEach(() => {
-    fake.textRun = true;
-  });
 
   it("a turn over before the wait first read it still gives its text", async () => {
     const t = live("codex");
@@ -558,59 +503,28 @@ describe("last text from a murmur that names the turn that wrote it (last_text_r
     });
   });
 
-  it("a text equal to the previous turn's is the turn's own", async () => {
+  it("a failed turn over before the read is not a settled run: its error is the recovery's (hooksTurnFailure), never the kept text", async () => {
     const t = live("codex");
-    const w = await hooksChannel.watch(t, signal(), { afterRuns: 3 });
-    fake.emit("prompt_submitted");
-    fake.emit("turn_stopped", { text: "run 3" });
-    expect(await w?.settled).toMatchObject({ settled: true, runs: 4, lastText: "run 3" });
-  });
-
-  it("an interrupted or failed turn over before the read still carries no text, never the kept one", async () => {
-    const t = live("codex");
-    fake.emit("prompt_submitted");
-    fake.emit("interrupted");
-    const r = await hooksChannel.lastRun(t, { afterRuns: 3, ms: 100 });
-    expect(r).toMatchObject({ settled: true, runs: 4 });
-    expect(r?.lastText).toBeUndefined();
     fake.emit("prompt_submitted");
     fake.emit("turn_failed", { message: "overloaded" });
-    const failed = await hooksChannel.lastRun(t, { afterRuns: 4, ms: 100 });
-    expect(failed).toMatchObject({ settled: true, runs: 5, lastError: "overloaded" });
+    const failed = await hooksChannel.lastRun(t, { afterRuns: 3, ms: 50 });
+    expect(failed).toMatchObject({ settled: false });
     expect(failed?.lastText).toBeUndefined();
   });
 
-  it("idle? (an interrupt mu wrote) carries no text, though the turn wrote one", async () => {
-    const t = live("claude");
-    fake.emit("prompt_submitted");
-    fake.emit("turn_stopped", { text: "partial" });
-    await fake.hook("%3", { event: "interrupted", session_id: SESSION });
-    const r = await hooksChannel.lastRun(t, { afterRuns: 3, ms: 100 });
-    expect(r).toMatchObject({ settled: true, runs: 4 });
-    expect(r?.lastText).toBeUndefined();
-  });
-
-  it("cursor-agent: its late text is waited for even when the stop was read first; an interrupt is not waited on", async () => {
+  it("cursor-agent: its late text is waited for even when the stop was read first", async () => {
     const t = live("cursor-agent");
     fake.emit("prompt_submitted", { generation_id: "g4" });
     fake.emit("turn_stopped", { generation_id: "g4" });
     let reads = 0;
-    setMurmurPaneRunnerForTests(async (pane) => {
+    fake.onRead = () => {
       if (++reads === 3) fake.emit("turn_stopped", { generation_id: "g4", text: "late" });
-      return fake.pane(pane);
-    });
+      return undefined;
+    };
     expect(await hooksChannel.lastRun(t, { afterRuns: 3, ms: 100 })).toMatchObject({
       settled: true,
       runs: 4,
       lastText: "late",
     });
-    // An interrupted turn keeps run 4's text: no text is on its way, so no wait for one.
-    fake.emit("prompt_submitted", { generation_id: "g5" });
-    fake.emit("interrupted", { generation_id: "g5" });
-    reads = 0;
-    const r = await hooksChannel.lastRun(t, { afterRuns: 4, ms: 100 });
-    expect(r).toMatchObject({ settled: true, runs: 5 });
-    expect(r?.lastText).toBeUndefined();
-    expect(reads).toBe(1);
   });
 });

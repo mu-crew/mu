@@ -1,4 +1,7 @@
-// A fake remote node for the `hooks` channel's remote path (spec D11, U12).
+// A fake remote node: the host a remote worker runs on, for brief files, fetches and
+// collects (spec D11, U12). Its fake `murmur` area below stands for the remote state read
+// of murmur 2.x, which mu no longer calls: no flow reads it until the remote design (u6)
+// replaces it, so only `exec`, `execCalls` and `dir` are used today.
 //
 // It stands in for the host a remote hook harness worker runs on: a host
 // profile whose `exec` template runs `{cmd}` here (logging each command it was

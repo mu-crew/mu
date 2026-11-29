@@ -50,7 +50,7 @@ const MATRIX: Readonly<Record<"ctl" | "hooks" | "mux", ChannelCaps>> = {
     fence: "none",
     receipt: "acknowledged",
     steer: "none",
-    interrupt: "unconfirmed",
+    interrupt: "exact",
     fresh: "in-place",
     answer: true,
     command: true,
@@ -126,9 +126,13 @@ describe("the run a delivery started (sendRun), as the call sites computed it", 
     expect(sentRun({ transport: "ctl", incarnation: "inc" })).toBeNull();
   });
 
-  it("hooks: a confirmed paste's run less one, a remote `sent` its count, an unknown none", () => {
+  it("hooks: the settled turns before the paste, as read; a remote `sent` its count, an unknown none", () => {
     const at = { transport: "hooks", runCount: 4, sessionId: "s1" } as const;
     expect(sentRun({ ...at, ack: "confirmed" })).toEqual({
+      baseline: { runs: 4, incarnation: "s1" },
+    });
+    // The send's own baseline wins over the count read after it.
+    expect(sentRun({ ...at, ack: "confirmed", runsBefore: 3 })).toEqual({
       baseline: { runs: 3, incarnation: "s1" },
     });
     expect(sentRun({ ...at, ack: "confirmed", runCount: 0 })).toEqual({
@@ -190,11 +194,10 @@ describe("the run a delivery started (sendRun), as the call sites computed it", 
       hooksChannel.describeInterrupt({
         wasBusy: true,
         pending: false,
-        stopped: "unconfirmed",
         ack: "confirmed",
         runCount: 5,
       }),
-    ).toBe("via hooks, interrupted a busy run, unconfirmed: idle?, confirmed: run 5");
+    ).toBe("via hooks, interrupted a busy run, confirmed: run 5");
     expect(hooksChannel.describeInterrupt({ wasBusy: false, pending: false, ack: "sent" })).toBe(
       "via hooks, it was idle, sent: the next wait confirms it",
     );
@@ -308,7 +311,7 @@ describe("the normalized send reply (ChannelSendReply, D9/D13)", () => {
     expect(ctlChannel.sendRun({ transport: "ctl", msgId: "m" })).toBeNull();
     expect(
       hooksChannel.sendRun({ transport: "hooks", ack: "confirmed", runCount: 4, sessionId: "s" }),
-    ).toEqual({ channel: "hooks", ack: "acknowledged", baseline: { runs: 3, incarnation: "s" } });
+    ).toEqual({ channel: "hooks", ack: "acknowledged", baseline: { runs: 4, incarnation: "s" } });
     expect(hooksChannel.sendRun({ transport: "hooks", ack: "unknown", runCount: 4 })).toEqual({
       channel: "hooks",
       ack: "none",

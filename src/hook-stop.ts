@@ -26,11 +26,9 @@
 // - Worker: one that still owns an IN_PROGRESS task is told once per session
 //   to close it or park it. A turn that ends with a valid CLOSE block for a
 //   task it owns is its report: the hook applies it (applySettledClose, keyed
-//   by the session and murmur's `run_count`, exactly as a wait's settle of that
+//   by the session and its settled-turn count, exactly as a wait's settle of that
 //   turn is, so whichever comes second reads "already applied") and lets the
 //   turn end, the report kept as its last text.
-// - Every block records `continued` through `murmur hook mu`: a resumed turn
-//   fires no `prompt_submitted`, so murmur would otherwise read it idle.
 //
 // The hook never fails a turn: every failure allows the stop.
 
@@ -38,7 +36,6 @@ import { existsSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { getAgent } from "./agents.js";
-import { writeMuEvent } from "./channels/index.js";
 import { applySettledClose, parseCloseBlock } from "./close-block.js";
 import type { Db } from "./db.js";
 import { execFileCapture } from "./exec-file.js";
@@ -103,8 +100,6 @@ export interface StopHookDeps {
   holder?: (caller: string) => boolean;
   /** The consuming wait. */
   wait?: (caller: string, timeoutS: number) => Promise<StopWaitOutcome>;
-  /** `murmur hook mu --pane <pane>`; true when murmur took the event. */
-  writeEvent?: (paneId: string, event: Record<string, unknown>) => Promise<boolean>;
   /** SKILL.md's text, for the keep-driving rule. */
   skillMd?: () => string | undefined;
   now?: () => Date;
@@ -374,24 +369,6 @@ export async function runStopHook(
       decision: "allow",
       why: `the turn ends with a CLOSE block for ${close?.kind === "valid" ? close.task : "task"}: ${applied}`,
     };
-  }
-  if (decision.decision === "block") {
-    // After a block is decided nothing may turn it into an allow: an `events`
-    // block carries an event the wait already consumed.
-    try {
-      const paneId = bestEffort(
-        () => getAgent(db, agent.name, agent.workstream)?.paneId ?? env.TMUX_PANE,
-        env.TMUX_PANE,
-      );
-      if (paneId !== undefined && paneId !== "") {
-        await (deps.writeEvent ?? writeMuEvent)(paneId, {
-          event: "continued",
-          ...(p.sessionId !== null ? { session_id: p.sessionId } : {}),
-        });
-      }
-    } catch {
-      // murmur missing or failing: the block still stands.
-    }
   }
   return decision;
 }

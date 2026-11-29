@@ -2,37 +2,40 @@
 // the brief pointer is pasted, and the receipt reconcile after an unknown one.
 //
 // A hooks worker is launched with no prompt. Its spawn waits for the pane's
-// `session_start` in murmur's inbox, the `hooks` counterpart of pi's ctl
-// `hello`, where the harness reports its session as it starts (claude,
-// cursor-agent, pi on its fallback). codex and muse report theirs only with
-// their first prompt (U0), so for them the wait is one read: the baseline.
-// What it read (the session and its `run_count`) is the receipt's baseline: a
-// replay that finds a run past it in the inbox promotes an `unknown` receipt
-// to `sent`, as a ctl receipt is promoted by its msgId. Nothing here pastes.
+// OSC 7501 record (D6: the harness has reported once; claude and cursor-agent
+// do at startup), the `hooks` counterpart of pi's ctl `hello`. No harness
+// records its session id before its first Stop, so readiness never waits for
+// one. codex and muse report only with their first prompt (U0), so for them the
+// wait is one read: the baseline. What it read (the session and the settled-turn
+// count, both null before a first Stop) is the receipt's baseline: a replay that
+// finds a settled turn past it promotes an `unknown` receipt to `sent`, as a
+// ctl receipt is promoted by its msgId. Nothing here pastes.
 //
-// A remote worker (spec D11) reports on its node, so its readiness reads the
-// node (one exec each, a few seconds apart, as a watch does) and its local
-// pane once per read, never the pane alone in a tight poll.
+// A remote worker (spec D11) has no state read yet (./hooks-remote.ts): its
+// readiness reads fail with that reason and the paste's own gate refuses it.
 //
 // The executor's in-place retry (spec D17) reads here too: a worker whose
-// last turn ended in `turn_failed`, with nothing in the pane since, is the
-// hooks counterpart of a pi worker idle on an API error. murmur keeps an
-// `error` until something clears it, and keeps its first time on a repeat, so
-// the retry acknowledges the failure it answers (`acknowledgeTurnFailure`)
-// before it pastes: a later failure in the pane is then raised afresh.
+// last turn ended in an OSC `error` record, with nothing in the pane since, is
+// the hooks counterpart of a pi worker idle on an API error. A reader cannot
+// clear a vtmux record, so the retry acknowledges the failure it answers
+// (`acknowledgeTurnFailure`) with mu's own mark (the record's time, `hook_acks`)
+// before it pastes: a later failure in the pane (a later record time) is raised
+// afresh.
 
+import { readErrorAck, writeErrorAck } from "../hook-record.js";
 import { sleep } from "../tmux.js";
 import { rowOf } from "./hooks.js";
 import {
-  clearPaneAttention,
   type HooksPane,
+  NO_RECORD,
   pollPane,
   readHooksPane,
+  readHooksPaneResult,
   settledRuns,
 } from "./hooks-pane.js";
 import type { ChannelTarget, DeliveryTarget, RemoteReader } from "./types.js";
 
-/** How long a hooks spawn waits for `session_start`: `MU_SPAWN_ACK_MS`, parsed like `MU_SPAWN_CTL_MS`. */
+/** How long a hooks spawn waits for the pane's OSC record: `MU_SPAWN_ACK_MS`, parsed like `MU_SPAWN_CTL_MS`. */
 export function spawnAckMs(): number {
   const raw = process.env.MU_SPAWN_ACK_MS;
   if (raw === undefined) return 30_000;
@@ -43,24 +46,25 @@ export function spawnAckMs(): number {
 
 /** The pane as a hooks spawn read it before its pointer: the receipt's baseline. */
 export interface HooksReadiness {
-  /** True when the pane reported a session (its `session_start` was drained). */
+  /** True when the pane has an OSC 7501 record (the harness reported once); D6. */
   ready: boolean;
-  /** The harness session, or null: none reported yet (codex and muse before their first prompt). */
+  /** The harness session the turn row names, or null: none yet (no Stop recorded). */
   sessionId: string | null;
-  /** That session's `run_count`, or null: no agent row. */
+  /** That session's settled turns, or null: no turn row. */
   runCount: number | null;
 }
 
-const hasSession = (p: HooksPane | undefined): boolean =>
-  p !== undefined && p.sessionId !== null && p.activity !== null;
+/** D6: readiness is an OSC record existing, never a session id (none exists before a first Stop). */
+const hasSession = (p: HooksPane | undefined): boolean => p !== undefined && p.activity !== null;
 
 /** How far apart a remote worker's readiness reads its node: each read is an exec (spec D11). */
 const REMOTE_READY_POLL_MS = 5000;
 
 /**
- * A remote worker's readiness: read its node (relaying its events into the
- * local pane's inbox), then the pane, until it has a session or `ms` passed.
- * Bounded by the clock and the read count, so a test's no-op sleep ends it.
+ * A remote worker's readiness: read its node, then the pane, until it has a
+ * record or `ms` passed. A node that cannot be read ends it at once: its reads
+ * fail with a reason that the paste's gate then reports. Bounded by the clock
+ * and the read count, so a test's no-op sleep ends it.
  */
 async function awaitRemoteSession(
   t: DeliveryTarget,
@@ -72,7 +76,7 @@ async function awaitRemoteSession(
   let last: HooksPane | undefined;
   for (let i = 0; i < reads; i++) {
     if (i > 0) await sleep(REMOTE_READY_POLL_MS);
-    await remote.read();
+    if (!(await remote.read()).ok) break;
     last = (await readHooksPane(t.agent.paneId, t.agent.paneIdentity, t.db)) ?? last;
     if (hasSession(last) || Date.now() >= deadline) break;
   }
@@ -80,11 +84,10 @@ async function awaitRemoteSession(
 }
 
 /**
- * Wait up to `ms` for the agent's `session_start`, where its harness reports a
- * session at startup; otherwise read the pane once (a remote worker: its node,
- * then the pane). Never throws: a pane
- * murmur cannot report reads as no session and no row, which the paste's own
- * gate then judges.
+ * Wait up to `ms` for the agent's OSC record, where its harness reports at
+ * startup; otherwise read the pane once (a remote worker: its node, then the
+ * pane). Never throws: a pane that cannot be read reads as no record, which the
+ * paste's own gate then judges.
  */
 export async function awaitHooksSession(
   t: DeliveryTarget,
@@ -112,7 +115,7 @@ export async function awaitHooksSession(
   };
 }
 
-/** What a reconcile found in the inbox past a hooks receipt's baseline. */
+/** What a reconcile found past a hooks receipt's baseline. */
 export type HooksRunCheck =
   | {
       state: "ran";
@@ -124,12 +127,12 @@ export type HooksRunCheck =
   | { state: "unreachable"; reason: string };
 
 /**
- * Did the agent start a run past `baseline` (spec D17)? A run in the
- * baseline's session past its `run_count`; with no baseline session (codex
- * and muse report theirs only with their first prompt), any run. A run in
- * another session is not the pointer's (a `/clear` and a prompt typed by
- * hand), so it never promotes. A remote worker's node is read first (spec
- * D11). Never throws.
+ * Did the agent settle a turn past `baseline` (spec D17)? A settled turn in the
+ * baseline's session past its count; with no baseline session (codex and muse
+ * report theirs only with their first prompt, and no harness before its first
+ * Stop), any settled turn. A turn in another session is not the pointer's (a
+ * `/clear` and a prompt typed by hand), so it never promotes. A remote worker's
+ * node is read first (spec D11) and refuses with its reason. Never throws.
  */
 export async function hooksRunSince(
   t: DeliveryTarget,
@@ -139,8 +142,8 @@ export async function hooksRunSince(
     const r = await t.remote.read({});
     if (!r.ok) return { state: "unreachable", reason: `its host was not read: ${r.reason}` };
   }
-  const pane = await readHooksPane(t.agent.paneId, t.agent.paneIdentity, t.db);
-  if (pane === undefined) return { state: "unreachable", reason: "murmur pane did not answer" };
+  const { pane, why } = await readHooksPaneResult(t.agent.paneId, t.agent.paneIdentity, t.db);
+  if (pane === undefined) return { state: "unreachable", reason: why ?? NO_RECORD };
   if (pane.activity === null || pane.runCount === null || pane.runCount < 1) {
     return { state: "none" };
   }
@@ -151,55 +154,71 @@ export async function hooksRunSince(
   return { state: "ran", runs, sessionId: pane.sessionId };
 }
 
-/** A hooks worker's last turn, ended in `turn_failed` (spec D17). */
+/** A hooks worker's last turn, ended in an OSC `error` record (spec D17). */
 export interface HooksTurnFailure {
-  /** The harness session the failed turn ran in; null: none reported. */
+  /** The harness session the failed turn ran in; null: none recorded (no Stop yet). */
   sessionId: string | null;
-  /** Turns settled in that session, the failed one included: the retry's error run. */
+  /**
+   * Turns settled in that session: the retry's error run. A failed turn records no Stop
+   * (a harness fires a failure hook, not Stop), so it is not in the count.
+   */
   runs: number;
   /** The failure's message (`""` when the harness gave none). */
   error: string;
+  /** When the `error` record began (its `state_time`): the identity of this failure. */
+  errorAt: number;
 }
 
 /**
- * The agent's last turn when it ended in `turn_failed` and nothing has
- * happened in the pane since: stopped, no dialog, and the `error` attention
- * raised by the newest event murmur applied to the pane's row. murmur keeps an
- * `error` through later turns, and keeps its first time on a repeat, so an
- * error older than the row's last event reads as no failure: a turn that
- * settled after it (a human's, say) is not mistaken for a failed one. The
- * executor's retry clears the error it answers ({@link acknowledgeTurnFailure}),
- * so each later failure raises a new one. undefined: no such failure, or
- * murmur did not answer. Reads the local pane only (a remote worker's events
- * reach it through a wait's reads). Never throws.
+ * The agent's last turn when it ended in an OSC `error` record and nothing has
+ * happened in the pane since: stopped, no dialog, and an `error` record newer
+ * than the acknowledgement the executor's last retry left
+ * ({@link acknowledgeTurnFailure}; the record's own time, `errorAt`, against
+ * mu's mark in `hook_acks`). The harness replaces an `error` record itself when
+ * it works again, so a turn that ran after it reads as no failure. undefined: no
+ * such failure, or the pane cannot be read. Reads the local pane only. Never throws.
  */
 export async function hooksTurnFailure(t: ChannelTarget): Promise<HooksTurnFailure | undefined> {
   const pane = await readHooksPane(t.agent.paneId, t.agent.paneIdentity, t.db);
   if (pane === undefined || pane.activity !== "stopped" || pane.blocked !== null) return undefined;
-  if (pane.error === null || pane.errorAt === null || pane.updatedAt === null) return undefined;
-  if (pane.errorAt < pane.updatedAt) return undefined;
+  if (pane.error === null || pane.errorAt === null) return undefined;
+  if (errorAcknowledged(t, pane.errorAt)) return undefined;
   const runs = settledRuns(pane);
-  if (runs === undefined || runs < 1) return undefined;
-  return { sessionId: pane.sessionId, runs, error: pane.error };
+  if (runs === undefined) return undefined;
+  return { sessionId: pane.sessionId, runs, error: pane.error, errorAt: pane.errorAt };
+}
+
+const keyOf = (t: ChannelTarget) => ({
+  paneId: t.agent.paneId,
+  identity: t.agent.paneIdentity ?? null,
+});
+
+/** True when mu's mark covers the `error` record stamped `errorAt`. Never throws. */
+function errorAcknowledged(t: ChannelTarget, errorAt: number): boolean {
+  if (t.db === undefined) return false;
+  try {
+    const mark = readErrorAck(t.db, keyOf(t));
+    return mark !== undefined && mark >= errorAt;
+  } catch {
+    return false;
+  }
 }
 
 /**
- * Acknowledge a failed turn before its in-place retry: `murmur clear --pane`
- * on mu's tmux server (`-L` for a private `MU_TMUX_SOCKET`, as the pane is
- * read), then a read of the pane. True only when the pane then reads with no
- * `error` and still stopped with no dialog, so a later failure raises a fresh
- * `error` that {@link hooksTurnFailure} sees. false: murmur could not clear it
- * (absent, or too old to take `-L` and so routed to another tmux server): the
- * retry must not go ahead, since every later failure in the pane would read
- * as the old one. Never throws.
+ * Acknowledge a failed turn before its in-place retry: mu's own mark of the
+ * `error` record it answers (`hook_acks`, the record's time), since a reader
+ * cannot clear an OSC record. True only when the mark was written and the pane
+ * then reads with no unacknowledged failure, stopped with no dialog, so a later
+ * failure (a later record time) is seen afresh by {@link hooksTurnFailure}. false:
+ * the pane cannot be read, is not stopped on that error any more, or the mark
+ * could not be written (no DB): the retry must not go ahead, since every later
+ * failure in the pane would read as the old one. Never throws.
  */
 export async function acknowledgeTurnFailure(t: ChannelTarget): Promise<boolean> {
-  await clearPaneAttention(t.agent.paneId);
   const pane = await readHooksPane(t.agent.paneId, t.agent.paneIdentity, t.db);
-  return (
-    pane !== undefined &&
-    pane.error === null &&
-    pane.activity === "stopped" &&
-    pane.blocked === null
-  );
+  if (pane === undefined || pane.activity !== "stopped" || pane.blocked !== null) return false;
+  // The error is already gone (the harness replaced its record): nothing to answer.
+  if (pane.error === null || pane.errorAt === null) return true;
+  if (t.db === undefined || !writeErrorAck(t.db, keyOf(t), pane.errorAt)) return false;
+  return errorAcknowledged(t, pane.errorAt);
 }

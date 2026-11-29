@@ -14,17 +14,16 @@
 // ever probed, never resent). The error text lives only on the ctl `wait`
 // reply (a status read does not carry it), so it is read there, bounded.
 //
-// A `hooks` worker (spec D17) is read from murmur's pane instead: its last
-// turn ended in `turn_failed`, with nothing in the pane since. Its harness
+// A `hooks` worker (spec D17) is read from its pane's OSC 7501 record instead: its
+// last turn ended in an `error` record, with nothing in the pane since. Its harness
 // session stands in for pi's incarnation and its settled turns for pi's runs.
 // Only a harness whose `turn_failed` row is verified (src/harnesses.ts: claude's
 // `StopFailure`, cursor-agent's error `stop`) is retried in place, and the
-// retry clears the `error` it answers so the next failure is raised afresh.
+// retry acknowledges the `error` it answers (mu's own mark, `hook_acks`) so the next failure is raised afresh.
 // On any other the failure cannot be trusted to be one, so the attempt is
-// parked `needs_human`: muse's `StopFailure`, which murmur maps but no run has
-// recorded. codex reports no failed turn at all (murmur writes no
-// `turn_failed` for it), so a failed codex turn is never seen as one: never
-// retried, never parked.
+// parked `needs_human`: muse's `StopFailure`, which no run has recorded. codex
+// reports no failed turn at all (no `turn_failed` row), so a failed codex turn is
+// never seen as one: never retried, never parked.
 //
 // Never acted on, only reported (`attention`): a remote worker (its tree and
 // host channel are not ours to reap or collect; the recovery record keeps
@@ -64,8 +63,10 @@ export interface WorkerFacts {
   incarnation?: string;
   /** The settled run's count when `lastError` was read, else the current count. */
   runs?: number;
-  /** The error that ended the latest settled run (ctl `wait` reply; on `hooks`, its `turn_failed`). */
+  /** The error that ended the latest settled run (ctl `wait` reply; on `hooks`, its `error` record). */
   lastError?: string;
+  /** On `hooks`: when the pane's `error` record began, the identity of the failure. */
+  errorAt?: number;
   /** The channel the facts were read through; absent: ctl (or a reader that predates it). */
   channel?: ChannelName;
 }
@@ -108,8 +109,7 @@ export const workerKey = (a: Pick<AgentRow, "workstreamName" | "name">): string 
 
 /**
  * The production reader: one batched state read, then the error of each idle
- * pi worker, and of each `hooks` worker whose last turn failed (one `murmur
- * pane` read each, which drains its inbox).
+ * pi worker, and of each `hooks` worker whose last turn failed (one pane read each).
  */
 export const observeWorkers =
   (db: Db): ObserveWorkers =>
@@ -134,7 +134,7 @@ export const observeWorkers =
         const channel = agentChannel(target);
         if (channel.name === "hooks") {
           out.set(key, { ...facts, channel: "hooks" });
-          // A gone pane is the reap's; murmur may still hold its row.
+          // A gone pane is the reap's; its record may outlive it.
           if (s.status === null) return;
           const failed = await hooksTurnFailure(target);
           if (failed === undefined) return;
@@ -146,6 +146,7 @@ export const observeWorkers =
             status: "needs_input",
             runs: failed.runs,
             lastError: failed.error,
+            errorAt: failed.errorAt,
             ...(failed.sessionId !== null ? { incarnation: failed.sessionId } : {}),
           });
           return;
@@ -327,20 +328,31 @@ export async function scanRecovery(
         attention(`remote worker ${w.agent.name} stopped on ${what}: not retried from here`);
         continue;
       }
-      if (f.incarnation === undefined || f.runs === undefined || w.runs === null) {
+      // A hooks worker's first turn can fail before any Stop names its session. A failed turn is no settled run, so it is identified by its error
+      // record's time and the executor's acknowledgement of it, never by a run count.
+      if (
+        hooks
+          ? f.errorAt === undefined
+          : f.incarnation === undefined || f.runs === undefined || w.runs === null
+      ) {
         attention(
-          `${w.agent.name} stopped on ${what} but no run baseline or ${hooks ? "session" : "pi incarnation"} is known: not retried`,
+          `${w.agent.name} stopped on ${what} but no run baseline or ${hooks ? "failure time" : "pi incarnation"} is known: not retried`,
         );
         continue;
       }
-      if (hooks && w.incarnation !== null && f.incarnation !== w.incarnation) {
+      if (
+        hooks &&
+        w.incarnation !== null &&
+        f.incarnation !== undefined &&
+        f.incarnation !== w.incarnation
+      ) {
         // Turns count from zero in each session: a run count from another is no comparison.
         attention(
           `${w.agent.name} stopped on a failed turn in another session than its brief's: not retried`,
         );
         continue;
       }
-      if (f.runs <= w.runs) continue; // the error run was already answered
+      if (!hooks && f.runs !== undefined && w.runs !== null && f.runs <= w.runs) continue; // the error run was already answered
       if (hooks && !turnFailedVerified(w.agent)) {
         out.push({
           kind: "park",
@@ -364,8 +376,9 @@ export async function scanRecovery(
         error: f.lastError,
         target: {
           agent: { incarnation: w.agent.incarnation, paneId: w.agent.paneId, name: w.agent.name },
-          pi: f.incarnation,
-          errorRuns: f.runs,
+          pi: f.incarnation ?? null,
+          errorRuns: f.runs ?? 0,
+          ...(f.errorAt !== undefined ? { errorAt: f.errorAt } : {}),
         },
       });
     }
