@@ -32,6 +32,7 @@ import {
 import {
   AgentCtlUnreachableError,
   AgentDiedOnSpawnError,
+  AgentSendUnsupportedError,
   closeAgent,
   deleteAgent,
   getAgent,
@@ -42,7 +43,7 @@ import {
   spawnAgent,
   spawnForTask,
 } from "../src/agents.js";
-import { respawnCommand } from "../src/channels/index.js";
+import { REMOTE_HOOKS_UNSUPPORTED, respawnCommand } from "../src/channels/index.js";
 import { ctlProbe } from "../src/ctl/client.js";
 import { ctlSocketPath, MAX_SOCK_PATH, remoteCtlSocketPath } from "../src/ctl/path.js";
 import { encode, LineDecoder } from "../src/ctl/protocol.js";
@@ -894,28 +895,20 @@ describe("task-bound remote spawn goes through spawnForTask", () => {
     ).rejects.toBeInstanceOf(SpawnReceiptConflictError);
   });
 
-  it("a remote hooks worker's brief file goes through the host's exec; one it cannot write is unsent, rolled back", async () => {
+  it("a remote hooks worker's task spawn is refused (REMOTE_HOOKS_UNSUPPORTED) before any effect, whatever room the host has", async () => {
     const hooksReq = req({
       spawn: { name: "worker-1", workstream: "auth", host: "dev", cli: "claude" },
     });
-    // At --max-sessions 1 the worker's own pane holds the only channel: the write is refused.
-    const busy = await spawnForTask(db, hooksReq).catch((e: unknown) => e);
-    expect(busy).toBeInstanceOf(HostChannelBusyError);
-    expect(execCalls().filter((c) => c.includes("MU_BRIEF"))).toEqual([]);
-    expect(getAgent(db, "worker-1", "auth")).toBeUndefined();
-    expect(getTask(db, "t1", "auth")).toMatchObject({ ownerId: null, status: "OPEN" });
-    expect(channels()).toEqual([]);
-    // With room for it, the file is written in the agent's remote cwd through one exec; a host
-    // whose answer names no file is unsent too.
-    db.prepare("UPDATE host_profiles SET max_sessions = NULL WHERE name = 'dev'").run();
-    const err = await spawnForTask(db, hooksReq).catch((e: unknown) => e);
-    expect(err).toMatchObject({ name: "RemotePrepareError", host: "dev" });
-    expect(String((err as Error).message)).toContain("writing the task brief file failed");
-    const brief = execCalls().filter((c) => c.includes("MU_BRIEF"));
-    expect(brief).toHaveLength(1);
-    expect(brief[0]).toContain("/srv/repo/sub");
-    expect(getAgent(db, "worker-1", "auth")).toBeUndefined();
-    expect(getTask(db, "t1", "auth")).toMatchObject({ ownerId: null, status: "OPEN" });
+    for (const room of [1, null]) {
+      db.prepare("UPDATE host_profiles SET max_sessions = ? WHERE name = 'dev'").run(room);
+      const err = await spawnForTask(db, hooksReq).catch((e: unknown) => e);
+      expect(err).toBeInstanceOf(AgentSendUnsupportedError);
+      expect(String((err as Error).message)).toContain(REMOTE_HOOKS_UNSUPPORTED);
+      expect(execCalls()).toEqual([]);
+      expect(getAgent(db, "worker-1", "auth")).toBeUndefined();
+      expect(getTask(db, "t1", "auth")).toMatchObject({ ownerId: null, status: "OPEN" });
+      expect(channels()).toEqual([]);
+    }
   });
 
   it("rollback of a task attempt in a --root repo removes the tree through that repo", async () => {

@@ -24,8 +24,9 @@ import {
   setCommandResolverForTests,
 } from "../src/agents.js";
 import { readAttempt } from "../src/auto-attempt.js";
-import { acknowledgeTurnFailure, hooksTurnFailure } from "../src/channels/index.js";
+import { hooksTurnFailure } from "../src/channels/index.js";
 import { type Db, openDb } from "../src/db.js";
+import { writeErrorAck } from "../src/hook-record.js";
 import { openHumanNeeds } from "../src/human-needed.js";
 import { executeNext, type NextResult } from "../src/next.js";
 import { authorizeTasks } from "../src/task-auto.js";
@@ -62,7 +63,7 @@ beforeEach(() => {
   process.env.MU_SPAWN_ACK_MS = "1000";
   setSleepForTests(async () => {});
   setCommandResolverForTests(async (c) => ({ ok: true, binary: c, resolvedPath: `/bin/${c}` }));
-  // No real `murmur status` behind the batched state read.
+  // No real `murmur status` behind the batched state read (the shared base view).
   setMurmurRunnerForTests(async () => null);
   resetAgentStateCacheForTests();
   ensureWorkstream(db, "d");
@@ -112,7 +113,7 @@ function task(id: string, cli: string, max = 3): void {
 
 /**
  * The harness's turn failed: a `StopFailure` (claude) or whatever reached
- * murmur as `turn_failed`. Stamped a minute back, so no event of the test can
+ * the pane as an `error` record. Stamped a minute back, so no event of the test can
  * share its millisecond and read as raised by the failure.
  */
 const acked = (): number[] =>
@@ -254,14 +255,58 @@ describe("the executor on hooks: dispatch, an in-place retry per verified turn_f
     db.exec("ALTER TABLE hook_acks RENAME TO hook_acks_away");
     const r = await run();
     expect(kinds(r)).toEqual(["attention:a"]);
-    expect(r.moves[0]?.reason).toMatch(/could not record that it answered its error/);
+    expect(r.moves[0]?.reason).toMatch(/could not record that it answered the error/);
     expect(runsOf("a")).toBe(1);
     expect(fake.submitted).toHaveLength(1);
     expect(readAttempt(db, tid("a")).record?.key).toBe("auto:1");
+    // The reservation rolled back with the mark: no second receipt, no stored retry.
+    expect(receiptOf("a", "auto:2")).toBeUndefined();
     // Once the mark can be written, the same failure is retried.
     db.exec("ALTER TABLE hook_acks_away RENAME TO hook_acks");
     expect(kinds(await run())).toEqual(["retry:a"]);
     expect(runsOf("a")).toBe(2);
+  });
+
+  it("a retry that cannot be reserved leaves no acknowledgement: the failure stays unanswered", async () => {
+    task("a", "claude");
+    fake.emit("session_start", { source: "startup" });
+    await run();
+    failTurn();
+    // The stored brief is gone between the scan and the reservation: nothing is reserved.
+    db.prepare("DELETE FROM task_notes WHERE kind = 'brief'").run();
+    const r = await run();
+    expect(kinds(r)).toEqual(["skip:a"]);
+    expect(acked()).toEqual([]);
+    expect(runsOf("a")).toBe(1);
+    expect(receiptOf("a", "auto:2")).toBeUndefined();
+    expect(fake.submitted).toHaveLength(1);
+  });
+
+  it("a send that fails before the paste takes the acknowledgement back: the next scan retries the same failure", async () => {
+    task("a", "claude");
+    fake.emit("session_start", { source: "startup" });
+    await run();
+    failTurn();
+    const failedAt = fake.errorAt();
+    // The pane's record is unreadable once the retry is journaled `sending`: the send's own
+    // gate refuses it before any paste, so nothing reached the worker.
+    fake.onRead = () => receiptOf("a", "auto:2")?.state === "sending";
+    const first = await run();
+    expect(kinds(first)).not.toEqual([]);
+    expect(fake.submitted).toHaveLength(1);
+    expect(receiptOf("a", "auto:2")?.state).toBe("failed");
+    // Nothing reached the worker, so its failure is still unanswered.
+    expect(acked()).toEqual([]);
+    expect(await hooksTurnFailure({ db, agent: getAgent(db, "a-1", "d") as never })).toMatchObject({
+      errorAt: failedAt,
+    });
+    // The next scan retries it (a new key, a new charge), and only then is it answered, once.
+    fake.onRead = null;
+    const second = await run();
+    expect(kinds(second)).toEqual(["retry:a"]);
+    expect(second.moves[0]).toMatchObject({ key: "auto:3", state: "sent" });
+    expect(acked()).toEqual([failedAt]);
+    expect(fake.submitted).toHaveLength(2);
   });
 
   it("muse: its turn_failed row is unverified, so a failed turn parks the attempt needs_human instead of a retry", async () => {
@@ -322,8 +367,8 @@ describe("the executor on hooks: dispatch, an in-place retry per verified turn_f
   });
 });
 
-describe("an unconfirmed hooks attempt is resumed through the inbox (spec D17)", () => {
-  it("the next invocation promotes it to sent once the inbox shows the run: no park, no second paste", async () => {
+describe("an unconfirmed hooks attempt is resumed from the pane's record and turn row (spec D17)", () => {
+  it("the next invocation promotes it to sent once a settled turn shows the run: no park, no second paste", async () => {
     task("a", "claude");
     fake.emit("session_start", { source: "startup" });
     fake.acks = false;
@@ -347,7 +392,7 @@ describe("an unconfirmed hooks attempt is resumed through the inbox (spec D17)",
     expect(pastes()).toHaveLength(1);
   });
 
-  it("with no run in the inbox the probe cannot say: parked needs_human, never re-pasted", async () => {
+  it("with no settled turn since the send the probe cannot say: parked needs_human, never re-pasted", async () => {
     task("a", "claude");
     fake.emit("session_start", { source: "startup" });
     fake.acks = false;
@@ -409,7 +454,7 @@ describe("hooksTurnFailure: the last turn failed, and nothing happened since", (
     fake.emit("session_start", { source: "startup" });
     fake.emit("prompt_submitted");
     fake.emit("turn_failed", { message: "one", now: 1_700_000_005_000 });
-    expect(await acknowledgeTurnFailure(target())).toBe(true);
+    expect(writeErrorAck(db, { paneId: "%1", identity: null }, 1_700_000_005_000, 0)).toBe(true);
     expect(await hooksTurnFailure(target())).toBeUndefined();
     fake.emit("prompt_submitted", { now: 1_700_000_006_000 });
     fake.emit("turn_failed", { message: "two", now: 1_700_000_007_000 });
@@ -417,6 +462,21 @@ describe("hooksTurnFailure: the last turn failed, and nothing happened since", (
       error: "two",
       errorAt: 1_700_000_007_000,
     });
+  });
+
+  it("a failure in the answered failure's own second is told apart only by a settled turn since", async () => {
+    fake.emit("session_start", { source: "startup" });
+    fake.emit("prompt_submitted");
+    fake.emit("turn_failed", { message: "one", now: 1_700_000_005_000 });
+    // Marked at 0 settled turns.
+    writeErrorAck(db, { paneId: "%1", identity: null }, 1_700_000_005_000, 0);
+    expect(await hooksTurnFailure(target())).toBeUndefined();
+    // A turn settled and a new one failed within the same second: it is new.
+    fake.emit("prompt_submitted", { now: 1_700_000_005_100 });
+    fake.emit("turn_stopped", { text: "ok", now: 1_700_000_005_200 });
+    fake.emit("prompt_submitted", { now: 1_700_000_005_300 });
+    fake.emit("turn_failed", { message: "two", now: 1_700_000_005_000 });
+    expect(await hooksTurnFailure(target())).toMatchObject({ error: "two", runs: 1 });
   });
 
   it("an error older than the pane's last event is an earlier turn's: none", async () => {

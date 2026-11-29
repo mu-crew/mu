@@ -104,7 +104,7 @@ const pastes = () => fake.calls.filter((c) => c[0] === "paste-buffer");
 const paneCmd = (id: string) => state.panes.get(id)?.command ?? "";
 
 describe("a hooks worker's task brief: a file and a one-line pointer (spec D17)", () => {
-  it("claude: waits for session_start, writes the brief file, pastes one pointer, confirmed by run_count", async () => {
+  it("claude: waits for its OSC record, writes the brief file, pastes one pointer, confirmed by the busy flip or a settled turn", async () => {
     // The session starts on the third read, as a harness that takes a moment to boot.
     atRead = (n) => {
       if (n === 3) fake.emit("session_start", { source: "startup" });
@@ -136,7 +136,7 @@ describe("a hooks worker's task brief: a file and a one-line pointer (spec D17)"
     expect(paneCmd("%1")).not.toContain("do the thing");
   });
 
-  it("claude: the pointer waits for session_start; without one in MU_SPAWN_ACK_MS it is pasted anyway and only an ack can confirm it", async () => {
+  it("claude: the pointer waits for the OSC record; without one in MU_SPAWN_ACK_MS it is pasted anyway and only an ack can confirm it", async () => {
     // No session_start ever (its hooks are not installed, say): no read sees a row.
     fake.acks = false;
     await withEnv("MU_SEND_ACK_MS", "500", async () => {
@@ -229,7 +229,7 @@ describe("a hooks worker's task brief: a file and a one-line pointer (spec D17)"
     expect(state.panes.size).toBe(1);
   });
 
-  it("a worker that never submits ends unknown; reconcile promotes it to sent once its inbox shows the run", async () => {
+  it("a worker that never submits ends unknown; reconcile promotes it to sent once a turn settled past the baseline", async () => {
     fake.emit("session_start", { source: "startup" });
     fake.acks = false;
     await withEnv("MU_SEND_ACK_MS", "500", async () => {
@@ -247,7 +247,7 @@ describe("a hooks worker's task brief: a file and a one-line pointer (spec D17)"
     // The pane and the claim are kept: the prompt may be running.
     expect(getTask(db, "t1", "auth")?.status).toBe("IN_PROGRESS");
 
-    // Nothing in the inbox yet: still unknown, and never re-pasted.
+    // No settled turn yet: still unknown, and never re-pasted.
     const quiet = await spawnForTask(db, req());
     expect(quiet).toMatchObject({ state: "unknown", replay: true, checked: "not-accepted" });
     expect(pastes()).toHaveLength(1);

@@ -155,35 +155,120 @@ export function recordText(db: Db, key: PaneKey, payload: unknown): void {
   }
 }
 
+/** mu's mark of an answered failure: the `error` record's time, and the settled turns at that moment. */
+export interface ErrorMark {
+  errorSince: number;
+  /** Settled turns when the mark was written; null: not known. */
+  runs: number | null;
+}
+
 /**
- * The `error` record time (OSC 7501 `state_time`, epoch ms) a retry acknowledged on this pane,
- * or undefined. A reader cannot clear a vtmux record (only the harness's `state=clear` does),
- * so mu keeps its own mark: an error at or before it was answered, a later one is new.
+ * The mark a retry left on this pane, or undefined. A reader cannot clear a vtmux record (only
+ * the harness's `state=clear` does), so mu keeps its own: an `error` record older than the
+ * mark's time was answered, a later one is new ({@link errorAnswered}).
  */
-export function readErrorAck(db: Db, key: PaneKey): number | undefined {
+export function readErrorMark(db: Db, key: PaneKey): ErrorMark | undefined {
   const row = db
-    .prepare(`SELECT error_since AS errorSince FROM hook_acks
+    .prepare(`SELECT error_since AS errorSince, acked_runs AS runs FROM hook_acks
     WHERE pane_id = ? AND (identity IS NULL OR ? IS NULL OR identity = ?)
     ORDER BY identity IS ? DESC, acked_at DESC, rowid DESC LIMIT 1`)
     .get(key.paneId, key.identity, key.identity, key.identity) as
-    | { errorSince: number }
+    | { errorSince: number; runs: number | null }
     | undefined;
-  return row?.errorSince;
+  return row;
 }
 
-/** Record that the `error` record stamped `errorSince` was answered. False when it could not be written. */
-export function writeErrorAck(db: Db, key: PaneKey, errorSince: number): boolean {
+/** {@link readErrorMark}'s time only. */
+export function readErrorAck(db: Db, key: PaneKey): number | undefined {
+  return readErrorMark(db, key)?.errorSince;
+}
+
+/**
+ * Whether `mark` covers the `error` record stamped `errorAt` with `runs` settled turns now. Older
+ * or equal-time records are covered, a later one is new. An equal time is the one ambiguous
+ * case: the record's time has the multiplexer's resolution (a second on tmux), so a failure of
+ * the retry inside the answered failure's own second carries the same time. It is told apart
+ * only when a turn settled since the mark (the harness replaced the record to work, and the
+ * count rose). A retry that fails again with no Stop, inside that second, still reads as
+ * answered: telling it needs a failure counter written by the harness's own hook, which this
+ * does not add (a sub-second API failure of a retry is the case; the next failure after any
+ * turn or second is seen).
+ */
+export function errorAnswered(mark: ErrorMark, errorAt: number, runs: number | undefined): boolean {
+  if (errorAt !== mark.errorSince) return errorAt < mark.errorSince;
+  return mark.runs === null || runs === undefined || mark.runs === runs;
+}
+
+/**
+ * Record that the `error` record stamped `errorSince` was answered, with the settled turns now.
+ * False when it could not be written. Runs inside the caller's transaction when there is one.
+ */
+export function writeErrorAck(
+  db: Db,
+  key: PaneKey,
+  errorSince: number,
+  runs: number | null = null,
+): boolean {
   try {
-    db.prepare(`INSERT INTO hook_acks (pane_id, identity, error_since, acked_at) VALUES (?, ?, ?, ?)
+    db.prepare(`INSERT INTO hook_acks (pane_id, identity, error_since, acked_at, acked_runs)
+      VALUES (?, ?, ?, ?, ?)
       ON CONFLICT (pane_id, COALESCE(identity, '')) DO UPDATE SET
-      error_since = excluded.error_since, acked_at = excluded.acked_at`).run(
+      error_since = excluded.error_since, acked_at = excluded.acked_at,
+      acked_runs = excluded.acked_runs`).run(
       key.paneId,
       key.identity,
       errorSince,
       Date.now(),
+      runs,
     );
     return true;
   } catch {
     return false;
   }
+}
+
+/**
+ * Take the mark back: the retry it was written for definitely delivered nothing, so the failure
+ * is unanswered again and the next scan retries it. Best effort (a mark that stays only delays
+ * the retry to the harness's next failure); never throws.
+ */
+export function clearErrorAck(db: Db, key: PaneKey): void {
+  try {
+    db.prepare(
+      "DELETE FROM hook_acks WHERE pane_id = ? AND COALESCE(identity, '') = COALESCE(?, '')",
+    ).run(key.paneId, key.identity);
+  } catch {
+    /* best effort */
+  }
+}
+
+/**
+ * True when an `agent.send` op (any mode, as `recordSend` writes it) names
+ * `agent` since its row was created: mu has told this incarnation something.
+ * The `hooks` gate's first-prompt exemption needs the opposite (spec D4), and so
+ * does a first-prompt harness's pane reading (`readHooksPaneResult`, with `confirmed`: only a send
+ * whose ack was seen counts): idle with no turn row is "no session yet" until mu's first CONFIRMED
+ * send, after which it is an idle pane (an interrupted first turn records no Stop). An unconfirmed
+ * first send may still be starting up or sitting at a dialog, so it stays "no session yet".
+ */
+export function sentSinceSpawn(
+  db: Db,
+  agent: { name: string; workstreamName: string; createdAt: string },
+  opts: { confirmed?: boolean } = {},
+): boolean {
+  const prefix = `agent send ${agent.name} (`;
+  const hit = db
+    .prepare(
+      `SELECT 1 FROM ops WHERE entity = 'agent' AND key = ? AND intent = 'agent.send'
+         AND created_at >= ? AND substr(payload, 1, ?) = ?
+         AND (? = 0 OR instr(payload, ' ack=confirmed ') > 0) LIMIT 1`,
+    )
+    .get(
+      agent.workstreamName,
+      agent.createdAt,
+      prefix.length,
+      prefix,
+      opts.confirmed === true ? 1 : 0,
+    );
+  return hit !== undefined;
 }

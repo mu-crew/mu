@@ -329,14 +329,10 @@ export async function scanRecovery(
         continue;
       }
       // A hooks worker's first turn can fail before any Stop names its session. A failed turn is no settled run, so it is identified by its error
-      // record's time and the executor's acknowledgement of it, never by a run count.
-      if (
-        hooks
-          ? f.errorAt === undefined
-          : f.incarnation === undefined || f.runs === undefined || w.runs === null
-      ) {
+      // record's time (always present: `hooksTurnFailure` reads none without it) and the executor's acknowledgement of it, never by a run count.
+      if (!hooks && (f.incarnation === undefined || f.runs === undefined || w.runs === null)) {
         attention(
-          `${w.agent.name} stopped on ${what} but no run baseline or ${hooks ? "failure time" : "pi incarnation"} is known: not retried`,
+          `${w.agent.name} stopped on ${what} but no run baseline or pi incarnation is known: not retried`,
         );
         continue;
       }

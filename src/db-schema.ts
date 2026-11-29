@@ -63,6 +63,7 @@ export const ADDED_COLUMNS: readonly (readonly [table: string, column: string, d
   ["agents", "command_source", "TEXT"],
   // Schema 13: the loop's storage. kind/wave are portable (synced);
   // spawner/host/collected_head are machine-local agent metadata.
+  ["hook_acks", "acked_runs", "INTEGER"],
   ["tasks", "kind", TASK_KIND_DDL],
   ["tasks", "wave", "TEXT"],
   // Origin mark: 1 = created with --triage (a finding). Portable; absent = work (0).
@@ -830,7 +831,8 @@ CREATE TABLE IF NOT EXISTS hook_acks (
   pane_id TEXT NOT NULL,
   identity TEXT,
   error_since INTEGER NOT NULL,
-  acked_at INTEGER NOT NULL
+  acked_at INTEGER NOT NULL,
+  acked_runs INTEGER  -- settled turns when it was written (a same-time error after a settled turn is new)
 );
 CREATE UNIQUE INDEX IF NOT EXISTS hook_acks_pane_identity
   ON hook_acks (pane_id, COALESCE(identity, ''));

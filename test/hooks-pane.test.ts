@@ -208,10 +208,11 @@ describe("acks: a busy flip or a turns rise", () => {
     expect(runStarted(busy, at("idle", { turns: 3 }))).toBe(true);
   });
 
-  it("a baseline with no turn row reads as zero turns: only a first turn confirms", () => {
+  it("a baseline with no turn row reads as zero turns: any settled turn confirms (two can finish before the first poll)", () => {
     const none = hooksPaneOf(program({ state: "idle" }), undefined);
     expect(runStarted(none, at("idle", { turns: 1 }))).toBe(true);
-    expect(runStarted(none, at("idle", { turns: 2 }))).toBe(false);
+    expect(runStarted(none, at("idle", { turns: 2 }))).toBe(true);
+    expect(runStarted(none, hooksPaneOf(program({ state: "idle" }), undefined))).toBe(false);
   });
 
   it("a settled turn in another session confirms", () => {
@@ -246,6 +247,11 @@ describe("acks: a busy flip or a turns rise", () => {
     expect(runInNewSession(idle, at("idle", { sessionId: "s2", turns: 1 }))).toBe(true);
     expect(runInNewSession(idle, at("working"))).toBe(false);
     expect(runInNewSession(idle, at("idle", { sessionId: "s2", turns: 0 }))).toBe(false);
+  });
+
+  it("runInNewSession: with no session known before, a settled turn is not told apart from the old session's: unconfirmed", () => {
+    const noSession = hooksPaneOf(program({ state: "idle" }), undefined);
+    expect(runInNewSession(noSession, at("idle", { sessionId: "s2", turns: 1 }))).toBe(false);
   });
 
   it("eventArrived: a state change, or a later record time", () => {
@@ -307,6 +313,25 @@ describe("readHooksPane: the multiplexer's record and the recorder's row", () =>
   it("no OSC record: undefined (unknown), whatever the turn row says", async () => {
     stop("hi");
     expect(await readHooksPane("%3", null, db)).toBeUndefined();
+  });
+
+  it("a multiplexer probe that fails is not 'no record': the reason names the mux failure", async () => {
+    agent("claude");
+    stop("one");
+    setMuxForTests({
+      ...mux(),
+      paneProgram: async () => {
+        throw new Error("tmux server unreachable");
+      },
+    });
+    const read = await readHooksPaneResult("%3", null, db);
+    expect(read.pane).toBeUndefined();
+    expect(read.why).toContain("the multiplexer could not be read");
+    expect(read.why).toContain("tmux server unreachable");
+    expect(read.why).not.toBe(NO_RECORD);
+    // A pane with no record at all is still the plain no-record reason.
+    setMuxForTests(mux());
+    expect((await readHooksPaneResult("%3", null, db)).why).toBe(NO_RECORD);
   });
 
   it("running: the record's state with the turn row's session, count and text", async () => {

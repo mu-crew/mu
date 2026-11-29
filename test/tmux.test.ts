@@ -782,7 +782,7 @@ describe("paneStatus fencing", () => {
     expect(await paneStatus(fakePane("%15"))).toBeUndefined();
   });
 
-  it("vtmuxPaneProgram fences records and treats probe failures as unavailable", async () => {
+  it("vtmuxPaneProgram fences records and lets a probe failure through", async () => {
     setTmuxExecutor(
       withServerIdentity(
         async () => ({
@@ -803,7 +803,8 @@ describe("paneStatus fencing", () => {
     setTmuxExecutor(async () => {
       throw new Error("probe failed");
     });
-    expect(await vtmuxPaneProgram(tmuxBackend, "%15")).toBeUndefined();
+    // A probe that fails is not "no record": it throws, so a caller names the failure.
+    await expect(vtmuxPaneProgram(tmuxBackend, "%15")).rejects.toThrow("probe failed");
   });
 
   it("vtmuxPaneStatus uses the backend's classification", async () => {

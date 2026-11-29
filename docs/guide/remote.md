@@ -181,12 +181,11 @@ and put `murmur` on the PATH the profile's `--exec` sees.
 - On tmux the local pane carries `@mu_host <host>`, so murmur names the
   host the worker runs on rather than `here`.
 - mu has no state read of a remote hooks worker on this build: the OSC 7501
-  record plus Stop recorder read of a node is not built yet. A send gate,
-  `mu agent wait`, abort, answer and `collect`'s close refuse with that
-  reason (a `collect` still fetches the commits); `--force` pastes anyway.
-- `mu agent send` pastes into the pane and returns `ack: sent`, with no
-  baseline. `--fresh` is refused: send the harness's fresh command, then the
-  text.
+  record plus Stop recorder read of a node is not built yet. A send, a send
+  gate, `mu agent wait`, abort, answer and `collect`'s close refuse with that
+  reason (`REMOTE_HOOKS_UNSUPPORTED`; a `collect` still fetches the commits),
+  `--force` included: the local pane is only the ssh client, so nothing is
+  pasted and no `ack: sent` is ever recorded against it.
 - A `mu wait` that times out on a worker with no hook event
   `MU_HOOK_SILENCE_MS` (60 s) after mu's last send adds a notice with its
   pane's last lines: a dialog may hold the prompt, or its hooks never run.
@@ -195,18 +194,10 @@ and put `murmur` on the PATH the profile's `--exec` sees.
   `collect` applies it too, once its commits are pinned, but only from the
   turn that wrote it: a turn that failed or ended without text applies
   nothing. Either way it is applied once.
-- `--task` hands it the brief as a local `hooks` worker gets it: mu reads the
-  host until the worker reports its session (claude and cursor-agent; codex
-  and muse are read once), writes the brief to
-  `<remote cwd>/.mu/brief-<agent>-<attempt key>.md` (with `.mu/.gitignore`)
-  through one `--exec`, and pastes a one-line pointer (`ack: sent`, confirmed
-  by the next read). The brief travels inside that command as one argument:
-  exec templates have no stdin, so a brief over 96 KB (its `\` and `'`
-  counted escaped) is refused before anything is spawned
-  (`RemoteBriefTooLargeError`, exit 2), and so is a write whose filled exec
-  template would reach Linux's 128 KiB on one argument. At
-  `--max-sessions 1` the pane holds the only slot and the write is refused
-  (unsent, rolled back).
+- `--task` on a remote hooks worker is refused (`REMOTE_HOOKS_UNSUPPORTED`,
+  non-zero exit) until the remote design lands, before any pane, worktree,
+  brief file, claim or paste exists; an executor attempt's receipt ends
+  `failed`. A remote pi worker keeps ctl and gets its task as before.
 - A `--command` whose argv0 is a harness (`claude --model opus`), or a
   `--cli` key that maps to one (`--cli claude-big`), is a worker, not a
   command gate.

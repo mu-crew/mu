@@ -11,7 +11,7 @@ import { statSync } from "node:fs";
 import { type Db, defaultDbPath, openDb } from "../db.js";
 import { HARNESS_TABLE, type Harness, harnessOfCli } from "../harnesses.js";
 import { harnessFromArgs, type ProcessTable, readProcessTableCached } from "../hook-chain.js";
-import { readTurnRecord, type TurnRecord } from "../hook-record.js";
+import { readTurnRecord, sentSinceSpawn, type TurnRecord } from "../hook-record.js";
 import { viewPid, vtmuxPaneProgram } from "../jobs/view.js";
 import { activeMux } from "../mux/detect.js";
 import type { PaneProgram } from "../mux/types.js";
@@ -101,17 +101,50 @@ async function harnessAlive(
 }
 
 /** The harness the agent row on this pane runs, to match its process tree against. */
-function expectedHarness(db: Db, paneId: string, identity: string | null): Harness | undefined {
+function expectedAgent(
+  db: Db,
+  paneId: string,
+  identity: string | null,
+):
+  | { harness: Harness | undefined; name: string; workstreamName: string; createdAt: string }
+  | undefined {
   try {
     const row = db
       .prepare(
-        `SELECT cli, command FROM agents WHERE pane_id = ?
-         AND (pane_identity IS NULL OR ? IS NULL OR pane_identity = ?) ORDER BY id DESC LIMIT 1`,
+        `SELECT a.cli, a.command, a.name, a.created_at AS createdAt, w.name AS workstreamName
+         FROM agents a JOIN workstreams w ON w.id = a.workstream_id WHERE a.pane_id = ?
+         AND (a.pane_identity IS NULL OR ? IS NULL OR a.pane_identity = ?) ORDER BY a.id DESC LIMIT 1`,
       )
-      .get(paneId, identity, identity) as { cli: string; command: string | null } | undefined;
-    return row === undefined ? undefined : harnessOfCli(row.cli, row.command ?? undefined);
+      .get(paneId, identity, identity) as
+      | {
+          cli: string;
+          command: string | null;
+          name: string;
+          createdAt: string;
+          workstreamName: string;
+        }
+      | undefined;
+    if (row === undefined) return undefined;
+    return {
+      harness: harnessOfCli(row.cli, row.command ?? undefined),
+      name: row.name,
+      workstreamName: row.workstreamName,
+      createdAt: row.createdAt,
+    };
   } catch {
     return undefined;
+  }
+}
+
+/** Whether mu has sent this incarnation a prompt that was confirmed; false when the log cannot be read. */
+function sentBefore(
+  db: Db,
+  agent: { name: string; workstreamName: string; createdAt: string },
+): boolean {
+  try {
+    return sentSinceSpawn(db, agent, { confirmed: true });
+  } catch {
+    return false;
   }
 }
 
@@ -293,13 +326,19 @@ export async function readHooksPaneResult(
       why: `mu's turn record could not be read (${e instanceof Error ? e.message : String(e)})`,
     };
   }
-  const expected = expectedHarness(source, paneId, key);
+  const agent = expectedAgent(source, paneId, key);
+  const expected = agent?.harness;
   // Rex drops a record whose owner pid is gone (its own filter); vtmux keeps it.
   const crashed = mux.name === "tmux" && !(await harnessAlive(paneId, key, expected));
+  // "No session yet" is a first-prompt harness before mu's first CONFIRMED send only: after it,
+  // an idle record with no turn row is an interrupted first turn (no Stop fires), a pane like any
+  // idle one. An unconfirmed first send leaves it so (it may still be starting, or at a dialog).
   const noSessionYet =
     turn === undefined &&
+    agent !== undefined &&
     expected !== undefined &&
-    HARNESS_TABLE[expected].startupSessionStart === "first-prompt";
+    HARNESS_TABLE[expected].startupSessionStart === "first-prompt" &&
+    sentBefore(source, agent) === false;
   return { pane: hooksPaneOf(program, turn, { crashed, noSessionYet }), why: undefined };
 }
 
@@ -374,7 +413,7 @@ export function sendGate(
     return { ok: false, state: "unknown", reason: why ?? NO_RECORD };
   }
   if (pane.state === null) {
-    return { ok: false, state: "unknown", reason: "no row for the pane" };
+    return { ok: false, state: "unknown", reason: "no turn record for the pane yet" };
   }
   if (pane.blocked !== null) {
     return { ok: false, state: "blocked", reason: pane.blocked || "a permission dialog" };
@@ -384,7 +423,7 @@ export function sendGate(
   }
   switch (pane.activity) {
     case null:
-      return { ok: false, state: "unknown", reason: "no harness row for the pane" };
+      return { ok: false, state: "unknown", reason: "no turn record for the pane yet" };
     case "running":
       if (pane.updatedAt !== null && now - pane.updatedAt > stale) {
         const s = Math.round((now - pane.updatedAt) / 1000);
@@ -419,14 +458,15 @@ export function busyFlip(before: HooksPane | undefined, after: HooksPane | undef
  * turn count rose in the same session, or another session has settled one. A turn
  * that finishes between two polls still confirms (the count rose). With no
  * baseline (the gate's read failed) nothing confirms: an old row's count is no
- * evidence. A baseline with no turn row reads as zero turns, so only a first turn
- * (`runCount` 1) confirms.
+ * evidence. A baseline with no turn row reads as zero turns, so any settled turn
+ * confirms (two can settle before the first poll).
  */
 export function runStarted(before: HooksPane | undefined, after: HooksPane | undefined): boolean {
   if (before === undefined) return false;
   if (busyFlip(before, after)) return true;
   if (after === undefined || after.runCount === null || after.runCount < 1) return false;
-  if (before.runCount === null) return after.runCount === 1;
+  // Zero turns before: any settled turn is new, two can finish before the first poll.
+  if (before.runCount === null) return true;
   if (after.sessionId !== before.sessionId) return true;
   return after.runCount > before.runCount;
 }
@@ -509,13 +549,16 @@ export function freshStarted(before: HooksPane | undefined, after: HooksPane | u
  * confirms a fresh session's first prompt on a harness whose new session
  * reports itself only with its first settled turn (codex, muse). A busy flip
  * does not confirm it: a harness that ignored the fresh command runs the text
- * in the old session, and that send stays unconfirmed.
+ * in the old session, and that send stays unconfirmed. With no session known before (no turn
+ * row yet), nothing is told apart: a turn that ran in the OLD session (the command ignored) would
+ * read as another one, so the send stays unconfirmed (`unknown`), never guessed.
  */
 export function runInNewSession(
   before: HooksPane | undefined,
   after: HooksPane | undefined,
 ): boolean {
-  if (before === undefined || after === undefined || after.sessionId === null) return false;
+  if (before === undefined || after === undefined) return false;
+  if (before.sessionId === null || after.sessionId === null) return false;
   if (after.runCount === null || after.runCount < 1) return false;
   return after.sessionId !== before.sessionId;
 }

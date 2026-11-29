@@ -283,9 +283,13 @@ attempt; a live worker whose run ended in an API error is sent its brief again i
 reaped, never duplicated). Each retry costs one run of the ceiling; a remote worker's tree is never
 touched. At the ceiling, or for anything it will not guess, it reports an `attention` move.
 On a claude or cursor-agent worker the API error is its failed turn (`StopFailure`, an error
-`stop`): the retry acknowledges the pane's `error` record (mu's own mark, `hook_acks`: a reader cannot
-clear an OSC record), writes a new brief file and pastes its pointer again, so each later failure gets
-its own retry. muse's failed turn is an `error` record too, but its row is unverified, so it parks the
+`stop`): reserving the retry also marks the pane's `error` record answered (mu's own mark, `hook_acks`:
+a reader cannot clear an OSC record; one transaction with the charge, so a mark that cannot be written
+charges nothing and reports `attention`), then writes a new brief file and pastes its pointer again, so
+each later failure gets its own retry. A send that definitely delivered nothing takes the mark back, so the
+next scan retries the same failure; an unconfirmed one keeps it (never resent). A second failure of the
+retry inside the same second as the answered one (the record's resolution) is told apart only when a turn
+settled between them; one that fails with no Stop in that second reads as answered. muse's failed turn is an `error` record too, but its row is unverified, so it parks the
 attempt as a human need instead. codex reports no failed
 turn at all: a failed codex turn is neither retried nor parked.
 

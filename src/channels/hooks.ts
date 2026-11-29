@@ -82,6 +82,7 @@ import {
   SUBMIT_GRACE_MS,
   SUBMIT_KEY,
 } from "./hooks-ready.js";
+import { REMOTE_HOOKS_UNSUPPORTED, remoteHooksRefusal } from "./hooks-remote.js";
 import type {
   AgentChannel,
   ChannelCaps,
@@ -200,7 +201,8 @@ async function gateAndPaste(
 ): Promise<HooksPane | undefined> {
   const { name, workstreamName, cli, paneId } = t.agent;
   const remote = await readRemote(t, remoteMaxAgeMs);
-  if (remote !== undefined && !remote.ok && !force) {
+  // Never forced: a remote worker has no state read yet, and its local pane is only the ssh client.
+  if (remote !== undefined && !remote.ok) {
     throw new AgentSendGateError(name, workstreamName, "unknown", unread(remote));
   }
   const { pane: before, why } = await readHooksPaneResult(paneId, t.agent.paneIdentity, t.db);
@@ -262,9 +264,17 @@ function counts(seen: HooksPane | undefined): Pick<SendResult, "runCount" | "ses
 /**
  * The wait's baseline: the turns settled when the gate read the pane (0 for a pane with an
  * OSC record and no turn row yet, a new session's count). None when the gate could not read.
+ * The baseline is counted in the session `counts` reports (the confirming pane's): when that
+ * is another session than the gate's (a `/new` typed meanwhile, the send's turn settled before
+ * the first poll), the old session's count is no baseline for it: it counts from zero.
  */
-function runsBefore(before: HooksPane | undefined): Pick<SendResult, "runsBefore"> {
-  return before === undefined ? {} : { runsBefore: before.runCount ?? 0 };
+function runsBefore(
+  before: HooksPane | undefined,
+  confirmed?: HooksPane,
+): Pick<SendResult, "runsBefore"> {
+  if (before === undefined) return {};
+  const moved = confirmed?.sessionId != null && confirmed.sessionId !== before.sessionId;
+  return { runsBefore: moved ? 0 : (before.runCount ?? 0) };
 }
 
 /**
@@ -313,10 +323,16 @@ async function send(
     },
   );
   const waited = readyScreen === undefined ? {} : { readyScreen };
-  // D11: a remote paste is not polled for (each read is an exec); the next
-  // wait or send gate reads the node, which confirms it.
+  // A remote worker never gets here (its gate refuses, REMOTE_HOOKS_UNSUPPORTED, until u6):
+  // never an `ack: sent` against a worker nothing reads.
   if (t.remote !== undefined) {
-    return { transport: "hooks", ack: "sent", ...counts(before), ...runsBefore(before), ...waited };
+    const { host } = t.agent;
+    throw new AgentSendUnsupportedError(
+      name,
+      workstreamName,
+      t.agent.cli,
+      remoteHooksRefusal(name, host ?? t.remote.host),
+    );
   }
   const firstWindow = beforeFirstPrompt(t, before, first);
   const ms = firstWindow
@@ -359,7 +375,7 @@ async function send(
     transport: "hooks",
     ack: acked === undefined ? "unknown" : "confirmed",
     ...counts(acked ?? before),
-    ...runsBefore(before),
+    ...runsBefore(before, acked),
     ...waited,
     ...(submitRetry ? { submitRetry: true } : {}),
   };
@@ -374,7 +390,13 @@ interface Stopped {
 
 /** True when `after` shows the turn `before` was running has stopped, by an event since. */
 function stoppedSince(before: HooksPane, after: HooksPane | undefined): boolean {
-  return after !== undefined && after.activity === "stopped" && eventArrived(before, after);
+  // A record that left `working` is stopped even with no turn row (activity null): a first-prompt
+  // harness's interrupted first turn records no Stop.
+  return (
+    after !== undefined &&
+    (after.activity === "stopped" || after.activity === null) &&
+    eventArrived(before, after)
+  );
 }
 
 /**
@@ -557,7 +579,7 @@ function paneObservation(agent: ObservedAgent, pane: HooksPane): ChannelObservat
     agentId: agent.incarnation,
     paneId: agent.paneId,
     status,
-    source: "murmur",
+    source: "osc",
     since: pane.updatedAt,
     // A dialog is the wait's `input` event, as ctl's: `since` (the dialog's event) names it.
     ...(status === "needs_permission"
@@ -635,7 +657,7 @@ function lostObservation(
     agentId: agent.incarnation,
     paneId: agent.paneId,
     status,
-    source: "murmur",
+    source: "osc",
     since: null,
     ...(reason !== undefined ? { reason } : {}),
     settled: false,
@@ -695,16 +717,31 @@ function follow(
     const runs = settledRuns(p) ?? -1;
     return p.sessionId === session ? runs > afterRuns : runs >= 1;
   };
-  // Updated on every read before the turn ends: the error an earlier turn left.
-  let witness: Witness | undefined = !past(first) ? witnessOf(first) : undefined;
+  // Updated on every read before the turn ends: the error an earlier turn left. With a
+  // baseline and the send's own time (taken before the paste), an error record at or after
+  // it (the record has the multiplexer's resolution: the send's second counts) is this
+  // turn's failure, not an earlier one's, even when it is already there at the first read.
+  const sentAt = t.sent?.at;
+  const sentFloor = sentAt === undefined ? undefined : Math.floor(sentAt / 1000) * 1000;
+  const seeded = (p: HooksPane): Witness =>
+    opts.afterRuns !== undefined &&
+    sentFloor !== undefined &&
+    p.error !== null &&
+    p.errorAt !== null &&
+    p.errorAt >= sentFloor
+      ? { errorAt: null }
+      : witnessOf(p);
+  let witness: Witness | undefined = !past(first) ? seeded(first) : undefined;
   const row = rowOf(agent);
   const lost = (reason?: string, status: "unknown" | JobGone = "unknown"): ChannelObservation =>
     lostObservation(agent, reason, status);
   const restarted = (actual: string): AgentRestartedError =>
     new AgentRestartedError(agent.name, agent.workstreamName, opts.inc ?? "", actual);
   // With a baseline the turn past it is the pending work: busy until it ends.
+  const failedAtFirst =
+    first.error !== null && first.errorAt !== null && first.errorAt !== witness?.errorAt;
   const initial: ChannelObservation =
-    opts.afterRuns !== undefined && !past(first) && first.blocked === null
+    opts.afterRuns !== undefined && !past(first) && first.blocked === null && !failedAtFirst
       ? { ...paneObservation(agent, first), status: "busy" }
       : paneObservation(agent, first);
   const settled = (async (): Promise<ChannelObservation> => {
@@ -835,6 +872,17 @@ async function readHooksTurns(
         });
         return;
       }
+      // A remote worker's local pane is its ssh client: reading it says nothing of the worker.
+      if (a.host !== undefined && a.host !== null) {
+        out.set(key, {
+          state: "unknown",
+          source,
+          since: null,
+          reason: `${REMOTE_HOOKS_UNSUPPORTED} (worker ${a.name} on ${a.host})`,
+          unanswered: true,
+        });
+        return;
+      }
       const { pane, why } = await readHooksPaneResult(a.paneId, a.paneIdentity ?? null, opts.db);
       out.set(key, readingOfPane(pane, why, source));
     }),
@@ -935,11 +983,10 @@ const hooksImpl: ChannelImpl = {
   readTurns: readHooksTurns,
   watch: watchHooks,
   // D4: settled turns and `session_id` stand in for pi's runs and incarnation.
-  // A remote worker's baseline is the local count, not a fresh read of its node:
-  // the watch that follows reads the node, and a turn that read brings in must
-  // still find the text it replaced (ownText's witness). A remote pane with no
-  // row yet has no baseline here; the wait watches it anyway (src/wait-ctl.ts).
+  // A remote worker has no baseline: its local pane is the ssh client, and its own reads are
+  // not built (REMOTE_HOOKS_UNSUPPORTED, u6).
   baseline: async (t) => {
+    if (t.remote !== undefined) return undefined;
     const pane = await readHooksPane(t.agent.paneId, t.agent.paneIdentity, t.db);
     const runs = pane === undefined ? undefined : settledRuns(pane);
     if (pane === undefined || runs === undefined) return undefined;

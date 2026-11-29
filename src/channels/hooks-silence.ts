@@ -8,8 +8,9 @@
 // answered and showed no event since the send's own time (taken before the
 // paste, so an ack that came before the op was written is never missed).
 
+import { paneUp } from "../jobs/pane.js";
 import { say } from "../messages.js";
-import { hookSilenceMs, readHooksPane } from "./hooks-pane.js";
+import { hookSilenceMs, NO_RECORD, readHooksPaneResult } from "./hooks-pane.js";
 import { paneTail } from "./hooks-ready.js";
 import type { ChannelTarget } from "./types.js";
 
@@ -38,9 +39,14 @@ export async function hookSilence(
     const read = await t.remote.read({ budgetMs });
     if (!read.ok) return undefined;
   }
-  const pane = await readHooksPane(agent.paneId, agent.paneIdentity, t.db);
-  if (pane === undefined) return undefined;
-  if (pane.activity !== null) {
+  const { pane, why } = await readHooksPaneResult(agent.paneId, agent.paneIdentity, t.db);
+  if (pane === undefined) {
+    // A read that failed is unknown, not silence. A live pane with NO record at all is the case
+    // this advisory exists for: codex stuck at its trust or "hooks need review" dialog reports nothing.
+    if (why !== NO_RECORD || (await paneUp(agent.paneId, agent.paneIdentity)) !== true) {
+      return undefined;
+    }
+  } else if (pane.activity !== null) {
     if (pane.activity === "running" || pane.blocked !== null) return undefined;
     if (sent.runs === undefined || (pane.runCount ?? 0) !== sent.runs) return undefined;
     if (pane.updatedAt === null || pane.updatedAt >= sent.at) return undefined;

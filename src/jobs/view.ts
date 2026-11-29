@@ -260,17 +260,18 @@ export function viewsReportStatus(mux: MuxBackend): boolean {
   return mux.paneStatus !== undefined && mux.name !== "tmux";
 }
 
-/** Native OSC 7501 record, fenced to the row's server; undefined on any probe failure. */
+/**
+ * Native OSC 7501 record, fenced to the row's server; undefined when the pane has none (or is
+ * gone). THROWS when the probe itself fails: a mux that cannot be read is not "no record", so
+ * a caller names the failure (`readHooksPaneResult`) and never reads it as a harness that
+ * has not reported.
+ */
 export async function vtmuxPaneProgram(
   mux: MuxBackend,
   paneId: string,
   identity?: string | null,
 ): Promise<PaneProgram | undefined> {
-  try {
-    return await mux.paneProgram?.(probeRef(mux, paneId, identity));
-  } catch {
-    return undefined;
-  }
+  return await mux.paneProgram?.(probeRef(mux, paneId, identity));
 }
 
 /** vtmux's OSC 7501 status for a tmux pane (ahead of murmur); undefined on plain tmux or any probe failure. */

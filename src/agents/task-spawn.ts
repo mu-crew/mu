@@ -50,12 +50,15 @@ import {
   isSlashCommand,
   newMsgId,
   parseSessionCommand,
+  remoteHooksRefusal,
   type SendResult,
   sentRun,
 } from "../channels/index.js";
 import type { Db } from "../db.js";
 import { delegateSessionDir } from "../delegates.js";
 import { harnessOfCli } from "../harnesses.js";
+import { clearErrorAck } from "../hook-record.js";
+import { resolveHost } from "../host-provider.js";
 import { LOCAL_LOOP_TRANSPORT, remoteLoopHost } from "../hosts.js";
 import { LocalLoopHandbackError } from "../local-loop.js";
 import { say } from "../messages.js";
@@ -86,12 +89,7 @@ import {
   SpawnTaskStateError,
   SpawnTrustDialogError,
 } from "./errors.js";
-import {
-  assertRemoteBriefFits,
-  briefPointer,
-  writeBriefFile,
-  writeRemoteBriefFile,
-} from "./hooks-brief.js";
+import { briefPointer, writeBriefFile } from "./hooks-brief.js";
 import { withSpawnAttemptLock } from "./lock.js";
 import {
   getReceipt,
@@ -112,7 +110,7 @@ import {
   type StagedWorktree,
 } from "./spawn.js";
 import { FirstPromptUnknownError, resolveFirstTurn } from "./spawn-plugin.js";
-import { refuseRemoteSpawnMux } from "./spawn-remote.js";
+import { pluginKindOf, refuseRemoteSpawnMux } from "./spawn-remote.js";
 import { hooksSendFields, recordSend } from "./transport.js";
 
 export interface TaskSpawnRequest {
@@ -155,18 +153,26 @@ export interface TaskSpawnOutcome {
 const manualKey = (req: TaskSpawnRequest): string => `manual:${req.attempt ?? req.task}`;
 
 /**
- * A remote spawn of a hook harness gets its brief as a file written through
- * the host's exec template (spec D17): one over the cap is refused before the
- * spawn (a manual attempt before its reservation too; the write itself
- * refuses it again). pi keeps ctl remotely, and a command gate takes no brief.
+ * A remote task spawn of a hook harness is REFUSED (`REMOTE_HOOKS_UNSUPPORTED`) until the
+ * remote design (ut-hooks-osc u6) lands: its state read does not exist, so a pointer pasted
+ * there could neither be gated nor confirmed. Checked before any side effect (a manual
+ * attempt before its reservation; an executor one before its pane, worktree or claim, the
+ * receipt ending `failed`). pi keeps ctl remotely, and a command gate takes no brief.
  */
-function assertBriefFitsSpawn(req: TaskSpawnRequest): void {
+function assertBriefFitsSpawn(db: Db, req: TaskSpawnRequest): void {
   const s = req.spawn;
   if (s.host === undefined || isCommandGate(s)) return;
+  // A plugin job kind's host starts its own job and delivers the first prompt through it.
+  if (pluginKindOf(resolveHost(db, s.host)) !== undefined) return;
   const cli = s.cli ?? "pi";
   const harness = harnessOfCli(cli, s.command ?? cli);
   if (harness === undefined || harness === "pi") return;
-  assertRemoteBriefFits(s.name, s.host, req.text);
+  throw new AgentSendUnsupportedError(
+    s.name,
+    s.workstream,
+    cli,
+    remoteHooksRefusal(s.name, s.host),
+  );
 }
 
 /**
@@ -301,7 +307,7 @@ export async function spawnForTask(db: Db, req: TaskSpawnRequest): Promise<TaskS
   if (parseSessionCommand(req.text) !== undefined || isSlashCommand(req.text)) {
     throw new AgentSlashCommandUnsupportedError(req.spawn.name, ws, req.text, []);
   }
-  assertBriefFitsSpawn(req);
+  assertBriefFitsSpawn(db, req);
   if (req.spawn.host !== undefined) await refuseRemoteSpawnMux(db, req.spawn);
   const key = manualKey(req);
   return withSpawnAttemptLock(
@@ -534,6 +540,11 @@ async function drive(
     } catch {
       // the original error matters more
     }
+    // A retry that delivered nothing gives the failure it answered back (hooks' error mark):
+    // the next scan retries it.
+    if (keep && agent !== undefined) {
+      clearErrorAck(db, { paneId: agent.paneId, identity: agent.paneIdentity ?? null });
+    }
     throw err;
   };
 
@@ -627,7 +638,7 @@ async function drive(
   try {
     if (typeof startAgent === "function") {
       // An executor attempt's oversized remote brief: nothing is spawned for it.
-      assertBriefFitsSpawn(req);
+      assertBriefFitsSpawn(db, req);
       spawnThrew = true;
       const spawned = await startAgent({
         ...delegateSession(db, req.task, ws),
@@ -685,11 +696,16 @@ async function drive(
           throw new AgentSendUnsupportedError(t.name, ws, t.cli, why);
         }
         ready = await awaitHooksSession(hooksTarget);
-        const file =
-          t.host !== null
-            ? await writeRemoteBriefFile(db, t.host, t.cwd, t.name, ws, key, req.text)
-            : writeBriefFile(t.cwd, t.name, key, req.text);
-        hooksText = briefPointer(file);
+        // A remote worker is refused up front; a row that got here anyway is refused too.
+        if (t.host !== null) {
+          throw new AgentSendUnsupportedError(
+            t.name,
+            ws,
+            t.cli,
+            remoteHooksRefusal(t.name, t.host),
+          );
+        }
+        hooksText = briefPointer(writeBriefFile(t.cwd, t.name, key, req.text));
       }
       row = journal(target);
     }

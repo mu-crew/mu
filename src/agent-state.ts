@@ -19,8 +19,11 @@ import { activeMux } from "./mux/detect.js";
 import type { MuxBackendName } from "./mux/types.js";
 
 export type RuntimeState = "busy" | "needs_input" | "needs_permission" | "unknown";
-/** Where a reading came from; a plugin channel's is `plugin:<plugin>` (plugins spec D13). */
-export type StateSource = "murmur" | MuxBackendName | "ctl" | "none" | `plugin:${string}`;
+/**
+ * Where a reading came from; a plugin channel's is `plugin:<plugin>` (plugins spec D13). `osc`: the
+ * agent's own OSC 7501 record, read through the multiplexer (the hooks channel).
+ */
+export type StateSource = "murmur" | "osc" | MuxBackendName | "ctl" | "none" | `plugin:${string}`;
 /** How a pi agent's control socket answered; "n/a" for non-pi agents. */
 export type CtlLink = "ok" | "missing" | "refused" | "n/a";
 
@@ -61,6 +64,8 @@ export interface StateAgentRef {
   paneIdentity?: string | null;
   /** When set and it names pi, the control socket is the state source. */
   cli?: string;
+  /** The remote host profile the row runs on; null or absent: local. A remote hooks worker has no state read yet. */
+  host?: string | null;
   /** A remote command gate (see src/agents/gate.ts): no control socket, whatever `cli` says. */
   gateToken?: string | null;
   /** The channel the row recorded at spawn; null or absent: derived (see `expectsCtl`). */

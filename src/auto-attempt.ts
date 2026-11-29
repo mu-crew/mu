@@ -28,6 +28,7 @@ import { savedIdentity } from "./agents/task-spawn.js";
 import { MAX_AGENT_NAME_LEN } from "./agents.js";
 import { newMsgId } from "./channels/index.js";
 import type { Db } from "./db.js";
+import { clearErrorAck, writeErrorAck } from "./hook-record.js";
 import { taskRevision } from "./revision.js";
 import { localMachineId } from "./segments.js";
 import { type AutoConfig, autoPermitted, getAutoConfig } from "./task-auto.js";
@@ -87,6 +88,7 @@ export type PlanCode =
   | "ceiling"
   | "not-ready"
   | "no-brief"
+  | "no-ack"
   | "changed";
 
 export type PlanResult =
@@ -357,10 +359,38 @@ export function endAttempt(db: Db, taskId: number, key: string, end: AttemptEnd)
       if (receipt !== undefined && UNSENT_STATES.has(receipt.state)) {
         transitionReceipt(db, taskId, key, "unsent", { detail: `${end.state}: ${end.reason}` });
       }
+      // A retry that delivered nothing gives its failure back: the next scan answers it again.
+      if (end.state === "abandoned" && record.inPlace === true && receipt?.agentId != null) {
+        clearAgentAck(db, receipt.agentId);
+      }
       return true;
     })
     .immediate();
 }
+
+/** The error mark of the pane an agent row holds (best effort; the agent row may be gone). */
+function agentPaneKey(
+  db: Db,
+  agentId: number,
+): { paneId: string; identity: string | null } | undefined {
+  const row = db
+    .prepare("SELECT pane_id AS paneId, pane_identity AS identity FROM agents WHERE id = ?")
+    .get(agentId) as { paneId: string; identity: string | null } | undefined;
+  return row;
+}
+
+/** Take back the error mark of an agent's pane: a retry of its failure delivered nothing. */
+export function clearAgentAck(db: Db, agentId: number): void {
+  try {
+    const key = agentPaneKey(db, agentId);
+    if (key !== undefined) clearErrorAck(db, key);
+  } catch {
+    /* best effort */
+  }
+}
+
+/** Thrown inside the reservation's transaction to roll it back when the error mark cannot be written. */
+class AckWriteError extends Error {}
 
 /** What `reserveRetry` needs of the worker observed to have stopped on an API error. */
 export interface RetryTarget {
@@ -384,11 +414,15 @@ export interface RetryTarget {
  * skips the spawn and the claim and goes straight to the journaled send. Refuses
  * unless, in this transaction: the task is permitted and IN_PROGRESS, owned by the
  * very registry row the delivered attempt saved (id + pane), under its run
- * ceiling, and the error run is a newer one than the delivered send (so a retry
- * already sent is never charged twice for the same error). On `hooks` (spec
- * D17) the journaled send writes the stored brief to the new attempt's brief
- * file and pastes the one-line pointer again; the receipt's incarnation is the
- * harness session, and its runs the `run_count` the send read before the paste.
+ * ceiling, and (pi) the error run is a newer one than the delivered send (so a
+ * retry already sent is never charged twice for the same error). On `hooks` (spec
+ * D17) a failed turn settles no run, so that guard is skipped: the failure is named
+ * by its `error` record's time (`errorAt`), and THIS transaction also writes mu's mark
+ * of it (`hook_acks`), which is what stops a second retry of the same failure; the
+ * journaled send then writes the stored brief to the new attempt's brief file and
+ * pastes the one-line pointer again; the receipt's incarnation is the harness
+ * session, and its runs the `run_count` the send read before the paste. A mark that
+ * cannot be written rolls the whole reservation back (`no-ack`, nothing charged).
  */
 export function reserveRetry(
   db: Db,
@@ -396,6 +430,17 @@ export function reserveRetry(
   task: string,
   target: RetryTarget,
 ): PlanResult {
+  try {
+    return reserveRetryTx(db, workstream, task, target);
+  } catch (err) {
+    if (err instanceof AckWriteError) {
+      return refuse("no-ack", `${task}: ${err.message}`);
+    }
+    throw err;
+  }
+}
+
+function reserveRetryTx(db: Db, workstream: string, task: string, target: RetryTarget): PlanResult {
   return db
     .transaction((): PlanResult => {
       const taskId = taskIdFor(db, task, workstream);
@@ -477,6 +522,19 @@ export function reserveRetry(
         paneId: agent.paneId,
         incarnation: target.pi,
       });
+      // hooks: the retry answers the pane's `error` record, which a reader cannot clear, so mu
+      // marks it (`hook_acks`). In THIS transaction: the charge, the reservation and the mark
+      // all land or none do, and the mark never exists without a retry reserved to deliver it.
+      // An unwritable mark rolls everything back (nothing charged): a retry sent without it
+      // would leave every later failure reading as this one.
+      if (target.errorAt !== undefined) {
+        const key = agentPaneKey(db, agent.incarnation);
+        if (key === undefined || !writeErrorAck(db, key, target.errorAt, target.errorRuns)) {
+          throw new AckWriteError(
+            `mu could not record that it answered the error of ${agent.name}: not retried, as a later failure would read as this one`,
+          );
+        }
+      }
       return { ok: true, plan };
     })
     .immediate();

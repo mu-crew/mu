@@ -30,6 +30,11 @@ export interface RemoteHooksAgent {
 export const REMOTE_HOOKS_UNSUPPORTED =
   "a remote hooks worker has no state read on this build: it was read through murmur 2.x's remote area, which murmur 3 removed, and the OSC 7501 + Stop recorder read of a remote node is not built yet";
 
+/** The refusal of a remote hooks task spawn or send: the reason plus whom it is about. */
+export function remoteHooksRefusal(agent: string, host: string): string {
+  return `${REMOTE_HOOKS_UNSUPPORTED} (worker ${agent} on ${host}); nothing was spawned or sent`;
+}
+
 /** One read of `agent`'s node: always the reason it cannot be read. Never throws. */
 export async function readRemoteHooks(
   _db: Db,

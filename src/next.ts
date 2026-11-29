@@ -64,7 +64,7 @@ import {
   reserveAttempt,
   reserveRetry,
 } from "./auto-attempt.js";
-import { acknowledgeTurnFailure, channelNamed, channelTarget } from "./channels/index.js";
+import { channelNamed } from "./channels/index.js";
 import type { Db } from "./db.js";
 import { type HumanNeeded, openHumanNeeds, recordHumanNeeded } from "./human-needed.js";
 import { NoMultiplexerError } from "./mux/types.js";
@@ -836,18 +836,12 @@ async function recover(
   ) {
     return skip("the worker is no longer idle at the errored run: left to the wait");
   }
-  // hooks: the pane's error record keeps its time until the harness replaces it, so the
-  // retry acknowledges the one it answers (mu's mark), before anything is charged: a later
-  // failure in the pane is then raised afresh, never read as this one.
-  if (now.channel === "hooks" && !(await acknowledgeTurnFailure(channelTarget(db, row)))) {
-    return {
-      kind: "attention",
-      task: act.task,
-      agent: row.name,
-      reason: `${row.name} stopped on a failed turn, but mu could not record that it answered its error (the pane ${row.paneId} reads stopped on it): not retried, as a later failure would read as this one`,
-    };
-  }
+  // hooks: reserving the retry also writes mu's mark of the error it answers (one
+  // transaction: reserve, then mark, then the paste below); a definite non-delivery takes it back.
   const reserved = reserveRetry(db, ws, act.task, act.target);
+  if (!reserved.ok && reserved.code === "no-ack") {
+    return { kind: "attention", task: act.task, agent: row.name, reason: reserved.reason };
+  }
   if (!reserved.ok) {
     return skip(
       `retry ${reserved.code === "ceiling" ? "ceiling" : reserved.code}: ${reserved.reason}`,

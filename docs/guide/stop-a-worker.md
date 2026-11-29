@@ -29,7 +29,7 @@ Escape in the pane. The session and its context stay.
   `working`. None within `--timeout` is exit 5.
 - A stopped agent gets no key (exit 0).
 - A remote hooks worker's state is not read on this build, so its abort
-  refuses with that reason.
+  refuses with `REMOTE_HOOKS_UNSUPPORTED`.
 - A turn ended by an abort carries no final text, so no `CLOSE:` block from
   it is applied.
 

@@ -17,9 +17,9 @@ import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { AgentSendUnsupportedError } from "../src/agents/errors.js";
 import {
   briefFileName,
-  briefPointer,
   briefPrintfOperand,
   EXEC_ARG_MAX_BYTES,
   REMOTE_BRIEF_MAX_BYTES,
@@ -35,13 +35,14 @@ import {
   spawnAutoAttempt,
   spawnForTask,
 } from "../src/agents.js";
+import { REMOTE_HOOKS_UNSUPPORTED } from "../src/channels/hooks-remote.js";
 import { ctlSocketPath } from "../src/ctl/path.js";
 import { encode, LineDecoder } from "../src/ctl/protocol.js";
 import { type Db, openDb } from "../src/db.js";
 import { parseHarnessProbe, recordHostCapabilities } from "../src/host-harnesses.js";
 import { addHost, expandHostTemplate, getHost, listHostChannels } from "../src/hosts.js";
 import { addTask } from "../src/tasks/edit.js";
-import { getTask, selectTaskNotes, taskIdFor } from "../src/tasks.js";
+import { getTask, taskIdFor } from "../src/tasks.js";
 import { resetSleep, setSleepForTests } from "../src/tmux.js";
 import { ensureWorkstream } from "../src/workstream.js";
 import { INC, withHello } from "./_ctl-ext.js";
@@ -111,84 +112,74 @@ const req = (text = TEXT) => ({
   text,
   spawn: { name: "worker-1", workstream: "auth", cli: "claude", host: "dev", cwd: remoteCwd },
 });
-const remoteBrief = () => join(remoteCwd, ".mu", briefFileName("worker-1", "manual:t1"));
 const briefExecs = () => node.execCalls().filter((c) => c.includes("MU_BRIEF"));
 
-describe("a remote hooks worker's task brief (spec D17)", () => {
-  it("writes the brief file on the node through exec, pastes one pointer; the node's state is not read", async () => {
-    const out = await spawnForTask(db, req());
-    expect(out).toMatchObject({ state: "sent", replay: false, brief: "recorded" });
-    expect(readFileSync(remoteBrief(), "utf8")).toBe(TEXT);
-    expect(readFileSync(join(remoteCwd, ".mu", ".gitignore"), "utf8")).toBe("*\n");
-    // Exactly one exec wrote it, and only the pointer went through the paste.
-    expect(briefExecs()).toHaveLength(1);
-    expect(fake.submitted).toEqual([briefPointer(remoteBrief())]);
-    const rec = getReceipt(db, taskIdFor(db, "t1", "auth") ?? 0, "manual:t1");
-    // A remote hooks worker's state read is not built (u6): no session, no baseline, ack `sent`.
-    expect(rec).toMatchObject({ state: "sent", transport: "hooks", incarnation: null });
-    expect(node.execCalls().filter((c) => c.includes("murmur"))).toEqual([]);
-    expect(getAgent(db, "worker-1", "auth")).toMatchObject({ channel: "hooks", host: "dev" });
-    expect(getTask(db, "t1", "auth")?.ownerName).toBe("worker-1");
-    const notes = selectTaskNotes(db, "t1", { workstream: "auth" }).notes;
-    expect(notes.filter((n) => n.kind === "brief").map((n) => n.content)).toEqual([TEXT]);
-  });
+/** Nothing of the refused spawn exists: no pane, no worktree or brief file, no row, no claim, no paste. */
+function expectNothingCreated(): void {
+  expect(getAgent(db, "worker-1", "auth")).toBeUndefined();
+  expect(getTask(db, "t1", "auth")).toMatchObject({ ownerId: null, status: "OPEN" });
+  const panes = ["new-session", "new-window", "split-window"];
+  expect(mux.calls.some((a) => panes.includes(a[0] ?? ""))).toBe(false);
+  expect(node.execCalls()).toEqual([]);
+  expect(existsSync(join(remoteCwd, ".mu"))).toBe(false);
+  expect(fake.submitted).toEqual([]);
+  expect(mux.calls.some((a) => a[0] === "paste-buffer")).toBe(false);
+}
 
-  it("a brief over 96 KB fails with the typed error before anything is spawned, sent or run on the host", async () => {
-    const big = "x".repeat(97 * 1024);
-    await expect(spawnForTask(db, req(big))).rejects.toBeInstanceOf(RemoteBriefTooLargeError);
-    expect(getAgent(db, "worker-1", "auth")).toBeUndefined();
+describe("a remote hooks worker's task spawn is refused until the remote design (u6)", () => {
+  it("a manual spawn fails with REMOTE_HOOKS_UNSUPPORTED before any effect: no receipt, no row, nothing pasted", async () => {
+    const err = await spawnForTask(db, req()).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(AgentSendUnsupportedError);
+    expect(String((err as Error).message)).toContain(REMOTE_HOOKS_UNSUPPORTED);
+    expect(String((err as Error).message)).toContain("worker-1 on dev");
     expect(getReceipt(db, taskIdFor(db, "t1", "auth") ?? 0, "manual:t1")).toBeUndefined();
-    expect(getTask(db, "t1", "auth")?.ownerName ?? null).toBeNull();
-    expect(node.execCalls()).toEqual([]);
-    expect(fake.submitted).toEqual([]);
+    expectNothingCreated();
   });
 
-  it("an executor attempt with an oversized brief fails inside the attempt before its spawn: receipt failed, nothing run", async () => {
-    const big = "x".repeat(97 * 1024);
+  it("an oversized brief gets the same refusal (the unsupported channel is the first fact)", async () => {
+    const err = await spawnForTask(db, req("x".repeat(97 * 1024))).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(AgentSendUnsupportedError);
+    expectNothingCreated();
+  });
+
+  it("an executor attempt fails inside the attempt before its spawn: receipt failed, nothing delivered", async () => {
     const taskId = taskIdFor(db, "t1", "auth") ?? 0;
     reserveReceipt(db, {
       taskId,
       attemptKey: "auto:1",
       name: "worker-1",
       workstream: "auth",
-      requestSha: requestSha({ name: "worker-1", nextFree: false, text: big, host: "dev" }),
+      requestSha: requestSha({ name: "worker-1", nextFree: false, text: TEXT, host: "dev" }),
       msgId: "m-1",
     });
     const err = await spawnAutoAttempt(db, {
-      ...req(big),
+      ...req(),
       key: "auto:1",
       guard: () => {},
     }).catch((e: unknown) => e);
-    expect(err).toBeInstanceOf(RemoteBriefTooLargeError);
+    expect(err).toBeInstanceOf(AgentSendUnsupportedError);
+    expect(String((err as Error).message)).toContain(REMOTE_HOOKS_UNSUPPORTED);
     expect(getReceipt(db, taskId, "auto:1")).toMatchObject({ state: "failed" });
-    expect(getAgent(db, "worker-1", "auth")).toBeUndefined();
-    expect(getTask(db, "t1", "auth")).toMatchObject({ ownerId: null, status: "OPEN" });
-    // No pane, no remote prepare: the message's "nothing was sent" holds, and nothing was spawned.
-    const panes = ["new-session", "new-window", "split-window"];
-    expect(mux.calls.some((a) => panes.includes(a[0] ?? ""))).toBe(false);
-    expect(node.execCalls()).toEqual([]);
-    expect(fake.submitted).toEqual([]);
+    expectNothingCreated();
   });
 
-  it("the CLI says so: exit 2, naming the size, the cap and the host", async () => {
-    const big = "y".repeat(97 * 1024);
+  it("the CLI says so: a non-zero exit naming REMOTE_HOOKS_UNSUPPORTED's reason and the host", async () => {
     const r = await runCliJson(
       [
         ...["agent", "spawn", "worker-1", "-w", "auth", "--cli", "claude", "--host", "dev"],
-        ...["--cwd", remoteCwd, "--task", "t1", "--send", big, "--json"],
+        ...["--cwd", remoteCwd, "--task", "t1", "--send", TEXT, "--json"],
       ],
       join(dir, "mu.db"),
     );
-    expect(r.exitCode).toBe(2);
-    expect(String(r.doc.message)).toContain(
-      `${97 * 1024} bytes; on dev it is written through the host's exec template`,
-    );
-    expect(node.execCalls()).toEqual([]);
+    expect(r.exitCode).not.toBe(0);
+    expect(String(r.doc.message)).toContain(REMOTE_HOOKS_UNSUPPORTED);
+    expect(String(r.doc.message)).toContain("worker-1 on dev");
+    expectNothingCreated();
   });
 });
 
 describe("a remote claude worker and a remote pi worker on one host (spec D17)", () => {
-  it("both pass the host's recorded probe: claude on hooks with its brief file, pi on ctl", async () => {
+  it("the host's recorded probe passes both, but only pi gets a task: claude on hooks is refused, pi on ctl runs", async () => {
     const caps = parseHarnessProbe(
       [
         "MU_HARNESS claude 1 1 /usr/bin/claude",
@@ -228,10 +219,8 @@ describe("a remote claude worker and a remote pi worker on one host (spec D17)",
       return res;
     });
     try {
-      const claude = await spawnForTask(db, req());
-      expect(claude.state).toBe("sent");
-      expect(readFileSync(remoteBrief(), "utf8")).toBe(TEXT);
-      expect(fake.submitted).toEqual([briefPointer(remoteBrief())]);
+      await expect(spawnForTask(db, req())).rejects.toBeInstanceOf(AgentSendUnsupportedError);
+      expect(fake.submitted).toEqual([]);
       const pi = await spawnForTask(db, {
         task: "t2",
         text: "pi brief",
@@ -239,13 +228,13 @@ describe("a remote claude worker and a remote pi worker on one host (spec D17)",
       });
       expect(pi).toMatchObject({ state: "sent", replay: false });
       expect(pi.receipt).toMatchObject({ transport: "ctl", incarnation: INC });
-      expect(getAgent(db, "worker-1", "auth")).toMatchObject({ host: "dev", channel: "hooks" });
+      expect(getAgent(db, "worker-1", "auth")).toBeUndefined();
       expect(getAgent(db, "pi-1", "auth")).toMatchObject({ host: "dev", channel: "ctl" });
-      expect(getTask(db, "t1", "auth")?.ownerName).toBe("worker-1");
+      expect(getTask(db, "t1", "auth")?.ownerName ?? null).toBeNull();
       expect(getTask(db, "t2", "auth")?.ownerName).toBe("pi-1");
-      // Only the claude worker got a brief file, and the pi brief never went through a paste.
-      expect(briefExecs()).toHaveLength(1);
-      expect(fake.submitted).toHaveLength(1);
+      // The pi brief went through ctl, never a brief file or a paste.
+      expect(briefExecs()).toHaveLength(0);
+      expect(fake.submitted).toHaveLength(0);
     } finally {
       if (server.listening) await new Promise<void>((r) => server.close(() => r()));
     }

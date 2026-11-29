@@ -232,7 +232,7 @@ describe("a check sent to a just-spawned codex pane (tasks-or-calls: another fam
     );
     expect(exitCode).toBe(4);
     expect(doc).toMatchObject({ error: "AgentSendGateError" });
-    expect(JSON.stringify(doc)).toContain("no row for the pane");
+    expect(JSON.stringify(doc)).toContain("no turn record for the pane yet");
     expect(fake.calls).toEqual([]);
   });
 
@@ -262,7 +262,7 @@ describe("a check sent to a just-spawned codex pane (tasks-or-calls: another fam
     // mu has sent to it since its spawn: no row no longer means no turn (it may be running).
     const again = await runCliJson(["agent", "send", "cdx", "hi", "-w", "auth", "--json"], dbPath);
     expect(again.exitCode).toBe(4);
-    expect(JSON.stringify(again.doc)).toContain("no row for the pane");
+    expect(JSON.stringify(again.doc)).toContain("no turn record for the pane yet");
     expect(fake.calls.filter((c) => c[0] === "paste-buffer")).toHaveLength(1);
   });
 
@@ -283,6 +283,28 @@ describe("a check sent to a just-spawned codex pane (tasks-or-calls: another fam
       );
       expect(exitCode).toBeNull();
       expect(data).toMatchObject({ firing: { kind: "heartbeat" } });
+      const notices = (data as { notices?: string[] }).notices ?? [];
+      expect(notices.join("\n")).toContain("agent cdx has sent no hook event");
+      expect(notices.join("\n")).toContain("1. Yes, continue");
+    });
+  });
+
+  it("a codex pane with NO record at all (stuck at its trust dialog): the timed-out wait still gives the advisory with the pane tail", async () => {
+    beforeFirstPrompt();
+    // The harness reports nothing: no OSC record is readable, and the paste is never acked.
+    fake.onRead = () => true;
+    fake.onSubmit = null;
+    fake.acks = false;
+    await withEnv("MU_SEND_ACK_MS", "50", async () => {
+      await runCliJson(["agent", "send", "cdx", "hi", "-w", "auth", "--json"], dbPath);
+    });
+    fake.screen = () =>
+      "  Do you trust the contents of this directory?\n› 1. Yes, continue\n  2. No, quit\n";
+    await withEnv("MU_HOOK_SILENCE_MS", "1", async () => {
+      const { data } = await runCliJson(
+        ["wait", "agent:auth/cdx", "--timeout", "0.3", "--json"],
+        dbPath,
+      );
       const notices = (data as { notices?: string[] }).notices ?? [];
       expect(notices.join("\n")).toContain("agent cdx has sent no hook event");
       expect(notices.join("\n")).toContain("1. Yes, continue");
@@ -363,7 +385,7 @@ describe("a check sent to a just-spawned codex pane (tasks-or-calls: another fam
     op.run("1", "g1", "2026-01-03T00:00:00.000Z");
     const refused = await runCliJson(["agent", "send", "cdx", "x", "-w", "auth", "--json"], dbPath);
     expect(refused.exitCode).toBe(4);
-    expect(JSON.stringify(refused.doc)).toContain("no row for the pane");
+    expect(JSON.stringify(refused.doc)).toContain("no turn record for the pane yet");
     expect(fake.calls).toEqual([]);
     // A send to an earlier incarnation of the name does not count.
     db.prepare("DELETE FROM ops WHERE group_id = 'g1'").run();
@@ -379,7 +401,7 @@ describe("a check sent to a just-spawned codex pane (tasks-or-calls: another fam
       paneState = state;
       const r = await runCliJson(["agent", "send", "cdx", "hi", "-w", "auth", "--json"], dbPath);
       expect(r.exitCode, state).toBe(4);
-      expect(JSON.stringify(r.doc), state).toContain("no row for the pane");
+      expect(JSON.stringify(r.doc), state).toContain("no turn record for the pane yet");
     }
     paneState = "live";
     db.prepare("UPDATE agents SET cli = 'claude' WHERE name = 'cdx'").run();

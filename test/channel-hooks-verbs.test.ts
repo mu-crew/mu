@@ -9,19 +9,26 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { resetAgentStateCacheForTests, setMurmurRunnerForTests } from "../src/agent-state.js";
+import {
+  agentKey,
+  resetAgentStateCacheForTests,
+  setMurmurRunnerForTests,
+} from "../src/agent-state.js";
 import {
   AgentAbortTimeoutError,
   AgentRestartedError,
   AgentSendGateError,
 } from "../src/agents/errors.js";
+import { recordSend } from "../src/agents/transport.js";
 import type { AgentRow } from "../src/agents.js";
 import { readHooksPane } from "../src/channels/hooks-pane.js";
+import { REMOTE_HOOKS_UNSUPPORTED } from "../src/channels/hooks-remote.js";
 import {
   channelTarget,
   type DeliveryTarget,
   deliver,
   hooksChannel,
+  hooksRunBaseline,
 } from "../src/channels/index.js";
 import { type Db, openDb } from "../src/db.js";
 import { setMuxForTests, tmuxBackend } from "../src/mux.js";
@@ -259,6 +266,83 @@ function settleFreshTurn(): void {
   };
 }
 
+describe("a remote hooks worker has no state read until the remote design (u6)", () => {
+  it("its batched state read and its baseline report REMOTE_HOOKS_UNSUPPORTED, never its local ssh pane", async () => {
+    live("claude");
+    const readTurns = hooksChannel.readTurns;
+    if (readTurns === "base") throw new Error("hooks reads its own turns");
+    const ref = {
+      name: "claude",
+      workstreamName: WS,
+      paneId: "%3",
+      cli: "claude",
+      channel: "hooks" as const,
+      host: "dev",
+    };
+    const got = (await readTurns([ref], { db })).get(agentKey(ref));
+    expect(got).toMatchObject({ state: "unknown", unanswered: true });
+    expect(got?.reason).toContain(REMOTE_HOOKS_UNSUPPORTED);
+    // A local row on the same pane reads normally.
+    const local = (await readTurns([{ ...ref, host: null }], { db })).get(agentKey(ref));
+    expect(local?.state).not.toBe("unknown");
+  });
+});
+
+describe("a first-prompt harness whose first turn was interrupted", () => {
+  it("codex: abort leaves it stopped, the next send is accepted, and its next turn settles a wait", async () => {
+    const agent: AgentRow = insertAgent(db, {
+      name: "codex",
+      workstream: WS,
+      paneId: "%3",
+      cli: "codex",
+      channel: "hooks",
+    });
+    const t = channelTarget(db, agent);
+    // Idle with no turn row: before mu's first prompt, "no session yet".
+    fake.beforeFirstPrompt();
+    expect((await readHooksPane("%3", null, db))?.activity).toBeNull();
+    const first = await deliver(t, "first", { firstPrompt: true });
+    expect(first.ack).toBe("confirmed");
+    recordSend(db, agent, "plain", 5, { ack: "confirmed", runs: 0 });
+    expect(fake.record()?.state).toBe("working");
+    // The interrupted first turn records no Stop: the record goes idle, with no turn row.
+    const aborted = await hooksChannel.abort(t, { timeoutMs: 1000 });
+    expect(aborted).toMatchObject({ aborted: true, stopped: "confirmed" });
+    // After mu's first send that is an idle pane, never "no session yet".
+    expect(await readHooksPane("%3", null, db)).toMatchObject({
+      activity: "stopped",
+      runCount: null,
+    });
+    // The next plain send is accepted without --force, and a wait settles on its turn.
+    const second = await deliver(t, "second", {});
+    expect(second.ack).toBe("confirmed");
+    const w = await hooksChannel.watch(t, new AbortController().signal, { afterRuns: 0 });
+    fake.emit("turn_stopped", { text: "answered" });
+    expect(await w?.settled).toMatchObject({ settled: true, runs: 1, lastText: "answered" });
+  });
+});
+
+describe("a send whose turn settled in another session before the first poll", () => {
+  it("counts the wait's baseline from zero in the new session, not from the old session's turns", async () => {
+    const t = live("claude");
+    // The user typed /new: the harness is in a new session, and the pointer's turn settled.
+    fake.onSubmit = () => {
+      fake.emit("session_start", { source: "clear", session_id: "sess-new" });
+      fake.emit("prompt_submitted", { session_id: "sess-new" });
+      fake.emit("turn_stopped", { session_id: "sess-new", text: "done" });
+    };
+    const sent = await deliver(t, "work", {});
+    expect(sent).toMatchObject({ ack: "confirmed", sessionId: "sess-new", runCount: 1 });
+    // Three turns settled in the old session at the gate: not this session's baseline.
+    expect(sent.runsBefore).toBe(0);
+    const base = hooksRunBaseline(sent);
+    expect(base).toEqual({ runs: 0, incarnation: "sess-new" });
+    // The wait from that baseline settles on the turn already over.
+    const done = await hooksChannel.lastRun(t, { afterRuns: 0, inc: "sess-new", ms: 100 });
+    expect(done).toMatchObject({ settled: true, runs: 1, lastText: "done" });
+  });
+});
+
 describe("fresh on hooks", () => {
   it("claude: /clear, then the text, confirmed by a settled turn in the new session", async () => {
     const t = live("claude");
@@ -328,7 +412,7 @@ describe("settle and last text on hooks", () => {
     expect(await w?.settled).toMatchObject({
       settled: true,
       status: "needs_input",
-      source: "murmur",
+      source: "osc",
       runs: 4,
       incarnation: SESSION,
       lastText: "done\nCLOSE: T1",
@@ -503,7 +587,36 @@ describe("last text of a turn that ended before the read", () => {
     });
   });
 
-  it("a failed turn over before the read is not a settled run: its error is the recovery's (hooksTurnFailure), never the kept text", async () => {
+  it("a turn that failed before the watch's first read settles with its error when the send's time is known", async () => {
+    const t = live("codex");
+    // The send's own time (taken before its paste), then the turn fails before any read.
+    const sentAt = Date.now() - 5_000;
+    const sent = { ...t, sent: { at: sentAt, runs: 3 } };
+    fake.emit("prompt_submitted", { now: sentAt + 1_000 });
+    fake.emit("turn_failed", { message: "overloaded", now: sentAt + 2_000 });
+    const failed = await hooksChannel.lastRun(sent, { afterRuns: 3, ms: 50 });
+    // A failed turn settles no run: the error is the answer, never an earlier turn's text.
+    expect(failed).toMatchObject({ settled: true, lastError: "overloaded", runs: 3 });
+    expect(failed?.lastText).toBeUndefined();
+    const w = await hooksChannel.watch(sent, signal(), { afterRuns: 3 });
+    expect(w?.initial.status).not.toBe("busy");
+    expect(await w?.settled).toMatchObject({ settled: true, lastError: "overloaded" });
+  });
+
+  it("an error from before the send is an earlier turn's: the watch keeps waiting, never settles on it", async () => {
+    const t = live("codex");
+    const sentAt = Date.now();
+    fake.emit("prompt_submitted", { now: sentAt - 20_000 });
+    fake.emit("turn_failed", { message: "old", now: sentAt - 10_000 });
+    const old = await hooksChannel.lastRun(
+      { ...t, sent: { at: sentAt, runs: 3 } },
+      { afterRuns: 3, ms: 50 },
+    );
+    expect(old).toMatchObject({ settled: false });
+    expect(old?.lastError).toBeUndefined();
+  });
+
+  it("a failed turn over before the read, with no send time to tell it by, is the recovery's: unsettled", async () => {
     const t = live("codex");
     fake.emit("prompt_submitted");
     fake.emit("turn_failed", { message: "overloaded" });

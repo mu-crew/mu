@@ -17,12 +17,12 @@
 // The executor's in-place retry (spec D17) reads here too: a worker whose
 // last turn ended in an OSC `error` record, with nothing in the pane since, is
 // the hooks counterpart of a pi worker idle on an API error. A reader cannot
-// clear a vtmux record, so the retry acknowledges the failure it answers
-// (`acknowledgeTurnFailure`) with mu's own mark (the record's time, `hook_acks`)
+// clear a vtmux record, so reserving the retry marks the failure it answers
+// (`reserveRetry`, mu's own mark: the record's time and settled turns, `hook_acks`)
 // before it pastes: a later failure in the pane (a later record time) is raised
 // afresh.
 
-import { readErrorAck, writeErrorAck } from "../hook-record.js";
+import { errorAnswered, readErrorMark } from "../hook-record.js";
 import { sleep } from "../tmux.js";
 import { rowOf } from "./hooks.js";
 import {
@@ -172,9 +172,9 @@ export interface HooksTurnFailure {
 /**
  * The agent's last turn when it ended in an OSC `error` record and nothing has
  * happened in the pane since: stopped, no dialog, and an `error` record newer
- * than the acknowledgement the executor's last retry left
- * ({@link acknowledgeTurnFailure}; the record's own time, `errorAt`, against
- * mu's mark in `hook_acks`). The harness replaces an `error` record itself when
+ * than the acknowledgement the executor's last retry left (written when the retry is
+ * reserved, `reserveRetry`; the record's own time, `errorAt`, and the settled turns
+ * against mu's mark in `hook_acks`, {@link errorAnswered}). The harness replaces an `error` record itself when
  * it works again, so a turn that ran after it reads as no failure. undefined: no
  * such failure, or the pane cannot be read. Reads the local pane only. Never throws.
  */
@@ -182,9 +182,9 @@ export async function hooksTurnFailure(t: ChannelTarget): Promise<HooksTurnFailu
   const pane = await readHooksPane(t.agent.paneId, t.agent.paneIdentity, t.db);
   if (pane === undefined || pane.activity !== "stopped" || pane.blocked !== null) return undefined;
   if (pane.error === null || pane.errorAt === null) return undefined;
-  if (errorAcknowledged(t, pane.errorAt)) return undefined;
   const runs = settledRuns(pane);
   if (runs === undefined) return undefined;
+  if (errorAcknowledged(t, pane.errorAt, runs)) return undefined;
   return { sessionId: pane.sessionId, runs, error: pane.error, errorAt: pane.errorAt };
 }
 
@@ -193,32 +193,13 @@ const keyOf = (t: ChannelTarget) => ({
   identity: t.agent.paneIdentity ?? null,
 });
 
-/** True when mu's mark covers the `error` record stamped `errorAt`. Never throws. */
-function errorAcknowledged(t: ChannelTarget, errorAt: number): boolean {
+/** True when mu's mark covers the `error` record stamped `errorAt` ({@link errorAnswered}). Never throws. */
+function errorAcknowledged(t: ChannelTarget, errorAt: number, runs: number | undefined): boolean {
   if (t.db === undefined) return false;
   try {
-    const mark = readErrorAck(t.db, keyOf(t));
-    return mark !== undefined && mark >= errorAt;
+    const mark = readErrorMark(t.db, keyOf(t));
+    return mark !== undefined && errorAnswered(mark, errorAt, runs);
   } catch {
     return false;
   }
-}
-
-/**
- * Acknowledge a failed turn before its in-place retry: mu's own mark of the
- * `error` record it answers (`hook_acks`, the record's time), since a reader
- * cannot clear an OSC record. True only when the mark was written and the pane
- * then reads with no unacknowledged failure, stopped with no dialog, so a later
- * failure (a later record time) is seen afresh by {@link hooksTurnFailure}. false:
- * the pane cannot be read, is not stopped on that error any more, or the mark
- * could not be written (no DB): the retry must not go ahead, since every later
- * failure in the pane would read as the old one. Never throws.
- */
-export async function acknowledgeTurnFailure(t: ChannelTarget): Promise<boolean> {
-  const pane = await readHooksPane(t.agent.paneId, t.agent.paneIdentity, t.db);
-  if (pane === undefined || pane.activity !== "stopped" || pane.blocked !== null) return false;
-  // The error is already gone (the harness replaced its record): nothing to answer.
-  if (pane.error === null || pane.errorAt === null) return true;
-  if (t.db === undefined || !writeErrorAck(t.db, keyOf(t), pane.errorAt)) return false;
-  return errorAcknowledged(t, pane.errorAt);
 }

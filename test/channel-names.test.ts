@@ -39,7 +39,6 @@ const PINNED: Readonly<Record<string, number>> = {
   'src/next-recover.ts#idleAtError === "hooks"': 1,
   'src/next-recover.ts#observeWorkers === "hooks"': 1,
   'src/next-recover.ts#scanRecovery === "hooks"': 1,
-  'src/next.ts#recover === "hooks"': 1,
   // 3. The Stop hook, and CLOSE blocks from a hooks agent's `turn_stopped` text whatever its cli.
   'src/close-block.ts#applyInTxn !== "hooks"': 1,
   'src/hook-stop.ts#applyStopClose !== "hooks"': 1,

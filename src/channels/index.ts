@@ -26,8 +26,8 @@ export { deliver } from "./deliver.js";
 export { agentChannel, channelTarget, readAgentStates } from "./dispatch.js";
 export { ANSWER_KEY_NAMES, hooksChannel, hooksRunBaseline } from "./hooks.js";
 export { sendAckMs } from "./hooks-pane.js";
+export { REMOTE_HOOKS_UNSUPPORTED, remoteHooksRefusal } from "./hooks-remote.js";
 export {
-  acknowledgeTurnFailure,
   awaitHooksSession,
   type HooksReadiness,
   type HooksRunCheck,
