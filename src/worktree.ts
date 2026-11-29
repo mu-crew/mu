@@ -568,8 +568,14 @@ export async function worktreeHolders(
   }
   let out: string;
   try {
-    out = (await exec(helperPath(probe.lsof), ["-w", "-Fpcfan"], { maxBuffer: 256 * 1024 * 1024 }))
-      .stdout;
+    // -n -P: no host-name or port-name lookups. The scan only needs paths and
+    // pids; resolving every socket's peer through DNS made it take 20-40 s on a
+    // host with a slow resolver (0.1 s without).
+    out = (
+      await exec(helperPath(probe.lsof), ["-w", "-n", "-P", "-Fpcfan"], {
+        maxBuffer: 256 * 1024 * 1024,
+      })
+    ).stdout;
   } catch (err) {
     // lsof exits 1 when some files could not be read; its output still counts.
     const o = (err as { stdout?: unknown }).stdout;

@@ -488,7 +488,7 @@ function quiescenceLines(probe: { proc: string; lsof: string }, force = false): 
   const scan = [
     `scan=`,
     `if [ -d ${proc}/self ]; then scan=$(find ${proc}/[0-9]*/cwd ${proc}/[0-9]*/fd -maxdepth 1 -type l -exec ls -ld {} + 2>/dev/null | ${procAwk})`,
-    `elif command -v ${lsof} >/dev/null 2>&1; then scan=$(${lsof} -w -Fpfn 2>/dev/null | ${lsofAwk}); fi`,
+    `elif command -v ${lsof} >/dev/null 2>&1; then scan=$(${lsof} -w -n -P -Fpfn 2>/dev/null | ${lsofAwk}); fi`,
     `printf '%s\\n' "$scan" | grep -qx "S$$" || ${force ? "echo 'MU_WARN unproven'" : "fail unproven"}`,
   ];
   if (force)

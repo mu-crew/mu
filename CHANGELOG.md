@@ -13,6 +13,10 @@ Older releases, one file per major: [5](docs/history/CHANGELOG-5.md),
 
 ## [Unreleased]
 
+### Fixed
+
+- **The close-time holder scan no longer resolves names.** `lsof` ran without `-n -P`, so every socket's peer went through DNS and a scan took 20-40 s on a host with a slow resolver (0.1 s with the flags). `worktreeHolders` and the remote quiescence scan now pass `-n -P`, so `mu agent close` previews are instant and the `agent-guards` tests no longer need a longer timeout there.
+
 ## [6.0.2] — 2026-11-28
 
 ### Changed
