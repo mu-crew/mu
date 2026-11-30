@@ -768,6 +768,28 @@ describe("tagged task-bound spawn", () => {
     expect(sends()).toHaveLength(1);
   });
 
+  it("a recovery with explicit text still pins the brief after confirming msgId", async () => {
+    const tagged = () =>
+      spawnTagged(db, {
+        task: "t1",
+        text: "explicit brief",
+        spawn: { name: "worker-1", workstream: "auth", actionContext: ctx() },
+      });
+    await tagged();
+    db.prepare("DELETE FROM task_notes").run();
+    updateActionReceipt(db, id, { state: "pending", phase: "sending", result: null });
+    db.prepare("UPDATE spawn_receipts SET state = 'sending' WHERE attempt_key = ?").run(
+      `action:${id}`,
+    );
+    const again = await tagged();
+    expect(again.actionReceipt).toMatchObject({ state: "done", result: { delivery: "sent" } });
+    expect(sends()).toHaveLength(1);
+    const notes = db.prepare("SELECT content FROM task_notes WHERE kind = 'brief'").all() as {
+      content: string;
+    }[];
+    expect(notes.map((n) => n.content)).toContain("explicit brief");
+  });
+
   it("public SDK overloads accept wide SpawnAgentOptions and TaskSpawnRequest types", () => {
     // Compile-time guard against TS2769 when callers hold optional actionContext.
     const callSpawn = (o: Parameters<typeof spawnAgent>[1]) => spawnAgent(db, o);

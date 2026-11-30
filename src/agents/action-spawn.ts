@@ -606,7 +606,10 @@ async function taskBound(
   // It may have written: reconciled on its saved msgId first, never respawned or resent, and
   // before the implicit brief is read (the brief reader must not run before probing delivery).
   if (saved !== undefined && (before?.state === "sending" || before?.state === "unknown")) {
-    const reconcileReq = { ...base, text: req.text ?? "", pinBrief: false as const };
+    const reconcileReq =
+      req.text !== undefined
+        ? { ...base, text: req.text }
+        : { ...base, text: "", pinBrief: false as const };
     const out = await attempt(j, inner, () => reconcileTaskAction(db, reconcileReq));
     if (out !== undefined) return finishTask(j, saved, out);
   }
