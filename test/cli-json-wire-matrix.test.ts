@@ -111,6 +111,7 @@ const ARGS: Record<string, string[]> = {
   "plugin rm": ["fake"],
   "hook stop": ["claude"],
   "hook record": ["muse"],
+  "hook turn": ["host/ws.w1.nonce"],
   init: [],
   "human-needed": ["needs a decision"],
   next: ["--dry", "--workers", "2"],

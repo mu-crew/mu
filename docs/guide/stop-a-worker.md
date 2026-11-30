@@ -28,8 +28,8 @@ Escape in the pane. The session and its context stay.
 - Every harness confirms the stop itself: its OSC 7501 record leaves
   `working`. None within `--timeout` is exit 5.
 - A stopped agent gets no key (exit 0).
-- A remote hooks worker's state is not read on this build, so its abort
-  refuses with `REMOTE_HOOKS_UNSUPPORTED`.
+- A remote hooks worker reads its host's turn state via `mu hook turn` and
+  confirms the abort from its local ssh pane's OSC 7501 record leaving `working`.
 - A turn ended by an abort carries no final text, so no `CLOSE:` block from
   it is applied.
 

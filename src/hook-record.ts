@@ -2,6 +2,9 @@
 // A legacy null identity can match a row without proving server ownership.
 import type { Db } from "./db.js";
 
+/** Sentinel identity used on a remote host for hook_turns rows keyed by MU_REMOTE_KEY. */
+export const REMOTE_TURN_IDENTITY = "remote";
+
 export interface PaneKey {
   paneId: string;
   identity: string | null;
@@ -242,6 +245,46 @@ export function recordText(db: Db, key: PaneKey, payload: unknown): void {
   } catch {
     /* best effort */
   }
+}
+
+/**
+ * Sync a remote host's TurnRecord (fetched via `mu hook turn <remoteKey> --json`) into the
+ * local DB's `hook_turns` table under the local ssh pane's key so every hooks consumer reads
+ * the local OSC 7501 stream joined with the remote Stop recorder's facts.
+ */
+export function syncTurnRecord(db: Db, key: PaneKey, turn: TurnRecord): void {
+  db.transaction(() => {
+    const old = read(db, key);
+    // Never let an out-of-order delayed remote reply roll back turns in the same session.
+    if (
+      old !== undefined &&
+      old.sessionId === turn.sessionId &&
+      (turn.turns < old.turns || (turn.turns === old.turns && turn.updatedAt < old.updatedAt))
+    ) {
+      return;
+    }
+    db.prepare(`INSERT INTO hook_turns (rowid, pane_id, identity, session_id, turns, last_text,
+      last_text_turn, generation_id, generation_settled, pending_generation_id, pending_text, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(rowid) DO UPDATE SET identity=excluded.identity, session_id=excluded.session_id,
+      turns=excluded.turns, last_text=excluded.last_text, last_text_turn=excluded.last_text_turn,
+      generation_id=excluded.generation_id, generation_settled=excluded.generation_settled,
+      pending_generation_id=excluded.pending_generation_id,
+      pending_text=excluded.pending_text, updated_at=excluded.updated_at`).run(
+      old?.rowId ?? null,
+      key.paneId,
+      key.identity,
+      turn.sessionId,
+      turn.turns,
+      turn.lastText,
+      turn.lastTextTurn,
+      turn.generationId,
+      turn.turns > 0 ? 1 : 0,
+      null,
+      turn.pendingText,
+      turn.updatedAt,
+    );
+  }).immediate();
 }
 
 /** mu's mark of an answered failure: the `error` record's time, and the settled turns at that moment. */

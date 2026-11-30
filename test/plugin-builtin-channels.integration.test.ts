@@ -22,7 +22,7 @@ import { JobSpecUnsupportedError, RemoteBaseRefError } from "../src/agents/spawn
 import { spawnForTask } from "../src/agents/task-spawn.js";
 import { getAgent, sendToAgent } from "../src/agents.js";
 import { getCarrierJobByName, listCarrierJobs } from "../src/carrier-jobs.js";
-import { REMOTE_HOOKS_UNSUPPORTED } from "../src/channels/hooks-remote.js";
+import { resetRemoteHooksCacheForTests } from "../src/channels/hooks-remote.js";
 import { channelTarget } from "../src/channels/index.js";
 import { cmdWait } from "../src/cli/wait.js";
 import { ctlSocketPath, remoteCtlSocketPath } from "../src/ctl/path.js";
@@ -550,14 +550,12 @@ describe("a hook harness on remote hooks (spec D11): spawned, its state read ref
     expect(spec.cmd).toContain(key);
     expect(viewCommand()).not.toContain("</dev/null");
 
-    // The node's state read is not built until u6: it fails with a reason and runs nothing there.
+    // u6: remote read invokes `mu hook turn <key> --json` through link.exec.
+    resetRemoteHooksCacheForTests();
     const execsBefore = h.calls("link.exec").length;
     const r = await channelTarget(h.db, row).remote?.read();
-    expect(r).toMatchObject({
-      ok: false,
-      reason: expect.stringContaining(REMOTE_HOOKS_UNSUPPORTED),
-    });
-    expect(h.calls("link.exec")).toHaveLength(execsBefore);
+    expect(r).toMatchObject({ ok: true });
+    expect(h.calls("link.exec").length).toBeGreaterThan(execsBefore);
   });
 
   it("a backend that does not anchor and paste: the harness is on mux, interactive, no key", async () => {
@@ -707,11 +705,13 @@ describe("a remote task spawn is refused exactly when its own channel rule says 
     addTask(h.db, { localId: "t1", workstream: "ws", title: "T1", impact: 50, effortDays: 1 });
   });
 
-  it("a plugin kind with no channel on a backend that anchors and pastes: refused before the job starts or the task is claimed", async () => {
+  it("a plugin kind with no channel on a backend that anchors and pastes: oversized brief is refused before the job starts or the task is claimed", async () => {
     await staticPlugin({}, {}, { pathPrefix: join(node.dir, "bin") });
     forwardOnView({ anchorsPanes: true, pasteToPane: async () => {} });
-    const err = await spawnForTask(h.db, taskReq()).catch((e: unknown) => e);
-    expect(String((err as Error).message)).toContain(REMOTE_HOOKS_UNSUPPORTED);
+    const err = await spawnForTask(h.db, { ...taskReq(), text: "x".repeat(97 * 1024) }).catch(
+      (e: unknown) => e,
+    );
+    expect(err).toMatchObject({ name: "RemoteBriefTooLargeError" });
     nothingStarted();
   });
 

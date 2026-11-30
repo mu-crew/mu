@@ -299,8 +299,8 @@ brief file and a pasted pointer.
 ## On a remote host
 
 A remote claude, codex, cursor-agent or muse worker is on `hooks` too, with a
-remote key. mu has no state read of a remote hooks worker on this build: a send,
-a wait and `--task` refuse with `REMOTE_HOOKS_UNSUPPORTED` until the remote design lands; see
+remote key (`mu` on PATH and `mu init` on the remote host); live state flows
+through ssh via OSC 7501 and settled turns sync via `mu hook turn`; see
 [Run a worker on another machine](remote.md#a-claude-codex-cursor-agent-or-muse-worker).
 
 ## With no multiplexer

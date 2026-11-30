@@ -27,7 +27,7 @@
 // replay reads the pane for a settled turn past the baseline instead of a msgId.
 // A remote task spawn that would be on `hooks` (spec D11) is REFUSED before any effect:
 // its state read is not built (u6), so its pointer could neither be gated nor confirmed
-// (`refuseRemoteHooksSpawn`). A remote worker on another channel (pi's ctl, Rex's mux, a
+// (`checkRemoteHooksBrief`). A remote worker on another channel (pi's ctl, Rex's mux, a
 // plugin kind's own) writes its brief on the host through the host's exec template (a brief
 // over 96 KB is refused before the spawn).
 //
@@ -51,7 +51,6 @@ import {
   isSlashCommand,
   newMsgId,
   parseSessionCommand,
-  remoteHooksRefusal,
   type SendResult,
   sentRun,
 } from "../channels/index.js";
@@ -90,7 +89,12 @@ import {
   SpawnTaskStateError,
   SpawnTrustDialogError,
 } from "./errors.js";
-import { briefPointer, writeBriefFile } from "./hooks-brief.js";
+import {
+  assertRemoteBriefFits,
+  briefPointer,
+  writeBriefFile,
+  writeRemoteBriefFile,
+} from "./hooks-brief.js";
 import { withSpawnAttemptLock } from "./lock.js";
 import {
   getReceipt,
@@ -154,29 +158,16 @@ export interface TaskSpawnOutcome {
 const manualKey = (req: TaskSpawnRequest): string => `manual:${req.attempt ?? req.task}`;
 
 /**
- * A remote task spawn that would put a hook harness on the `hooks` channel is REFUSED
- * (`REMOTE_HOOKS_UNSUPPORTED`) until the remote design (ut-hooks-osc u6) lands: its state read
- * does not exist, so a pointer pasted there could neither be gated nor confirmed. It is refused
- * exactly when the spawn's own channel rule says `hooks` (`remoteChannelOf`: a hook harness on a
- * backend that anchors and pastes), and not when the spawn gets another channel: pi (ctl), a
- * command gate, a harness on Rex (`mux`), or a plugin kind with a channel of its own. A plugin
- * kind WITHOUT one takes the same built-in rule. Checked before any side effect (a manual
- * attempt before its reservation; an executor one before its pane, worktree, job or claim,
- * the receipt ending `failed`).
+ * Check up front that a remote hooks brief fits the host exec limit before spawning anything.
  */
-export async function refuseRemoteHooksSpawn(db: Db, req: TaskSpawnRequest): Promise<void> {
+async function checkRemoteHooksBrief(db: Db, req: TaskSpawnRequest): Promise<void> {
   const s = req.spawn;
   if (s.host === undefined || isCommandGate(s)) return;
   const kind = pluginKindOf(resolveHost(db, s.host));
   if (kind !== undefined && kind.caps.channel !== undefined) return;
   const cli = s.cli ?? "pi";
   if (!remoteChannelOf(await activeMux(), cli, s.command ?? cli).hooks) return;
-  throw new AgentSendUnsupportedError(
-    s.name,
-    s.workstream,
-    cli,
-    remoteHooksRefusal(s.name, s.host),
-  );
+  assertRemoteBriefFits(s.name, s.host, req.text);
 }
 
 /**
@@ -311,7 +302,7 @@ export async function spawnForTask(db: Db, req: TaskSpawnRequest): Promise<TaskS
   if (parseSessionCommand(req.text) !== undefined || isSlashCommand(req.text)) {
     throw new AgentSlashCommandUnsupportedError(req.spawn.name, ws, req.text, []);
   }
-  await refuseRemoteHooksSpawn(db, req);
+  await checkRemoteHooksBrief(db, req);
   if (req.spawn.host !== undefined) await refuseRemoteSpawnMux(db, req.spawn);
   const key = manualKey(req);
   return withSpawnAttemptLock(
@@ -644,7 +635,7 @@ async function drive(
   try {
     if (typeof startAgent === "function") {
       // An executor attempt's oversized remote brief: nothing is spawned for it.
-      await refuseRemoteHooksSpawn(db, req);
+      await checkRemoteHooksBrief(db, req);
       spawnThrew = true;
       const spawned = await startAgent({
         ...delegateSession(db, req.task, ws),
@@ -702,16 +693,11 @@ async function drive(
           throw new AgentSendUnsupportedError(t.name, ws, t.cli, why);
         }
         ready = await awaitHooksSession(hooksTarget);
-        // A remote worker is refused up front; a row that got here anyway is refused too.
-        if (t.host !== null) {
-          throw new AgentSendUnsupportedError(
-            t.name,
-            ws,
-            t.cli,
-            remoteHooksRefusal(t.name, t.host),
-          );
-        }
-        hooksText = briefPointer(writeBriefFile(t.cwd, t.name, key, req.text));
+        const file =
+          t.host !== null
+            ? await writeRemoteBriefFile(db, t.host, t.cwd, t.name, ws, key, req.text)
+            : writeBriefFile(t.cwd, t.name, key, req.text);
+        hooksText = briefPointer(file);
       }
       row = journal(target);
     }

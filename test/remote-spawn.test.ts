@@ -32,7 +32,6 @@ import {
 import {
   AgentCtlUnreachableError,
   AgentDiedOnSpawnError,
-  AgentSendUnsupportedError,
   closeAgent,
   deleteAgent,
   getAgent,
@@ -43,7 +42,7 @@ import {
   spawnAgent,
   spawnForTask,
 } from "../src/agents.js";
-import { REMOTE_HOOKS_UNSUPPORTED, respawnCommand } from "../src/channels/index.js";
+import { respawnCommand } from "../src/channels/index.js";
 import { ctlProbe } from "../src/ctl/client.js";
 import { ctlSocketPath, MAX_SOCK_PATH, remoteCtlSocketPath } from "../src/ctl/path.js";
 import { encode, LineDecoder } from "../src/ctl/protocol.js";
@@ -895,15 +894,15 @@ describe("task-bound remote spawn goes through spawnForTask", () => {
     ).rejects.toBeInstanceOf(SpawnReceiptConflictError);
   });
 
-  it("a remote hooks worker's task spawn is refused (REMOTE_HOOKS_UNSUPPORTED) before any effect, whatever room the host has", async () => {
+  it("an oversized brief for a remote hooks worker is refused before any effect, whatever room the host has", async () => {
     const hooksReq = req({
+      text: "x".repeat(97 * 1024),
       spawn: { name: "worker-1", workstream: "auth", host: "dev", cli: "claude" },
     });
     for (const room of [1, null]) {
       db.prepare("UPDATE host_profiles SET max_sessions = ? WHERE name = 'dev'").run(room);
       const err = await spawnForTask(db, hooksReq).catch((e: unknown) => e);
-      expect(err).toBeInstanceOf(AgentSendUnsupportedError);
-      expect(String((err as Error).message)).toContain(REMOTE_HOOKS_UNSUPPORTED);
+      expect(err).toMatchObject({ name: "RemoteBriefTooLargeError" });
       expect(execCalls()).toEqual([]);
       expect(getAgent(db, "worker-1", "auth")).toBeUndefined();
       expect(getTask(db, "t1", "auth")).toMatchObject({ ownerId: null, status: "OPEN" });

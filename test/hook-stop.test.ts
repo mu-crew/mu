@@ -277,6 +277,7 @@ describe("hook-chain: the D7 guards", () => {
     ).toEqual({
       ok: false,
       reason: "remote",
+      remoteKey: "mac/%3",
     });
   });
 

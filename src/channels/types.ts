@@ -111,9 +111,8 @@ export interface ChannelTarget {
 }
 
 /**
- * What a remote worker's node reports on one read. No read produces it today: the remote
- * design (ut-hooks-osc u6) is not built, so every remote read is `ok: false`
- * (`REMOTE_HOOKS_UNSUPPORTED`). The shape is the one the u6 read will fill.
+ * What a remote worker's host reports on one `mu hook turn <key> --json` read (spec Unit 5 / u6),
+ * joined with the local ssh pane's OSC 7501 activity.
  */
 export interface RemoteSnapshot {
   /** The worker's state word (`working`, `idle`, `blocked`, ...); null: nothing claimed the key. */
@@ -157,11 +156,9 @@ export type RemoteReadResult =
   | { ok: false; reason: string };
 
 /**
- * Reads a remote hook harness worker's state on its node (spec D11). Until the remote design
- * (ut-hooks-osc u6) lands it reads nothing: every `read` fails with
- * `REMOTE_HOOKS_UNSUPPORTED`, so a wait, a collect and a send gate on a remote worker refuse
- * and say why, and mu calls no murmur. The later read is one exec per read through the host
- * profile's `exec` template: only a wait, a collect and a send gate read, never an ack poll.
+ * Reads a remote hook harness worker's Stop-recorder turn facts on its host (spec Unit 5 / D11)
+ * via `mu hook turn <key> --json` over the host profile's `exec` template, syncing them into
+ * the local DB's `hook_turns` table.
  */
 export interface RemoteReader {
   readonly host: string;

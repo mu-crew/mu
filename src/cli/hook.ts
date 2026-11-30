@@ -14,11 +14,13 @@
 // mu's envelope with the decision instead, for a human or a test reading what
 // the hook would do. src/hook-stop.ts decides.
 
+import { existsSync } from "node:fs";
 import { type Command, CommanderError } from "commander";
 import { emitJson, JSON_OPT, parseSeconds } from "../cli.js";
-import { openDb } from "../db.js";
+import { defaultDbPath, openDb } from "../db.js";
 import { isHarness } from "../harnesses.js";
 import { hookAgent, readProcessTable } from "../hook-chain.js";
+import { REMOTE_TURN_IDENTITY, readTurnRecord } from "../hook-record.js";
 import {
   runRecordHook,
   runStopHook,
@@ -113,6 +115,25 @@ export function wireHookCommand(program: Command): void {
     .description(
       "Hook entries for claude, codex and cursor-agent: each reads the hook payload on stdin and never fails the turn",
     );
+  hook
+    .command("turn")
+    .argument("<key>", "remote worker key (MU_REMOTE_KEY)")
+    .description("Read the recorded TurnRecord for a remote worker key (read-only)")
+    .option(...JSON_OPT)
+    .action(async function (this: Command, key: string) {
+      const dbPath = defaultDbPath();
+      if (!existsSync(dbPath)) {
+        emitJson({ found: false });
+        return;
+      }
+      const db = openDb({ path: dbPath, readonly: true });
+      try {
+        const turn = readTurnRecord(db, { paneId: key, identity: REMOTE_TURN_IDENTITY });
+        emitJson(turn === undefined ? { found: false } : { found: true, turn });
+      } finally {
+        db.close();
+      }
+    });
   hook
     .command("record")
     .argument("[harness]", "muse Stop or cursor-agent afterAgentResponse")

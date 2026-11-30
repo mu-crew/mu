@@ -184,16 +184,24 @@ describe("collect", () => {
     ).run(row.incarnation);
     addTask(db, { workstream: "auth", localId: "t1", title: "t1" });
     await claimTask(db, "t1", { workstream: "auth", agentName: "worker-1" });
-    // The node's state read is not built until u6: the commits still collect, and the close
-    // says why it was not applied, rather than closing on a turn nobody read.
+    // Before any turn has settled on the host: commits collect, close waits for a settled turn.
     const head = commitIn("worker-1", "a.txt");
     const r = await collect("worker-1");
     expect(r).toMatchObject({
       head,
       changed: true,
-      close: { applied: false, task: null, reason: expect.stringContaining("host was not read") },
+      close: { applied: false, task: null, reason: "its last turn has not ended" },
     });
     expect(getTask(db, "t1", "auth")?.status).toBe("IN_PROGRESS");
+    // Once a turn with a CLOSE block settles on the host, collect applies it.
+    node.emit("turn_stopped", { text: 'CLOSE: task=t1 evidence="tests green"\nREPORT:\ndone' });
+    const r2 = await collect("worker-1");
+    expect(r2).toMatchObject({
+      head,
+      changed: false,
+      close: { applied: true, task: "t1" },
+    });
+    expect(getTask(db, "t1", "auth")?.status).toBe("CLOSED");
   });
 
   it("a pi worker's collect reads no node and carries no close", async () => {

@@ -23,11 +23,13 @@ covers the remote loop and the shared profile grammar.
 
 1. On the host, install the harnesses its workers run. For pi, add the mu
    package: `pi install npm:@mu-crew/mu`. For claude, codex, cursor-agent or
-   muse, install it and log it in there yourself. A remote hook harness is not
-   driven yet (see below). The host needs no mu DB: a remote worker
-   cannot run `mu task` verbs. Ask it to end with a `CLOSE:` block. For
-   `ctl` workers, `mu wait` applies it on settle (remote `hooks` is unavailable
-   until the mu-on-PATH rework); `mu agent wait` does not. Without that channel support, read the report, re-run the
+   muse, install it, log it in, install `mu` on PATH there and run `mu init`
+   so its Stop hook records turns locally on the host. Live state (OSC 7501)
+   flows back through ssh into your local pane, and `mu` fetches the settled
+   turn record via `mu hook turn <key> --json` over `--exec`. The host needs
+   no orchestrator DB: a remote worker cannot run `mu task` verbs. Ask it to
+   end with a `CLOSE:` block. For `ctl` and `hooks` workers, `mu wait` applies
+   it on settle; `mu agent wait` does not. Without that channel support, read the report, re-run the
    evidence and close the task yourself.
 2. For pi workers, allow unix-socket forwards in the host's sshd:
    `AllowStreamLocalForwarding yes`.
@@ -171,25 +173,18 @@ as agent records with `host`, `cwd`, `base` and `collected_head`.
 ## A claude, codex, cursor-agent or muse worker
 
 With a session template on tmux, `--cli claude` (or `codex`, `cursor-agent`,
-`muse`) uses `hooks`. **A remote hooks worker is unavailable until mu is on the
-host's PATH.** mu's own read of a hook harness is the OSC 7501 record and the Stop
-recorder on the machine that runs mu; a remote node needs mu there to record its turns
-and to cross them back through the profile's `--exec` (the mu-on-PATH rework, ut-hooks-osc
-u6). murmur 3 dropped the remote area the old read used, and mu calls no murmur. So
-a `--task` spawn with `--host` of a hook harness on tmux is refused up front, with nothing
-started or claimed.
+`muse`) uses `hooks`. Install `mu` on PATH on the remote host and run `mu init`
+there: live state (OSC 7501) flows back through ssh into your local pane, and the
+remote host's Stop hook records settled turns under `MU_REMOTE_KEY`, which local
+`mu` fetches via `mu hook turn <key> --json` through the profile's `--exec`.
 
 - The worker gets its row's auto-approve preset in its remote command, as
   a local worker does.
 - The spawn gives the worker a remote key (`MU_REMOTE_KEY` and its anchor).
-  The key is the identity its hooks on the host will report under.
+  The key is the identity its hooks on the host record under.
 - On tmux the local pane carries `@mu_host <host>`.
-- mu has no state read of a remote hooks worker on this build: the OSC 7501
-  record plus Stop recorder read of a node is not built yet. A send, a send
-  gate, `mu agent wait`, abort, answer and `collect`'s close refuse with that
-  reason (`REMOTE_HOOKS_UNSUPPORTED`; a `collect` still fetches the commits),
-  `--force` included: the local pane is only the ssh client, so nothing is
-  pasted and no `ack: sent` is ever recorded against it.
+- `--task` writes the brief to `.mu/` on the remote host via `--exec` (capped at
+  96 KB, checked up front before spawning) and pastes a one-line pointer.
 - A `mu wait` that times out on a worker with no hook event
   `MU_HOOK_SILENCE_MS` (60 s) after mu's last send adds a notice with its
   pane's last lines: a dialog may hold the prompt, or its hooks never run.
@@ -198,10 +193,6 @@ started or claimed.
   `collect` applies it too, once its commits are pinned, but only from the
   turn that wrote it: a turn that failed or ended without text applies
   nothing. Either way it is applied once.
-- `--task` on a remote hooks worker is refused (`REMOTE_HOOKS_UNSUPPORTED`,
-  non-zero exit) until the remote design lands, before any pane, worktree,
-  brief file, claim or paste exists; an executor attempt's receipt ends
-  `failed`. A remote pi worker keeps ctl and gets its task as before.
 - A `--command` whose argv0 is a harness (`claude --model opus`), or a
   `--cli` key that maps to one (`--cli claude-big`), is a worker, not a
   command gate.

@@ -142,9 +142,34 @@ export function fakeRemoteNode(
   mkdirSync(log, { recursive: true });
   const script = join(dir, "murmur.cjs");
   writeFileSync(script, MURMUR);
-  // `murmur` on the remote command's PATH: the node script with its area baked in.
+  // `murmur` on the remote command's PATH: legacy fixture kept for compatibility.
   writeFileSync(join(bin, "murmur"), `#!/bin/sh\nexec node '${script}' '${dir}' "$@"\n`);
   chmodSync(join(bin, "murmur"), 0o755);
+  // `mu` on the remote command's PATH: serves `mu hook turn <key> --json` from the node's turn file.
+  const muScript = join(dir, "mu-fake.cjs");
+  writeFileSync(
+    muScript,
+    String.raw`#!/usr/bin/env node
+const fs = require("node:fs");
+const path = require("node:path");
+const dir = process.argv[2];
+const args = process.argv.slice(3);
+if (args[0] === "hook" && args[1] === "turn") {
+  if (fs.existsSync(path.join(dir, "pane-fail"))) { process.stderr.write("mu: boom\n"); process.exit(1); }
+  const slow = path.join(dir, "pane-slow");
+  if (fs.existsSync(slow)) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, Number(fs.readFileSync(slow, "utf8")) * 1000);
+  const turnPath = path.join(dir, "turn.json");
+  if (!fs.existsSync(turnPath)) { process.stdout.write(JSON.stringify({ ok: true, data: { found: false }, next: null }) + "\n"); process.exit(0); }
+  const turn = JSON.parse(fs.readFileSync(turnPath, "utf8"));
+  process.stdout.write(JSON.stringify({ ok: true, data: { found: true, turn }, next: null }) + "\n");
+  process.exit(0);
+}
+process.stderr.write("fake mu: unexpected " + args.join(" ") + "\n");
+process.exit(2);
+`,
+  );
+  writeFileSync(join(bin, "mu"), `#!/bin/sh\nexec node '${muScript}' '${dir}' "$@"\n`);
+  chmodSync(join(bin, "mu"), 0o755);
   const fakeExec = join(dir, "fake-exec.sh");
   writeFileSync(
     fakeExec,
@@ -163,17 +188,46 @@ exec /bin/sh -c "$1"
     emit(event, fields = {}) {
       // Named by the system-wide monotonic clock, as mu's writes are: name order is write order.
       const name = `${String(process.hrtime.bigint()).padStart(24, "0")}-h.json`;
-      writeFileSync(
-        join(dir, "events", name),
-        JSON.stringify({
-          event,
-          harness,
-          session_id: sessionId,
-          at: Date.now(),
-          by: "harness",
-          ...fields,
-        }),
-      );
+      const ev: Record<string, unknown> = {
+        event,
+        harness,
+        session_id: sessionId,
+        at: Date.now(),
+        by: "harness",
+        ...fields,
+      };
+      writeFileSync(join(dir, "events", name), JSON.stringify(ev));
+      if (event === "turn_stopped") {
+        const turnPath = join(dir, "turn.json");
+        let cur: {
+          sessionId: string;
+          turns: number;
+          lastText: string | null;
+          lastTextTurn: number | null;
+          updatedAt: number;
+          generationId: string | null;
+          pendingText: string | null;
+        } = {
+          sessionId: String(ev.session_id),
+          turns: 0,
+          lastText: null,
+          lastTextTurn: null,
+          updatedAt: Date.now(),
+          generationId: null,
+          pendingText: null,
+        };
+        try {
+          const prev = JSON.parse(readFileSync(turnPath, "utf8"));
+          if (prev.sessionId === String(ev.session_id)) cur = prev;
+        } catch {}
+        cur.turns += 1;
+        if (typeof ev.text === "string") {
+          cur.lastText = ev.text;
+          cur.lastTextTurn = cur.turns;
+        }
+        cur.updatedAt = typeof ev.at === "number" ? ev.at : Date.now();
+        writeFileSync(turnPath, JSON.stringify(cur));
+      }
     },
     execCalls: () =>
       readdirSync(log)

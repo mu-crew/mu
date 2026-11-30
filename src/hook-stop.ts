@@ -47,7 +47,7 @@ import {
   type ProcessTable,
   readProcessTable,
 } from "./hook-chain.js";
-import { type RecordedTurn, recordStop, recordText } from "./hook-record.js";
+import { REMOTE_TURN_IDENTITY, type RecordedTurn, recordStop, recordText } from "./hook-record.js";
 import { closeNudgeText, keepDrivingRule } from "./nudge-text.js";
 import { listTasksByOwner } from "./tasks/queries.js";
 import { consumedEvents, eventLine, owedLine, recs } from "./wait-event-text.js";
@@ -317,7 +317,15 @@ export async function runStopHook(
     ...(deps.anchor !== undefined ? { anchor: deps.anchor } : {}),
     env,
   });
-  if (!who.ok) return { decision: "allow", why: `not a mu pane agent (${who.reason})` };
+  if (!who.ok) {
+    if (who.reason === "remote" && who.remoteKey !== undefined) {
+      recordStop(db, { paneId: who.remoteKey, identity: REMOTE_TURN_IDENTITY }, payload, {
+        settled: true,
+      });
+      return { decision: "allow", why: "remote worker recorded" };
+    }
+    return { decision: "allow", why: `not a mu pane agent (${who.reason})` };
+  }
   const agent = who.agent;
   // Capture the agent row before any decision wait so a concurrent replacement
   // of the same name cannot receive this Stop's turn record or CLOSE.
@@ -554,7 +562,14 @@ export function runRecordHook(
       ...(deps.anchor !== undefined ? { anchor: deps.anchor } : {}),
       env: deps.env ?? process.env,
     });
-    if (!who.ok) return;
+    if (!who.ok) {
+      if (who.reason === "remote" && who.remoteKey !== undefined) {
+        const key = { paneId: who.remoteKey, identity: REMOTE_TURN_IDENTITY };
+        if (harness === "cursor-agent") recordText(db, key, payload);
+        else if (harness === "muse") recordStop(db, key, payload);
+      }
+      return;
+    }
     const row = getAgent(db, who.agent.name, who.agent.workstream);
     if (row === undefined) return;
     const key = { paneId: row.paneId, identity: row.paneIdentity ?? null };

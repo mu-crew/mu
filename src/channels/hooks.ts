@@ -82,7 +82,6 @@ import {
   SUBMIT_GRACE_MS,
   SUBMIT_KEY,
 } from "./hooks-ready.js";
-import { REMOTE_HOOKS_UNSUPPORTED, remoteHooksRefusal } from "./hooks-remote.js";
 import type {
   AgentChannel,
   ChannelCaps,
@@ -326,17 +325,7 @@ async function send(
     },
   );
   const waited = readyScreen === undefined ? {} : { readyScreen };
-  // A remote worker never gets here (its gate refuses, REMOTE_HOOKS_UNSUPPORTED, until u6):
-  // never an `ack: sent` against a worker nothing reads.
-  if (t.remote !== undefined) {
-    const { host } = t.agent;
-    throw new AgentSendUnsupportedError(
-      name,
-      workstreamName,
-      t.agent.cli,
-      remoteHooksRefusal(name, host ?? t.remote.host),
-    );
-  }
+
   const firstWindow = beforeFirstPrompt(t, before, first);
   const ms = firstWindow
     ? Math.max(sendAckMs(), firstSendAckMs() - (Date.now() - startedAt))
@@ -366,6 +355,15 @@ async function send(
     }
     if (acked === undefined)
       acked = await pollPane(paneId, ms - grace, done, t.agent.paneIdentity, t.db);
+  }
+  if (acked === undefined && t.remote !== undefined) {
+    // A fast remote turn can finish before the first poll without a busy flip seen locally:
+    // pull the remote Stop record once and recheck.
+    const synced = await readRemote(t, 0);
+    if (synced?.ok) {
+      const refreshed = await readHooksPane(paneId, t.agent.paneIdentity, t.db);
+      if (done(refreshed)) acked = refreshed;
+    }
   }
   if (acked === undefined) {
     opts.onUndelivered?.({
@@ -761,6 +759,7 @@ function follow(
     let pane: HooksPane | undefined = first;
     let why: string | undefined;
     let misses = 0;
+    let remoteMisses = 0;
     let checkedAt = Date.now();
     for (;;) {
       if (signal.aborted) return lost();
@@ -808,6 +807,17 @@ function follow(
         });
         if (isJobGone(up)) return lost("the pane is gone", up);
       }
+      // For a remote worker, OSC 7501 arrives over ssh while working (0 execs); once the
+      // local pane is no longer working, sync the settled Stop record from the host.
+      if (t.remote !== undefined && pane !== undefined && pane.activity !== "running") {
+        const synced = await readRemote(t, 1500);
+        if (synced !== undefined && !synced.ok) {
+          remoteMisses += 1;
+          if (remoteMisses >= WATCH_MISSES) return lost(unread(synced));
+          continue;
+        }
+        remoteMisses = 0;
+      }
       const read = await readHooksPaneResult(agent.paneId, agent.paneIdentity, t.db);
       pane = read.pane;
       why = read.why;
@@ -824,18 +834,23 @@ function follow(
  * and waits out the window. undefined: no text came, or another turn started.
  */
 async function lateText(t: ChannelTarget, pane: HooksPane): Promise<HooksPane | undefined> {
-  return await pollPane(
-    t.agent.paneId,
-    LATE_TEXT_MS,
-    (p) =>
-      p !== undefined &&
-      ownText(p) !== undefined &&
-      p.activity === "stopped" &&
-      p.sessionId === pane.sessionId &&
-      p.runCount === pane.runCount,
-    t.agent.paneIdentity,
-    t.db,
-  );
+  const matches = (p: HooksPane | undefined): boolean =>
+    p !== undefined &&
+    ownText(p) !== undefined &&
+    p.activity === "stopped" &&
+    p.sessionId === pane.sessionId &&
+    p.runCount === pane.runCount;
+  if (t.remote !== undefined) {
+    const deadline = Date.now() + LATE_TEXT_MS;
+    while (Date.now() < deadline) {
+      await t.remote.read({ maxAgeMs: 0, budgetMs: Math.max(1000, deadline - Date.now()) });
+      const p = await readHooksPane(t.agent.paneId, t.agent.paneIdentity, t.db);
+      if (matches(p)) return p;
+      await sleep(Math.min(250, Math.max(0, deadline - Date.now())));
+    }
+    return undefined;
+  }
+  return await pollPane(t.agent.paneId, LATE_TEXT_MS, matches, t.agent.paneIdentity, t.db);
 }
 
 /** The turn past `afterRuns`, read within `ms` (an ended one is answered at once). */
@@ -883,17 +898,7 @@ async function readHooksTurns(
         });
         return;
       }
-      // A remote worker's local pane is its ssh client: reading it says nothing of the worker.
-      if (a.host !== undefined && a.host !== null) {
-        out.set(key, {
-          state: "unknown",
-          source,
-          since: null,
-          reason: `${REMOTE_HOOKS_UNSUPPORTED} (worker ${a.name} on ${a.host})`,
-          unanswered: true,
-        });
-        return;
-      }
+
       const { pane, why } = await readHooksPaneResult(a.paneId, a.paneIdentity ?? null, opts.db);
       out.set(key, readingOfPane(pane, why, source));
     }),
@@ -991,10 +996,9 @@ const hooksImpl: ChannelImpl = {
   readTurns: readHooksTurns,
   watch: watchHooks,
   // D4: settled turns and `session_id` stand in for pi's runs and incarnation.
-  // A remote worker has no baseline: its local pane is the ssh client, and its own reads are
-  // not built (REMOTE_HOOKS_UNSUPPORTED, u6).
   baseline: async (t) => {
-    if (t.remote !== undefined) return undefined;
+    const remote = await readRemote(t, REMOTE_REUSE_MS);
+    if (remote !== undefined && !remote.ok) return undefined;
     const pane = await readHooksPane(t.agent.paneId, t.agent.paneIdentity, t.db);
     const runs = pane === undefined ? undefined : settledRuns(pane);
     if (pane === undefined || runs === undefined) return undefined;

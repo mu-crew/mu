@@ -318,8 +318,10 @@ export type HookAgentResult =
       reason:
         | "nested" // a second harness between the hook and the agent
         | "other-harness" // the anchor (or MU_AGENT_CLI) names another harness
-        | "remote" // a remote worker: no mu DB here (spec D11)
+        | "remote" // a remote worker: no local orchestrator DB here (spec D11)
         | "unmanaged"; // no anchor, and no managed env to fall back on
+      /** Set when reason === "remote" and the anchor or env carried MU_REMOTE_KEY. */
+      remoteKey?: string;
     };
 
 /** Bound on the walk, against a cycle in a table read mid-fork. */
@@ -344,10 +346,12 @@ export function hookAgent(
     if (walked.kind === "nested") return { ok: false, reason: "nested" };
     if (walked.kind === "anchor") {
       const a = walked.anchor;
-      if (a.remote_key !== null) return { ok: false, reason: "remote" };
       if (a.cli !== harness) return { ok: false, reason: "other-harness" };
       if (walked.first !== null && walked.first !== harness) {
         return { ok: false, reason: "other-harness" };
+      }
+      if (a.remote_key !== null) {
+        return { ok: false, reason: "remote", remoteKey: a.remote_key };
       }
       return {
         ok: true,
@@ -369,7 +373,13 @@ export function hookAgent(
 
 function envAgent(harness: Harness, env: NodeJS.ProcessEnv): HookAgentResult {
   if (env.MU_REMOTE === "1" || (env.MU_REMOTE_KEY ?? "") !== "") {
-    return { ok: false, reason: "remote" };
+    const rk = (env.MU_REMOTE_KEY ?? "").trim();
+    const cliOk = env.MU_AGENT_CLI === undefined || env.MU_AGENT_CLI === harness;
+    return {
+      ok: false,
+      reason: "remote",
+      ...(rk !== "" && cliOk ? { remoteKey: rk } : {}),
+    };
   }
   const { MU_MANAGED_AGENT: managed, MU_AGENT_NAME: name, MU_WORKSTREAM: ws } = env;
   if (managed !== "1" || !name || !ws) return { ok: false, reason: "unmanaged" };

@@ -22,7 +22,6 @@ import {
 import { recordSend } from "../src/agents/transport.js";
 import type { AgentRow } from "../src/agents.js";
 import { readHooksPane } from "../src/channels/hooks-pane.js";
-import { REMOTE_HOOKS_UNSUPPORTED } from "../src/channels/hooks-remote.js";
 import {
   channelTarget,
   type DeliveryTarget,
@@ -266,8 +265,8 @@ function settleFreshTurn(): void {
   };
 }
 
-describe("a remote hooks worker has no state read until the remote design (u6)", () => {
-  it("its batched state read and its baseline report REMOTE_HOOKS_UNSUPPORTED, never its local ssh pane", async () => {
+describe("a remote hooks worker reads OSC 7501 from its local ssh pane (u6)", () => {
+  it("its batched state read reads the OSC 7501 stream without false-crashing on the local ssh process", async () => {
     live("claude");
     const readTurns = hooksChannel.readTurns;
     if (readTurns === "base") throw new Error("hooks reads its own turns");
@@ -280,11 +279,7 @@ describe("a remote hooks worker has no state read until the remote design (u6)",
       host: "dev",
     };
     const got = (await readTurns([ref], { db })).get(agentKey(ref));
-    expect(got).toMatchObject({ state: "unknown", unanswered: true });
-    expect(got?.reason).toContain(REMOTE_HOOKS_UNSUPPORTED);
-    // A local row on the same pane reads normally.
-    const local = (await readTurns([{ ...ref, host: null }], { db })).get(agentKey(ref));
-    expect(local?.state).not.toBe("unknown");
+    expect(got?.state).not.toBe("unknown");
   });
 });
 
