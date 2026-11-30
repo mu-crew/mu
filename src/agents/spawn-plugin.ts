@@ -26,6 +26,7 @@ import { dirname } from "node:path";
 import {
   type AgentRow,
   getAgent,
+  getAgentForCleanup,
   insertAgent,
   isPendingPaneId,
   pendingPaneIdFor,
@@ -203,7 +204,10 @@ export async function spawnPluginAgent(
       `--worktree on provider host ${host.name} needs a local git checkout: run it inside one`,
     );
   }
-  const job = await withAgentLock(db, ws, name, async () =>
+  // The creation boundary, after every preflight: from the reservation on, a job of THIS
+  // spawn may exist. A refusal of the reservation itself made nothing (gone).
+  opts.onPaneCreate?.();
+  const reserved = withAgentLock(db, ws, name, async () =>
     provider
       ? reserveProviderJob(db, host.name, {
           workstream: ws,
@@ -223,7 +227,14 @@ export async function spawnPluginAgent(
           creatorStart: effectOwner().start,
         }),
   );
-  if (job === undefined) throw new AgentExistsError(name);
+  const job = await reserved.catch((err: unknown) => {
+    opts.onRollback?.(true);
+    throw err;
+  });
+  if (job === undefined) {
+    opts.onRollback?.(true);
+    throw new AgentExistsError(name);
+  }
   const token = job.token;
   const carrier = { token };
   let staged: StagedWorktree | undefined;
@@ -485,10 +496,16 @@ export async function spawnPluginAgent(
       ...(tagWarning !== undefined ? { tagWarning } : {}),
     };
   } catch (err) {
-    if (kept) throw err;
+    if (kept) {
+      opts.onRollback?.(false);
+      throw err;
+    }
+    // Gone only by THIS spawn's own token and incarnation, never by the name (a racing
+    // --next-free spawn may hold it by now).
+    let gone = false;
     try {
       if (begun !== undefined) opts.firstTurn?.undo(begun);
-      await rollbackSpawn(
+      const rolled = await rollbackSpawn(
         db,
         name,
         paneId,
@@ -499,10 +516,16 @@ export async function spawnPluginAgent(
         carrier,
         paneBorn,
         err instanceof TmuxPaneBirthError,
+        opts.actionContext,
       );
+      gone =
+        rolled.gone &&
+        getCarrierJob(db, token) === undefined &&
+        (owned === undefined || getAgentForCleanup(db, name, ws)?.incarnation !== owned);
     } catch {
-      // best-effort: never mask the spawn's error
+      // best-effort: never mask the spawn's error (not proven gone)
     }
+    opts.onRollback?.(gone);
     throw err;
   }
 }

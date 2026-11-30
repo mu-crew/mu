@@ -495,6 +495,7 @@ export async function spawnAgent(opts: SpawnAgentPaneOptions): Promise<string> {
   };
   const created = async (args: string[]): Promise<string> => {
     // Exactly one line: `%N|<pid>|<start time>`. Anything else (a hook's extra output) is no pane id.
+    opts.onCreating?.();
     const made = (await tmux(args)).trim();
     const [, paneId, identity] = /^(%\d+)\|(\d+\|\d+)$/.exec(made) ?? [];
     if (paneId === undefined || identity === undefined) {

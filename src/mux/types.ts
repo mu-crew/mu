@@ -163,6 +163,12 @@ export interface SpawnAgentPaneOptions {
    */
   onPaneCreated?: (paneId: string, identity?: string) => void;
   /**
+   * Called right before the server call that creates the pane (every backend calls it): from
+   * then on a pane may exist even when the call fails without reporting its id (a nonzero tmux
+   * hook after the pane was made). A failure before it made no pane.
+   */
+  onCreating?: () => void;
+  /**
    * Keep the pane (its row and scrollback) after its command ends, armed
    * BEFORE the command can run, so an immediate exit is still readable with
    * `paneResult`. Honoured only by a backend with `paneResult`; the pane then

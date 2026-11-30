@@ -51,7 +51,7 @@ export interface PluginHost {
     config?: Record<string, unknown>,
     link?: Record<string, unknown>,
   ): Promise<void>;
-  spawn(o?: Partial<SpawnAgentOptions>): Promise<SpawnedAgent>;
+  spawn(o?: Partial<Omit<SpawnAgentOptions, "actionContext">>): Promise<SpawnedAgent>;
   calls(method: string): Array<{ method: string; params: Record<string, unknown> }>;
   /** From now on, every job.status answers ended. */
   ended(): void;

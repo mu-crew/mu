@@ -5,7 +5,16 @@
 // unreadable Git/DB 5. Landing writes that reach Git are in
 // typed-records-cli.integration.test.ts (real git).
 
-import { existsSync, mkdtempSync, readdirSync, statSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import Database from "better-sqlite3";
@@ -400,5 +409,38 @@ describe("capabilities and unreadable DBs (sync #4, core #7)", () => {
     const r = await runCliJson(["decision", "capabilities", "--json"], dbPath);
     expect(r.data).toMatchObject({ schema: 15, capture: 10, typedRecords: true });
     expect(sidecars()).toEqual([]);
+  });
+
+  it("a symlink to a DB with a live WAL reads the WAL, never the stale main file", async () => {
+    const live = new Database(dbPath);
+    try {
+      live.pragma("journal_mode = WAL");
+      live.pragma("wal_autocheckpoint = 0");
+      // Committed in the WAL only: the main file still says 15/10.
+      live.exec("UPDATE schema_version SET version = 14, capture_version = 9");
+      const link = join(dir, "link.db");
+      symlinkSync(dbPath, link);
+      expect(decisionCapabilities({ dbPath })).toMatchObject({ schema: 14, capture: 9 });
+      expect(decisionCapabilities({ dbPath: link })).toMatchObject({
+        schema: 14,
+        capture: 9,
+        typedRecords: false,
+      });
+    } finally {
+      live.close();
+    }
+  });
+
+  it("an unreadable DB path (no permission, a directory) is exit 5, not a crash", async () => {
+    const denied = join(dir, "denied.db");
+    writeFileSync(denied, "");
+    chmodSync(denied, 0o000);
+    const a = await runCliJson(["decision", "capabilities", "--json"], denied);
+    chmodSync(denied, 0o600);
+    expect(a.exitCode).toBe(5);
+    const folder = join(dir, "folder.db");
+    mkdirSync(folder);
+    const b = await runCliJson(["decision", "capabilities", "--json"], folder);
+    expect(b.exitCode).toBe(5);
   });
 });

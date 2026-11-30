@@ -10,7 +10,7 @@
 // the DB writable). No create, import, migration, ingest or flush, and no
 // `-wal`/`-shm` sidecar on a closed WAL-mode DB.
 
-import { closeSync, existsSync, openSync, readFileSync, readSync } from "node:fs";
+import { closeSync, existsSync, openSync, readFileSync, readSync, realpathSync } from "node:fs";
 import Database from "better-sqlite3";
 import type { Command } from "commander";
 import type { TaskKey } from "../action-context.js";
@@ -177,20 +177,29 @@ export function decisionCapabilities(opts: { dbPath?: string } = {}): Capabiliti
  * exit 5, and a retry reads the live WAL. Null: open it normally.
  */
 function closedWalDb(dbPath: string): Db | null {
-  if (existsSync(`${dbPath}-wal`)) return null;
-  const header = Buffer.alloc(20);
-  const fd = openSync(dbPath, "r");
   try {
-    if (readSync(fd, header, 0, 20, 0) < 20) return null;
-  } finally {
-    closeSync(fd);
+    // The sidecar sits beside the REAL file: a symlink's own name has none.
+    const real = realpathSync(dbPath);
+    if (existsSync(`${real}-wal`)) return null;
+    const header = Buffer.alloc(20);
+    const fd = openSync(real, "r");
+    try {
+      if (readSync(fd, header, 0, 20, 0) < 20) return null;
+    } finally {
+      closeSync(fd);
+    }
+    // Bytes 18/19: file format write/read version, 2 = WAL.
+    if (header.toString("latin1", 0, 16) !== "SQLite format 3\0" || header[18] !== 2) return null;
+    const image = readFileSync(real);
+    image[18] = 1;
+    image[19] = 1;
+    return new Database(image, { readonly: true });
+  } catch (err) {
+    // Unreadable here (no permission, a directory): SQLite's own open reports it (exit 5).
+    const code = (err as NodeJS.ErrnoException).code;
+    if (code === "EACCES" || code === "EISDIR" || code === "EPERM") return null;
+    throw err;
   }
-  // Bytes 18/19: file format write/read version, 2 = WAL.
-  if (header.toString("latin1", 0, 16) !== "SQLite format 3\0" || header[18] !== 2) return null;
-  const image = readFileSync(dbPath);
-  image[18] = 1;
-  image[19] = 1;
-  return new Database(image, { readonly: true });
 }
 
 // ─── Commander wiring ─────────────────────────────────────────────────

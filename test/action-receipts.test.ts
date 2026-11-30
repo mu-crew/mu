@@ -69,6 +69,10 @@ let saved: Record<string, string | undefined>;
 let birthNoise: boolean;
 /** kill-pane fails: a rollback cannot prove the pane gone. */
 let killFails: boolean;
+/** tmux creates the pane, then a nonzero `after-new-window` hook fails the call: no pane id. */
+let hookFails: boolean;
+/** The action receipt's phase each time tmux was asked to create a pane. */
+let phaseAtCreate: (string | null | undefined)[];
 
 const IDLE = { v: 1, ok: true, state: "idle", since: 1, runs: 7, pending: false };
 const sends = () => requests.filter((r) => r.op === "send");
@@ -93,6 +97,8 @@ beforeEach(() => {
   onSend = () => IDLE;
   birthNoise = false;
   killFails = false;
+  hookFails = false;
+  phaseAtCreate = [];
   ensureWorkstream(db, "auth");
   addTask(db, { localId: "t1", workstream: "auth", title: "T", impact: 50, effortDays: 1 });
   state = freshMockState();
@@ -101,6 +107,8 @@ beforeEach(() => {
     if (killFails && args[0] === "kill-pane") return { stdout: "", stderr: "boom", exitCode: 1 };
     const res = await fake(args);
     if (args[0] === "new-session" || args[0] === "new-window" || args[0] === "split-window") {
+      phaseAtCreate.push(readActionReceiptRow(db, id)?.phase);
+      if (hookFails) return { stdout: res.stdout, stderr: "hook exited 1", exitCode: 1 };
       const name = /MU_AGENT_NAME=(\S+)/.exec(args.join(" "))?.[1];
       if (name !== undefined) await serveExtension(ctlSocketPath("auth", name, dir));
       if (birthNoise) return { ...res, stdout: `${res.stdout}hook noise\n` };
@@ -443,6 +451,20 @@ describe("tagged taskless spawn", () => {
     expect(panes()).toBe(1);
   });
 
+  it("a nonzero tmux hook after the pane is made (no pane id): unknown; a retry makes no second pane", async () => {
+    hookFails = true;
+    await expect(spawn({ nextFree: true })).rejects.toThrow(/hook exited 1/);
+    expect(panes()).toBe(1);
+    expect(readActionReceiptRow(db, id)?.state).toBe("unknown");
+    hookFails = false;
+    const again = await spawn({ nextFree: true });
+    expect(again).toMatchObject({
+      replayed: true,
+      actionReceipt: { state: "unknown", errorCode: "TmuxError" },
+    });
+    expect(panes()).toBe(1);
+  });
+
   it("a refusal before any pane is asked for: failed, and a retry runs", async () => {
     insertAgent(db, { name: "worker-1", workstream: "auth", paneId: "%99" });
     await expect(spawn()).rejects.toThrow();
@@ -466,25 +488,67 @@ describe("the public SDK honours actionContext", () => {
   it("spawnAgent journals the action: a same-id retry replays, one pane", async () => {
     const opts = { name: "worker-1", workstream: "auth", nextFree: true, actionContext: ctx() };
     const first = await spawnAgent(db, opts);
-    expect(first).toMatchObject({ name: "worker-1", actionReceipt: { state: "done" } });
+    expect(first).toMatchObject({
+      replayed: false,
+      agent: { name: "worker-1" },
+      actionReceipt: { state: "done" },
+    });
     const again = await spawnAgent(db, opts);
-    expect(again).toMatchObject({ name: "worker-1", replayed: true });
-    expect(again.incarnation).toBe(first.incarnation);
+    expect(again).toEqual({ replayed: true, actionReceipt: first.actionReceipt });
     expect(panes()).toBe(1);
     expect(readActionReceipt(db, id)?.verb).toBe("agent.spawn");
   });
 
-  it("spawnForTask runs as the tagged task-bound spawn: once, then a replay", async () => {
-    const req = {
-      task: "t1",
-      text: "do it",
-      spawn: { name: "worker-1", workstream: "auth", nextFree: true, actionContext: ctx() },
-    };
-    const first = await spawnForTask(db, req);
-    expect(first).toMatchObject({ state: "sent", actionReceipt: { state: "done" } });
-    const again = await spawnForTask(db, req);
-    expect(again).toMatchObject({ state: "sent", replay: true, actionReceipt: { state: "done" } });
+  it("spawnAgent: a done replay answers from the receipt after the agent is gone", async () => {
+    const opts = { name: "worker-1", workstream: "auth", actionContext: ctx() };
+    const first = await spawnAgent(db, opts);
+    db.prepare("DELETE FROM agents").run();
+    const again = await spawnAgent(db, opts);
+    expect(again).toEqual({ replayed: true, actionReceipt: first.actionReceipt });
+    expect(panes()).toBe(1);
+  });
+
+  it("spawnAgent forwards firstPrompt as the action's text: sent once", async () => {
+    const opts = { name: "worker-1", workstream: "auth", firstPrompt: "go", actionContext: ctx() };
+    const first = await spawnAgent(db, opts);
+    expect(first.actionReceipt).toMatchObject({ state: "done", result: { delivery: "sent" } });
+    expect(sends()).toHaveLength(1);
+    expect(sends()[0]?.msgId).toBe(readActionReceiptRow(db, id)?.msgId);
+    expect(await spawnAgent(db, opts)).toMatchObject({ replayed: true });
     expect({ panes: panes(), sends: sends().length }).toEqual({ panes: 1, sends: 1 });
+  });
+
+  const taskReq = () => ({
+    task: "t1",
+    text: "do it",
+    spawn: { name: "worker-1", workstream: "auth", nextFree: true, actionContext: ctx() },
+  });
+
+  it("spawnForTask runs as the tagged task-bound spawn: once, then a replay", async () => {
+    const first = await spawnForTask(db, taskReq());
+    expect(first).toMatchObject({
+      replayed: false,
+      actionReceipt: { state: "done" },
+      task: { state: "sent" },
+    });
+    const again = await spawnForTask(db, taskReq());
+    expect(again).toEqual({ replayed: true, actionReceipt: first.actionReceipt });
+    expect({ panes: panes(), sends: sends().length }).toEqual({ panes: 1, sends: 1 });
+  });
+
+  it("spawnForTask: a done replay needs no task, agent or attempt row, and pins no brief", async () => {
+    const first = await spawnForTask(db, taskReq());
+    // The brief note removed: a replay must not write it again.
+    db.prepare("DELETE FROM task_notes").run();
+    const again = await spawnForTask(db, taskReq());
+    expect(again).toEqual({ replayed: true, actionReceipt: first.actionReceipt });
+    expect(selectTaskNotes(db, "t1", { workstream: "auth" }).notes).toHaveLength(0);
+    db.prepare("DELETE FROM agents").run();
+    deleteTask(db, "t1", "auth");
+    expect(await spawnForTask(db, taskReq())).toEqual({
+      replayed: true,
+      actionReceipt: first.actionReceipt,
+    });
   });
 });
 
@@ -633,6 +697,73 @@ describe("tagged task-bound spawn", () => {
     expect(panes()).toBe(1);
     // The manual namespace's own fence: the attempt is never reused while its pane may exist.
     expect(attempt()?.state).not.toBe("failed");
+  });
+
+  it("a nonzero tmux hook after the pane is made (no pane id): never failed; a retry spawns no second worker", async () => {
+    hookFails = true;
+    const tagged = () =>
+      spawnTagged(db, {
+        task: "t1",
+        text: "do the thing",
+        spawn: { name: "worker-1", workstream: "auth", nextFree: true, actionContext: ctx() },
+      });
+    await expect(tagged()).rejects.toThrow(/hook exited 1/);
+    expect(readActionReceipt(db, id)?.state).toBe("unknown");
+    expect(attempt()?.state).not.toBe("failed");
+    expect(panes()).toBe(1);
+    hookFails = false;
+    expect((await tagged()).actionReceipt.state).toBe("unknown");
+    expect(panes()).toBe(1);
+  });
+
+  it("journals the creation boundary (spawned) on the action receipt before the mux makes the pane", async () => {
+    await spawn();
+    expect(phaseAtCreate).toEqual(["spawned"]);
+  });
+
+  it("a crash between pane creation and its identity: the retry is pending, never a second pane", async () => {
+    await spawn();
+    // Rewind to the committed state right after the mux made the pane (the crash point):
+    // the action at its durable creation boundary, the attempt reserved, no identity anywhere.
+    db.prepare("DELETE FROM agents").run();
+    db.prepare(
+      "UPDATE spawn_receipts SET state = 'reserved', agent_id = NULL, pane_id = NULL, transport = NULL, detail = NULL WHERE attempt_key = ?",
+    ).run(`action:${id}`);
+    updateActionReceipt(db, id, {
+      state: "pending",
+      phase: "spawned",
+      result: null,
+      agentKey: null,
+      agentId: null,
+      paneId: null,
+      msgId: null,
+      transport: null,
+    });
+    await expect(spawn()).rejects.toBeInstanceOf(ActionPendingError);
+    expect(panes()).toBe(1);
+    expect(sends()).toHaveLength(1);
+  });
+
+  it("a recovery finishes an accepted msgId even when the brief reader now fails", async () => {
+    let briefOk = true;
+    const tagged = () =>
+      spawnTagged(db, {
+        task: "t1",
+        brief: () => {
+          if (!briefOk) throw new Error("brief reader unavailable");
+          return { text: "brief one", generated: false };
+        },
+        spawn: { name: "worker-1", workstream: "auth", actionContext: ctx() },
+      });
+    await tagged();
+    updateActionReceipt(db, id, { state: "pending", phase: "sending", result: null });
+    db.prepare("UPDATE spawn_receipts SET state = 'sending' WHERE attempt_key = ?").run(
+      `action:${id}`,
+    );
+    briefOk = false;
+    const again = await tagged();
+    expect(again.actionReceipt).toMatchObject({ state: "done", result: { delivery: "sent" } });
+    expect(sends()).toHaveLength(1);
   });
 
   it("a recovery reconciles an accepted msgId before it compares the implicit brief", async () => {

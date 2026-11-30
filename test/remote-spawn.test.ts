@@ -807,15 +807,37 @@ describe("rollback guards on an uncapped host (the cap cannot mask them)", () =>
     );
   };
 
-  it("a pane that fails to open frees the lease the spawn passed to rollback", async () => {
+  it("a pane refused before the mux is asked frees the lease the spawn passed to rollback", async () => {
     mux.restore();
     const fake = mockTmux(state).executor;
+    // The session exists and its window listing fails: no pane was ever asked for.
     mux = installMux("tmux", async (args) =>
-      isPaneCall(args) ? { stdout: "", stderr: "no server", exitCode: 1 } : fake(args),
+      args[0] === "has-session"
+        ? { stdout: "", stderr: "", exitCode: 0 }
+        : args[0] === "list-windows"
+          ? { stdout: "", stderr: "boom", exitCode: 1 }
+          : fake(args),
     );
     await expect(spawn({ host: "free", worktree: true })).rejects.toThrow();
+    expect(state.panes.size).toBe(0);
     expect(getAgent(db, "worker-1", "auth")).toBeUndefined();
     expect(free()).toEqual([]);
+  });
+
+  it("a pane call that fails with no pane id reported is not proven gone: row and lease stay", async () => {
+    mux.restore();
+    const fake = mockTmux(state).executor;
+    // tmux made the pane, then a nonzero hook failed the call: the pane may be live.
+    mux = installMux("tmux", async (args) => {
+      const res = await fake(args);
+      return isPaneCall(args) ? { stdout: "", stderr: "hook exited 1", exitCode: 1 } : res;
+    });
+    await expect(spawn({ host: "free", worktree: true })).rejects.toThrow(/hook exited 1/);
+    expect(getAgent(db, "worker-1", "auth")).toBeDefined();
+    expect(free()).toHaveLength(1);
+    expect(
+      listLogs(db, { workstream: "auth" }).some((l) => l.payload.includes("not proven gone")),
+    ).toBe(true);
   });
 
   it("a replaced incarnation's remote worktree is not removed", async () => {

@@ -404,6 +404,7 @@ export async function spawnAgent(opts: SpawnAgentPaneOptions): Promise<string> {
     },
   };
   const windowId = await findWindow(sessionId, opts.window);
+  opts.onCreating?.();
   const created =
     windowId === undefined
       ? await api("session.new_window", {

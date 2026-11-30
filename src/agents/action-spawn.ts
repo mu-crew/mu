@@ -13,7 +13,9 @@
 //                     pane is proven gone. No identity reported: pending with
 //                     recovery detail (a missing callback is no proof). A
 //                     failed spawn whose pane may exist with no identity to
-//                     clean it up by (an unusable birth line) is `unknown`.
+//                     clean it up by (an unusable birth line, or ANY failure
+//                     once the mux was asked, e.g. a nonzero tmux hook) is
+//                     `unknown`.
 //   pending/sending   target, transport and msgId before the first write. A
 //                     retry probes the saved msgId once: accepted finishes
 //                     it; anything else is `unknown`. Never resent, never a
@@ -27,7 +29,13 @@
 // action reaches; the action receipt mirrors its phase and outcome, its
 // `sending` and msgId in the attempt's own `sending` transaction. An attempt
 // that may have written is only ever reconciled (never respawned or resent),
-// before the implicit brief is looked at.
+// before the implicit brief is looked at. Its creation boundary (`spawned`) is
+// committed on the action receipt right before the mux is asked for the pane:
+// a recovery that finds it with no identity reported is pending, never a
+// second spawn.
+//
+// The public SDK (`spawnAgent` / `spawnForTask` with an `actionContext`)
+// answers with the action receipt itself: a replay needs no live row.
 
 import type { ActionContext } from "../action-context.js";
 import {
@@ -50,9 +58,8 @@ import { agentChannel, channelTarget, newMsgId } from "../channels/index.js";
 import type { SendResult } from "../channels/types.js";
 import type { Db } from "../db.js";
 import { remoteLoopHost } from "../hosts.js";
-import { TaskNotFoundError } from "../tasks/errors.js";
 import { taskIdFor } from "../tasks.js";
-import { AgentCtlUnreachableError, AgentNotFoundError, SpawnTrustDialogError } from "./errors.js";
+import { AgentCtlUnreachableError, SpawnTrustDialogError } from "./errors.js";
 import { getReceipt, type SpawnReceipt } from "./receipts.js";
 import {
   creationFence,
@@ -68,7 +75,6 @@ import {
   definitelyUnsent,
   deliveryAccepted,
   reconcileTaskAction,
-  replayedAttempt,
   spawnForTaskAction,
   stagedOf,
   type TaskSpawnOutcome,
@@ -298,7 +304,11 @@ async function probe(db: Db, j: Journal, saved: ActionReceiptRow): Promise<Tagge
   ) {
     return { actionReceipt: publicReceipt(j.finish("done", ident, "sent")), replayed: true };
   }
-  return { actionReceipt: publicReceipt(j.finish("unknown", ident, "unknown")), replayed: true };
+  // Still unknown: the error that froze it stays on the receipt.
+  return {
+    actionReceipt: publicReceipt(j.finish("unknown", ident, "unknown", saved.errorCode)),
+    replayed: true,
+  };
 }
 
 /**
@@ -584,6 +594,46 @@ async function taskBound(
       `task ${ws}/${task} is not the task this action started on`,
     );
   }
+  const base = {
+    task,
+    spawn: { ...req.spawn, actionContext: j.context },
+    onReceipt: (rec: SpawnReceipt) => syncPhase(j, rec),
+    // The durable creation boundary: committed before the mux is asked for the pane.
+    onPaneCreate: () => {
+      j.patch({ state: "pending", phase: "spawned" });
+    },
+  };
+  // It may have written: reconciled on its saved msgId first, never respawned or resent, and
+  // before the implicit brief is read (only a new send's; a reader that fails now only leaves
+  // a confirmed attempt's brief note pending).
+  if (saved !== undefined && (before?.state === "sending" || before?.state === "unknown")) {
+    let known: { text: string; generated: boolean } | undefined;
+    try {
+      known = req.text !== undefined ? { text: req.text, generated: false } : req.brief?.();
+    } catch {
+      known = undefined;
+    }
+    const reconcileReq =
+      known === undefined
+        ? { ...base, text: "", pinBrief: false as const }
+        : { ...base, text: known.text, ...(known.generated ? { generated: true } : {}) };
+    const out = await attempt(j, inner, () => reconcileTaskAction(db, reconcileReq));
+    if (out !== undefined) return finishTask(j, saved, out);
+  }
+  // Frozen with no attempt to reconcile (its pane may exist): answered as saved.
+  if (saved?.state === "unknown") return { actionReceipt: publicReceipt(saved), replayed: true };
+  // Its creation boundary was journaled and no identity was ever reported (a crash between the
+  // mux's pane and its identity): a pane may exist, so never a second spawn.
+  if (
+    saved?.state === "pending" &&
+    saved.phase === "spawned" &&
+    (before === undefined || before.state === "reserved")
+  ) {
+    j.pending(
+      "its creation request has no reported identity (a pane may exist): check the workstream's panes and close any leftover, then retry",
+      "spawned",
+    );
+  }
   let text = req.text;
   let generated = false;
   if (text === undefined && req.brief !== undefined) {
@@ -592,21 +642,7 @@ async function taskBound(
     generated = b.generated;
   }
   if (text === undefined) throw new Error("a tagged task spawn needs its text or a brief");
-  const attemptReq = {
-    task,
-    text,
-    ...(generated ? { generated } : {}),
-    spawn: { ...req.spawn, actionContext: j.context },
-    onReceipt: (rec: SpawnReceipt) => syncPhase(j, rec),
-  };
-  // It may have written: reconciled on its saved msgId first, never respawned or resent, so
-  // the brief (only a new send's) is not compared.
-  if (saved !== undefined && (before?.state === "sending" || before?.state === "unknown")) {
-    const out = await attempt(j, inner, () => reconcileTaskAction(db, attemptReq));
-    if (out !== undefined) return finishTask(j, saved, out);
-  }
-  // Frozen with no attempt to reconcile (its pane may exist): answered as saved.
-  if (saved?.state === "unknown") return { actionReceipt: publicReceipt(saved), replayed: true };
+  const attemptReq = { ...base, text, ...(generated ? { generated } : {}) };
   const briefSha = req.text === undefined ? sha256(text) : undefined;
   if (saved === undefined) {
     j.insert(null, {
@@ -697,74 +733,60 @@ function mirror(j: Journal, rec: SpawnReceipt, replayed: boolean): TaggedSpawnOu
 
 // ─── the public SDK, tagged ─────────────────────────────────────────
 
-/** What a tagged `spawnAgent` / `spawnForTask` adds: the action's receipt. */
-export interface TaggedFields {
-  actionReceipt: ActionReceipt;
-  /** A saved receipt answered: nothing new was spawned or sent. */
-  replayed: boolean;
-}
+/** A tagged `spawnAgent`'s answer: the action's receipt, and this run's agent and send. */
+export type TaggedSpawnResult = Omit<TaggedSpawnOutcome, "task">;
 
+/** The hooks a tagged SDK spawn's journal owns; a prompt is `firstPrompt` (taskless) or `text`. */
 function refuseJournalHooks(opts: Partial<Pick<SpawnAgentOptions, JournalHooks>>): void {
-  const given = (
-    ["onIdentity", "firstPrompt", "firstTurn", "onPaneCreate", "onRollback"] as const
-  ).filter((k) => opts[k] !== undefined);
+  const given = (["onIdentity", "firstTurn", "onPaneCreate", "onRollback"] as const).filter(
+    (k) => opts[k] !== undefined,
+  );
   if (given.length > 0) {
-    throw new TypeError(
-      `a tagged spawn journals itself: ${given.join(", ")} are its own (a prompt is spawnTagged's \`text\`)`,
-    );
+    throw new TypeError(`a tagged spawn journals itself: ${given.join(", ")} are its own`);
   }
 }
 
 /**
- * `spawnAgent` with an `actionContext`: the taskless tagged spawn, no prompt. A replay returns
- * the action's agent while it is still that incarnation (`ctl: "skipped"`: no handshake ran);
- * one that is gone is AgentNotFoundError.
+ * `spawnAgent` with an `actionContext`: the taskless tagged spawn, `firstPrompt` its text. A
+ * replay answers from the action receipt alone (no live agent needed): `{ actionReceipt,
+ * replayed: true }`.
  */
 export async function spawnAgentTagged(
   db: Db,
-  opts: SpawnAgentOptions,
-): Promise<SpawnedAgent & TaggedFields> {
+  opts: SpawnAgentOptions & { actionContext: ActionContext },
+): Promise<TaggedSpawnResult> {
   const { actionContext, onIdentity, firstPrompt, firstTurn, onPaneCreate, onRollback, ...spawn } =
     opts;
-  if (actionContext === undefined) throw new TypeError("spawnAgentTagged needs an actionContext");
-  refuseJournalHooks({ onIdentity, firstPrompt, firstTurn, onPaneCreate, onRollback });
-  const out = await spawnTagged(db, { spawn: { ...spawn, actionContext } });
-  const tagged = { actionReceipt: out.actionReceipt, replayed: out.replayed };
-  if (out.agent !== undefined && "ctl" in out.agent) return { ...out.agent, ...tagged };
-  const r = out.actionReceipt.result;
-  const key = r?.kind === "spawn" ? splitKey(r.agent) : { ws: opts.workstream, name: opts.name };
-  const cur = getAgentForCleanup(db, key.name, key.ws);
-  if (r?.kind === "spawn" && cur !== undefined && cur.incarnation === r.agentId) {
-    return { ...cur, ctl: "skipped", ctlSocket: "", ...tagged };
-  }
-  throw new AgentNotFoundError(key.name, key.ws);
+  refuseJournalHooks({ onIdentity, firstTurn, onPaneCreate, onRollback });
+  const { task: _task, ...out } = await spawnTagged(db, {
+    spawn: { ...spawn, actionContext },
+    ...(firstPrompt !== undefined ? { text: firstPrompt } : {}),
+  });
+  return out;
 }
 
 /**
  * `spawnForTask` with an `actionContext`: the task-bound tagged spawn (`attempt` is the
- * action's own, never given). A replay answers from the attempt's saved receipt.
+ * action's own, never given). A replay answers from the action receipt alone (no live task,
+ * agent or attempt row; no brief pinned): `{ actionReceipt, replayed: true }`.
  */
 export async function spawnForTaskTagged(
   db: Db,
-  req: TaskSpawnRequest,
-): Promise<TaskSpawnOutcome & { actionReceipt: ActionReceipt }> {
-  const actionContext = req.spawn.actionContext;
-  if (actionContext === undefined) throw new TypeError("spawnForTaskTagged needs an actionContext");
+  req: TaskSpawnRequest & { spawn: { actionContext: ActionContext } },
+): Promise<TaggedSpawnOutcome> {
   if (req.attempt !== undefined) {
     throw new TypeError("a tagged task spawn's attempt is its action id: drop `attempt`");
   }
   const { firstPrompt, firstTurn, onPaneCreate, onRollback, ...spawn } = req.spawn;
-  refuseJournalHooks({ firstPrompt, firstTurn, onPaneCreate, onRollback });
+  refuseJournalHooks({ firstTurn, onPaneCreate, onRollback });
+  if (firstPrompt !== undefined) {
+    throw new TypeError("a task spawn's prompt is its `text`: drop `spawn.firstPrompt`");
+  }
   const text = req.text;
-  const out = await spawnTagged(db, {
+  return spawnTagged(db, {
     task: req.task,
-    spawn: { ...spawn, actionContext },
+    spawn,
     // A generated brief is the implicit one: hashed as omitted, its digest checked.
     ...(req.generated === true ? { brief: () => ({ text, generated: true }) } : { text }),
   });
-  if (out.task !== undefined) return { ...out.task, actionReceipt: out.actionReceipt };
-  const ws = req.spawn.workstream;
-  const saved = await replayedAttempt(db, { ...req, spawn: { ...req.spawn, actionContext } });
-  if (saved === undefined) throw new TaskNotFoundError(req.task, ws);
-  return { ...saved, actionReceipt: out.actionReceipt };
 }

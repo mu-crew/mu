@@ -39,7 +39,7 @@
 // (fails closed); the per-session lock stays inside spawnAgent.
 
 import type { ActionContext } from "../action-context.js";
-import { type ActionReceipt, withActionContext } from "../action-receipts.js";
+import { withActionContext } from "../action-receipts.js";
 import { type AgentRow, getAgentForCleanup, isPendingPaneId } from "../agents.js";
 import { getCarrierJobByName } from "../carrier-jobs.js";
 import {
@@ -70,6 +70,7 @@ import { addNote } from "../tasks/edit.js";
 import { TaskAlreadyOwnedError, TaskNotFoundError } from "../tasks/errors.js";
 import { getTask, selectTaskNotes, taskIdFor } from "../tasks.js";
 import { getWorktreeAt } from "../worktree.js";
+import type { TaggedSpawnOutcome } from "./action-spawn.js";
 import {
   AgentBusyError,
   AgentCtlUnreachableError,
@@ -136,6 +137,12 @@ export interface TaskSpawnRequest {
   /** The action journal's mirror (src/agents/action-spawn.ts): called with the receipt after
    *  its identity and claim writes, and inside the `sending` write's own transaction. */
   onReceipt?: (rec: SpawnReceipt) => void;
+  /** The action journal's creation boundary: called (synchronously) right before the spawn
+   *  asks the mux (or a carrier) for this attempt's pane, so it can commit that first. */
+  onPaneCreate?: () => void;
+  /** False: the brief's text is unavailable (a tagged recovery whose brief reader failed). Only
+   *  a reconcile runs, never a send, and a delivered attempt's brief stays `pending`. */
+  pinBrief?: false;
 }
 
 /** The author of a pinned generated fallback brief (the structural marker: no text matching). */
@@ -159,8 +166,6 @@ export interface TaskSpawnOutcome {
   checked?: "accepted" | "not-accepted" | "unreachable";
   /** Whether the brief note was written, found, or could not be (reconciled on replay). */
   brief: "recorded" | "kept" | "pending";
-  /** A tagged spawn's action receipt (`spawn.actionContext`). */
-  actionReceipt?: ActionReceipt;
 }
 
 /** A receipt's detail when its attempt's pane may survive: never reset or respawned while so. */
@@ -263,6 +268,7 @@ async function tryPinBrief(
   db: Db,
   req: TaskSpawnRequest,
 ): Promise<"recorded" | "kept" | "pending"> {
+  if (req.pinBrief === false) return "pending";
   try {
     return await pinBrief(
       db,
@@ -321,12 +327,25 @@ export function savedIdentity(
  * attempt) and, after an UNSENT failure, the original error once its own
  * resources are cleaned up. A delivered or unknown outcome is returned.
  */
-export async function spawnForTask(db: Db, req: TaskSpawnRequest): Promise<TaskSpawnOutcome> {
-  // A tagged attempt runs only under its action's lock and journal (spawnTagged).
-  // Loaded at call time: action-spawn.ts builds on this module.
-  if (req.spawn.actionContext !== undefined) {
+export function spawnForTask(
+  db: Db,
+  req: TaskSpawnRequest & { spawn: { actionContext: ActionContext } },
+): Promise<TaggedSpawnOutcome>;
+export function spawnForTask(
+  db: Db,
+  req: TaskSpawnRequest & { spawn: { actionContext?: undefined } },
+): Promise<TaskSpawnOutcome>;
+export async function spawnForTask(
+  db: Db,
+  req: TaskSpawnRequest,
+): Promise<TaskSpawnOutcome | TaggedSpawnOutcome> {
+  // A tagged attempt runs only under its action's lock and journal (spawnTagged): its answer
+  // is the action receipt (src/agents/action-spawn.ts). Loaded at call time: action-spawn.ts
+  // builds on this module.
+  const actionContext = req.spawn.actionContext;
+  if (actionContext !== undefined) {
     const { spawnForTaskTagged } = await import("./action-spawn.js");
-    return spawnForTaskTagged(db, req);
+    return spawnForTaskTagged(db, { ...req, spawn: { ...req.spawn, actionContext } });
   }
   return taskAttempt(db, req, manualKey(req));
 }
@@ -368,28 +387,6 @@ export async function reconcileTaskAction(
       throw new SpawnAttemptBusyError(req.task, key);
     },
   );
-}
-
-/** A finished tagged attempt as its saved receipt answers it (a `done` action's replay). */
-export async function replayedAttempt(
-  db: Db,
-  req: TaskSpawnRequest & { spawn: { actionContext: ActionContext } },
-): Promise<TaskSpawnOutcome | undefined> {
-  const taskId = taskIdFor(db, req.task, req.spawn.workstream);
-  const rec =
-    taskId === null
-      ? undefined
-      : getReceipt(db, taskId, actionAttemptKey(req.spawn.actionContext.actionId));
-  if (rec === undefined) return undefined;
-  const id = savedIdentity(db, rec);
-  return {
-    state: rec.state === "sent" ? "sent" : "unknown",
-    replay: true,
-    receipt: rec,
-    ...(id.agent !== undefined ? { agent: id.agent } : {}),
-    ...(id.stale !== undefined ? { stale: id.stale } : {}),
-    brief: rec.state === "sent" ? await tryPinBrief(db, req) : "pending",
-  };
 }
 
 async function taskAttempt(db: Db, req: TaskSpawnRequest, key: string): Promise<TaskSpawnOutcome> {
@@ -557,6 +554,7 @@ async function fresh(
   const rec = reuse
     ? resetReceipt(db, taskId, key, base)
     : reserveReceipt(db, { taskId, attemptKey: key, workstream: ws, ...base });
+  req.onReceipt?.(rec);
   return drive(db, req, taskId, key, rec, spawn, undefined);
 }
 
@@ -775,6 +773,10 @@ async function drive(
         firstPrompt: req.text,
         firstTurn,
         ...fence.hooks,
+        onPaneCreate: () => {
+          fence.hooks.onPaneCreate();
+          req.onPaneCreate?.();
+        },
         onIdentity: (r) => {
           // Monotone (plugins spec D8): a view finalized after `sending` only repoints the pane.
           rec = transitionReceipt(db, taskId, key, rec.state === "reserved" ? "pane" : "repoint", {

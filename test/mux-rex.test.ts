@@ -191,12 +191,21 @@ describe("rex spawnAgent", () => {
       ["api call session.new_window", json({ window_id: WID, block_ids: [BID] })],
     ]);
     const created: string[] = [];
+    // onCreating: right before the creating call (after the session and window lookups).
+    let callsAtCreating = -1;
     let id: string | undefined;
     await withEnv("SHELL", "/bin/zsh", async () => {
-      id = await spawnAgent({ ...opts, onPaneCreated: (p) => created.push(p) });
+      id = await spawnAgent({
+        ...opts,
+        onCreating: () => {
+          callsAtCreating = mux?.calls.length ?? -1;
+        },
+        onPaneCreated: (p) => created.push(p),
+      });
     });
     expect(id).toBe(BID);
     expect(created).toEqual([BID]);
+    expect(mux.calls[callsAtCreating]?.join(" ")).toContain("session.new_window");
     expect(mux.calls.at(-1)).toEqual(["do", "client.tab.mute", "muted=true", `window_id=${WID}`]);
     const input = apiInput(mux, "session.new_window");
     expect(input).toMatchObject({ session_id: SID, window_label: "agents", focus: false });

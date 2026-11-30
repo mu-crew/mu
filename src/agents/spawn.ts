@@ -12,7 +12,7 @@
 import { existsSync, mkdirSync, statSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import type { ActionContext } from "../action-context.js";
-import { type ActionReceipt, withActionContext } from "../action-receipts.js";
+import { withActionContext } from "../action-receipts.js";
 import {
   type AgentRow,
   deleteAgent,
@@ -77,6 +77,7 @@ import {
   WorktreeVcsRequiredError,
   worktreePath,
 } from "../worktree.js";
+import type { TaggedSpawnResult } from "./action-spawn.js";
 import { assertBackendBinding } from "./backend-binding.js";
 import {
   AgentCtlUnreachableError,
@@ -421,10 +422,6 @@ export type SpawnedAgent = AgentRow & {
   tagWarning?: string;
   /** An at-start plugin kind's first prompt, delivered by its job.start (plugins spec D8). */
   firstSend?: SendResult;
-  /** A tagged spawn's (`actionContext`) action receipt. */
-  actionReceipt?: ActionReceipt;
-  /** A tagged spawn a saved receipt answered: nothing new was spawned. */
-  replayed?: boolean;
 };
 
 export { speaksMuCtl };
@@ -447,12 +444,24 @@ export { speaksMuCtl };
  * Failure between any of (3)–(5) calls rollbackSpawn() to undo the
  * pane + row + worktree. The caller-visible error is preserved.
  */
-export async function spawnAgent(db: Db, opts: SpawnAgentOptions): Promise<SpawnedAgent> {
-  // A tagged spawn is journaled as its action (src/agents/action-spawn.ts): a same-id retry replays.
-  // Loaded at call time: action-spawn.ts builds on this module.
-  if (opts.actionContext !== undefined) {
+export function spawnAgent(
+  db: Db,
+  opts: SpawnAgentOptions & { actionContext: ActionContext },
+): Promise<TaggedSpawnResult>;
+export function spawnAgent(
+  db: Db,
+  opts: SpawnAgentOptions & { actionContext?: undefined },
+): Promise<SpawnedAgent>;
+export async function spawnAgent(
+  db: Db,
+  opts: SpawnAgentOptions,
+): Promise<SpawnedAgent | TaggedSpawnResult> {
+  // A tagged spawn is journaled as its action (src/agents/action-spawn.ts): a same-id retry
+  // replays from the receipt. Loaded at call time: action-spawn.ts builds on this module.
+  const actionContext = opts.actionContext;
+  if (actionContext !== undefined) {
     const { spawnAgentTagged } = await import("./action-spawn.js");
-    return spawnAgentTagged(db, opts);
+    return spawnAgentTagged(db, { ...opts, actionContext });
   }
   return (await prepareAgentSpawn(db, opts))();
 }
@@ -556,18 +565,9 @@ async function spawnPreparedAgent(
   // A host whose job kind is a plugin's takes the plugin spawn path (plugins spec D8).
   const pluginHost = opts.host === undefined ? undefined : resolveHost(db, opts.host);
   const pluginKind = pluginHost === undefined ? undefined : pluginKindOf(pluginHost);
+  // It reports its own creation boundary and rollback (onPaneCreate / onRollback), by its token.
   if (pluginHost !== undefined && pluginKind !== undefined) {
-    opts.onPaneCreate?.();
-    try {
-      return await spawnPluginAgent(db, opts, pluginHost, pluginKind, spawnerFromEnv());
-    } catch (err) {
-      // Its own rollback ran: gone only when it left no row and no job record of the name.
-      opts.onRollback?.(
-        getAgent(db, opts.name, opts.workstream) === undefined &&
-          getCarrierJobByName(db, opts.workstream, opts.name) === undefined,
-      );
-      throw err;
-    }
+    return spawnPluginAgent(db, opts, pluginHost, pluginKind, spawnerFromEnv());
   }
   // A remote command runs on the host: the local PATH and local
   // $MU_<CLI>_COMMAND knobs say nothing about it.
@@ -623,6 +623,9 @@ async function spawnPreparedAgent(
   // Whether the agent row is this spawn's to delete on rollback. A
   // spawn that lost a same-name race must not delete the winner's row.
   let ownedIncarnation: number | undefined;
+  // The mux was asked for the pane: from then on, any failure with no pane id reported (a
+  // nonzero tmux hook after the pane was made, extra output) may have left a live pane.
+  let paneAsked = false;
   const wantsCtl =
     gateToken === undefined &&
     opts.ctl !== false &&
@@ -959,6 +962,9 @@ async function spawnPreparedAgent(
             muleProfile !== undefined && staged !== undefined
               ? { ...env, [MULE_JOB_PREFIX_ENV]: muleJobPrefix(db, staged.incarnation) }
               : env,
+          onCreating: () => {
+            paneAsked = true;
+          },
           onPaneCreated: (pid, identity) => {
             born = identity;
             onCreated(pid);
@@ -1177,7 +1183,7 @@ async function spawnPreparedAgent(
         lease,
         carrier,
         paneBorn,
-        err instanceof TmuxPaneBirthError,
+        err instanceof TmuxPaneBirthError || (paneAsked && paneId === undefined),
         opts.actionContext,
       );
     } catch (cleanupErr) {
