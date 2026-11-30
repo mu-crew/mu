@@ -339,7 +339,7 @@ export const HARNESS_TABLE: Readonly<Record<Harness, HarnessRow>> = deepFreeze({
     packages: [],
     displayName: "Muse Code",
     defaultChannel: "hooks",
-    processChain: ["muse", "muse.real"],
+    processChain: ["muse"],
     hookConfig: ["~/.config/muse/settings.json", ".muse/hooks.json"],
     hookEnv: "allowlist",
     hooksSandboxed: true,

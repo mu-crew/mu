@@ -918,7 +918,7 @@ describe("hook-stop: runStopHook", () => {
       "muse",
       stop(),
       {},
-      own("muse", "muse --yolo", "/usr/local/bin/muse.real --yolo"),
+      own("muse", "muse --yolo", "/usr/local/bin/muse --yolo"),
     );
     expect(muse).toEqual({
       decision: "allow",
