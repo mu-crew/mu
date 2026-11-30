@@ -604,19 +604,9 @@ async function taskBound(
     },
   };
   // It may have written: reconciled on its saved msgId first, never respawned or resent, and
-  // before the implicit brief is read (only a new send's; a reader that fails now only leaves
-  // a confirmed attempt's brief note pending).
+  // before the implicit brief is read (the brief reader must not run before probing delivery).
   if (saved !== undefined && (before?.state === "sending" || before?.state === "unknown")) {
-    let known: { text: string; generated: boolean } | undefined;
-    try {
-      known = req.text !== undefined ? { text: req.text, generated: false } : req.brief?.();
-    } catch {
-      known = undefined;
-    }
-    const reconcileReq =
-      known === undefined
-        ? { ...base, text: "", pinBrief: false as const }
-        : { ...base, text: known.text, ...(known.generated ? { generated: true } : {}) };
+    const reconcileReq = { ...base, text: req.text ?? "", pinBrief: false as const };
     const out = await attempt(j, inner, () => reconcileTaskAction(db, reconcileReq));
     if (out !== undefined) return finishTask(j, saved, out);
   }

@@ -258,7 +258,7 @@ function installCarrierTmux(): void {
     return res;
   });
 }
-const spawn = (over: Partial<Parameters<typeof spawnAgent>[1]> = {}) =>
+const spawn = (over: Partial<Omit<Parameters<typeof spawnAgent>[1], "actionContext">> = {}) =>
   spawnAgent(db, { name: "worker-1", workstream: "auth", host: "dev", ...over });
 /** A reservation as a spawn leaves it once its carrier was launched (pane recorded). */
 const launched = (paneId?: string, name = "worker-1"): CarrierJob => {

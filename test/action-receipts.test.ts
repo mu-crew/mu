@@ -744,26 +744,36 @@ describe("tagged task-bound spawn", () => {
     expect(sends()).toHaveLength(1);
   });
 
-  it("a recovery finishes an accepted msgId even when the brief reader now fails", async () => {
-    let briefOk = true;
+  it("a recovery finishes an accepted msgId without invoking the brief reader", async () => {
+    let briefCalls = 0;
     const tagged = () =>
       spawnTagged(db, {
         task: "t1",
         brief: () => {
-          if (!briefOk) throw new Error("brief reader unavailable");
+          briefCalls += 1;
+          if (briefCalls > 1) throw new Error("brief reader unavailable");
           return { text: "brief one", generated: false };
         },
         spawn: { name: "worker-1", workstream: "auth", actionContext: ctx() },
       });
     await tagged();
+    expect(briefCalls).toBe(1);
     updateActionReceipt(db, id, { state: "pending", phase: "sending", result: null });
     db.prepare("UPDATE spawn_receipts SET state = 'sending' WHERE attempt_key = ?").run(
       `action:${id}`,
     );
-    briefOk = false;
     const again = await tagged();
     expect(again.actionReceipt).toMatchObject({ state: "done", result: { delivery: "sent" } });
+    expect(briefCalls).toBe(1);
     expect(sends()).toHaveLength(1);
+  });
+
+  it("public SDK overloads accept wide SpawnAgentOptions and TaskSpawnRequest types", () => {
+    // Compile-time guard against TS2769 when callers hold optional actionContext.
+    const callSpawn = (o: Parameters<typeof spawnAgent>[1]) => spawnAgent(db, o);
+    const callTask = (r: Parameters<typeof spawnForTask>[1]) => spawnForTask(db, r);
+    expect(typeof callSpawn).toBe("function");
+    expect(typeof callTask).toBe("function");
   });
 
   it("a recovery reconciles an accepted msgId before it compares the implicit brief", async () => {

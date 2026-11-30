@@ -83,7 +83,7 @@ const gateFiles = (): string[] => {
   return existsSync(d) ? readdirSync(d) : [];
 };
 const channels = (host = "dev") => listHostChannels(db, host);
-const spawnGate = (over: Partial<Parameters<typeof spawnAgent>[1]> = {}) =>
+const spawnGate = (over: Partial<Omit<Parameters<typeof spawnAgent>[1], "actionContext">> = {}) =>
   spawnAgent(db, {
     name: "gate-1",
     workstream: "auth",

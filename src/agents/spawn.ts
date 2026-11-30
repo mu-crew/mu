@@ -452,6 +452,10 @@ export function spawnAgent(
   db: Db,
   opts: SpawnAgentOptions & { actionContext?: undefined },
 ): Promise<SpawnedAgent>;
+export function spawnAgent(
+  db: Db,
+  opts: SpawnAgentOptions,
+): Promise<SpawnedAgent | TaggedSpawnResult>;
 export async function spawnAgent(
   db: Db,
   opts: SpawnAgentOptions,

@@ -335,6 +335,10 @@ export function spawnForTask(
   db: Db,
   req: TaskSpawnRequest & { spawn: { actionContext?: undefined } },
 ): Promise<TaskSpawnOutcome>;
+export function spawnForTask(
+  db: Db,
+  req: TaskSpawnRequest,
+): Promise<TaskSpawnOutcome | TaggedSpawnOutcome>;
 export async function spawnForTask(
   db: Db,
   req: TaskSpawnRequest,

@@ -281,7 +281,7 @@ const filled = (): string =>
     },
   );
 
-const spawn = (over: Partial<Parameters<typeof spawnAgent>[1]> = {}) =>
+const spawn = (over: Partial<Omit<Parameters<typeof spawnAgent>[1], "actionContext">> = {}) =>
   spawnAgent(db, { name: "worker-1", workstream: "auth", host: "dev", ...over });
 
 describe("refusals before any effect", () => {

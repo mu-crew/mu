@@ -228,7 +228,13 @@ async function serveExtension(
   await new Promise<void>((r) => server.listen(path, () => r()));
 }
 
-const req = (over: Partial<Parameters<typeof spawnForTask>[1]> = {}) => ({
+const req = (
+  over: Partial<
+    Omit<Parameters<typeof spawnForTask>[1], "spawn"> & {
+      spawn?: Omit<Parameters<typeof spawnForTask>[1]["spawn"], "actionContext">;
+    }
+  > = {},
+) => ({
   task: "t1",
   text: "do the thing",
   spawn: { name: "worker-1", workstream: "auth" },

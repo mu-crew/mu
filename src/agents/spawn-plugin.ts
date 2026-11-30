@@ -241,6 +241,7 @@ export async function spawnPluginAgent(
   let cwd = opts.cwd ?? host.record?.repo ?? host.profile?.repo ?? ".";
   let paneId: string | undefined;
   let paneBorn: string | undefined;
+  let viewAsked = false;
   let owned: number | undefined;
   /** An at-start spawn's placeholder, once `firstTurn.begin` runs on it. */
   let begun: AgentRow | undefined;
@@ -423,6 +424,9 @@ export async function spawnPluginAgent(
         onTagFailure: (w) => {
           tagWarning = w;
         },
+        onCreating: () => {
+          viewAsked = true;
+        },
         cli,
         command,
         commandSource,
@@ -515,7 +519,7 @@ export async function spawnPluginAgent(
         undefined,
         carrier,
         paneBorn,
-        err instanceof TmuxPaneBirthError,
+        err instanceof TmuxPaneBirthError || (viewAsked && paneId === undefined),
         opts.actionContext,
       );
       gone =
@@ -591,6 +595,7 @@ interface ViewOf {
   wire?: WireRef;
   /** The view's crew tags failed to set (the pane lives on untagged): the warning line. */
   onTagFailure?: (warning: string) => void;
+  onCreating?: () => void;
 }
 
 /**
@@ -644,6 +649,7 @@ async function openView(
           "@mu_role": "worker",
         },
         ...(v.onTagFailure !== undefined ? { onTagFailure: v.onTagFailure } : {}),
+        ...(v.onCreating !== undefined ? { onCreating: v.onCreating } : {}),
         ...(view.cwd !== undefined ? { cwd: view.cwd } : {}),
         env: view.env,
         onPaneCreated: (pid, identity) => {
