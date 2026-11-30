@@ -13,7 +13,21 @@ Older releases, one file per major: [5](docs/history/CHANGELOG-5.md),
 
 ## [Unreleased]
 
+## [7.0.0] — 2026-11-30
+
+**Breaking: schema 15, capture revision 10, sync segment v3.** Upgrade every reader and writer together (stop writers, flush v2, back up the DB and segments, upgrade, verify `mu doctor`, then resume sync). A v2-only reader stops at the first v3 line; a mixed fleet is a cutover condition, not a steady state.
+
 ### Added
+
+- **Typed decision sets (#14).** `mu decision record|show|list|capabilities` store a Goal's join decision as an immutable, content-addressed `DecisionSet` (`kept ∪ dropped ∪ deferred = candidates`, sorted `parents` DAG, per-candidate reasons, nonblank rationale). Concurrent heads and missing or below-horizon parents read as a reconcilable `conflict`, never a wedged state; a revision naming every head reconciles them. `--import-legacy` imports an ordered chain atomically against a Goal-note snapshot token (`readGoalNoteSnapshot`, `readNoteOpRefs`). `mu decision capabilities` probes read-only, never migrates, and reports `typedRecords` only for supported stamps.
+- **Typed landing receipts (#14).** `mu landing record|list` record a unit's landing as an immutable receipt pinned to the unit's folded completion, the target ref's OID and full 40-char source/base/landed OIDs, verified with strict write-time Git (`--no-replace-objects`, `GIT_*` scrubbed). `mode` is `ancestor` or `attested`.
+- **Typed action context and a local action journal (#13).** `mu delegates register`, `mu agent spawn` (taskless or `--task`) and `mu task note` take `--action-id <uuid> --initiator <principal> [--on-behalf-of <user>] [--action-origin <ref>]`. The context is stored on `ops.action_context` and synced; the machine-local `action_receipts` journal makes a same-id retry replay its result (`done`), re-run only a proved-unsent failure, and freeze an uncertain one (`unknown`) instead of duplicating a pane or a send. Spawns journal their creation boundary before the mux is asked, under a PID-fenced lock on the canonical DB path. The SDK's `spawnAgent`, `spawnForTask`, `registerDelegateCall` and `addNote` take the same `actionContext` and return `{ actionReceipt, replayed }`.
+- **Delegate state changes move `latestSeq` (#18).** `queued→refused`, `refused→queued` and `starting→running` now record a machine-local `delegate-state` op, so snapshot readers see them.
+- **`task.claim` names the claimant's workstream (#20)** in its op payload (`agent_workstream`).
+
+### Changed
+
+- **Sync segment v3.** Lines carry `actionContext`; the reader accepts v2 and v3 lines in the same file. One op-identity comparator runs on every existing `(machine_id, hlc)` across ingest, repair and `sync --from`; a conflicting line is a defect (`OpConflictError`) and the good prefix commits. Typed records project idempotently on ingest and rebuild and are validated by their canonical content hash; `mu rebuild` reports a lost local action journal.
 
 - `MuxBackend.paneProgram()` exposes the winning OSC 7501 record on vtmux and Rex: state, blocked kind, decoded message and report time. mu returns the full message and accepts vtmux timestamps in seconds or milliseconds. `paneStatus()` keeps its existing classification and backend precedence through this reader.
 - `hook_acks`, a machine-local table (additive at schema 14, no bump): the time of the `error` record a retry answered and the settled turns then, per pane and mux identity.
