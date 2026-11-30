@@ -10,8 +10,7 @@
 // login shell (`$SHELL -ilc`, as the ssh starter runs it), a lease job's bare
 // `sh -c`. In the same exec it reads each hook harness's own config file (D6
 // `hookConfig`, moved by `CLAUDE_CONFIG_DIR` or `CODEX_HOME` when that shell
-// sets them) for murmur's `murmur hook <harness>` entries and mu's
-// `mu hook stop <harness>` entry (D7, D13). The result and its probe time go
+// sets them) for mu's `mu hook stop` / `mu hook record` entries (D7, D13). The result and its probe time go
 // in `host_profiles.capabilities` (JSON, machine-local).
 //
 // A spawn is refused (HostHarnessMissingError) only when a probe is recorded,
@@ -36,7 +35,7 @@ import { shellQuote } from "./shell-quote.js";
 export interface HarnessProbe {
   /** The launcher as the profile's shell resolved it (`command -v`); null: not found. */
   command: string | null;
-  /** murmur's `murmur hook <harness>` entries in the harness's own config; null: pi (its extension is its own step). */
+  /** Legacy field kept for stored capability JSON compatibility; always null for new probes. */
   murmurHooks: boolean | null;
   /** mu's Stop or record-only entry; null for pi, which has its settle nudge. */
   muHooks: boolean | null;
@@ -175,15 +174,13 @@ export function harnessProbeScript(): string {
       continue;
     }
     const file = shellConfigPath(h, cfg);
-    lines.push(
-      `m=0; grep -Eq ${shellQuote(commandRe("murmur hook", h))} ${file} 2>/dev/null && m=1`,
-    );
+    const verb = h === "muse" ? "record" : "stop";
     lines.push(
       h === "cursor-agent"
         ? `u=0; awk ${shellQuote(CURSOR_MU_HOOKS)} ${file} 2>/dev/null && u=1`
-        : `u=0; grep -Eq ${shellQuote(`(^|[^A-Za-z0-9_.-])${commandRe("mu hook (stop|record)", h)}`)} ${file} 2>/dev/null && u=1`,
+        : `u=0; grep -Eq ${shellQuote(`(^|[^A-Za-z0-9_.-])${commandRe(`mu hook ${verb}`, h)}`)} ${file} 2>/dev/null && u=1`,
     );
-    lines.push(`printf '${MARK} %s %s %s %s\\n' ${shellQuote(h)} "$m" "$u" "$p"`);
+    lines.push(`printf '${MARK} %s - %s %s\\n' ${shellQuote(h)} "$u" "$p"`);
     // Only where codex runs: a host without it has no trust to report.
     if (h === "codex") lines.push('if [ -n "$p" ]; then', ...CODEX_TRUST_LINES, "fi");
   }
@@ -261,10 +258,9 @@ export function noHarnessDetail(caps: HostCapabilities | undefined): string {
 }
 
 /**
- * The `hooks` step: every hook harness the host has needs murmur's entries in
- * its own config, or its worker reports no state (a spawn ends `unknown`).
- * mu's Stop hook entry is advice only: it never acts for a remote worker (D7),
- * only for an orchestrator started on that host.
+ * The `hooks` step: every hook harness the host has needs mu's Stop / record
+ * entry in its own config (installed by `mu init` on the host), or remote
+ * workers record no turn facts.
  */
 export function hooksStep(caps: HostCapabilities): { step: HostCheckStep; warnings: string[] } {
   const hookHarnesses = advertised(caps).filter((h) => h !== "pi");
@@ -279,23 +275,17 @@ export function hooksStep(caps: HostCapabilities): { step: HostCheckStep; warnin
   for (const h of hookHarnesses) {
     const p = caps.harnesses[h];
     const cfg = hookConfigLabel(h);
-    if (p.murmurHooks !== true) missing.push(`${h}: no \`murmur hook ${h}\` entry in ${cfg}`);
-    else if (p.trustedHashes === 0) {
-      warnings.push(
-        `${h}: its config.toml records no trusted hook (no \`trusted_hash\` under [hooks.state]), so codex likely skips murmur's hooks: a worker would sit at a "Hooks need review" dialog and report no state. Fix: on the host run \`codex\` once in a terminal and trust them at its review (or with /hooks). mu cannot check each hook's trust, only that some exists`,
+    const verb = h === "muse" ? "record" : "stop";
+    if (p.muHooks !== true) {
+      missing.push(
+        h === "cursor-agent"
+          ? `${h}: missing a mu Stop or afterAgentResponse entry in ${cfg}`
+          : `${h}: no \`mu hook ${verb} ${h}\` entry in ${cfg}`,
       );
-    }
-    if (p.muHooks === false && h === "cursor-agent") {
+    } else if (p.trustedHashes === 0) {
       warnings.push(
-        `${h}: missing a mu Stop or afterAgentResponse entry in ${cfg}; run mu init on the host`,
+        `${h}: its config.toml records no trusted hook (no \`trusted_hash\` under [hooks.state]), so codex likely skips mu's Stop hook: a worker would sit at a "Hooks need review" dialog and record no turns. Fix: on the host run \`codex\` once in a terminal and trust them at its review (or with /hooks). mu cannot check each hook's trust, only that some exists`,
       );
-    } else if (p.muHooks === false) {
-      const verb = h === "muse" ? "record" : "stop";
-      const detail =
-        h === "muse"
-          ? "its Stop records no turn facts; run mu init on the host"
-          : "an orchestrator started on this host gets no keep-driving (a remote worker never uses it; run mu init on the host)";
-      warnings.push(`${h}: no \`mu hook ${verb} ${h}\` entry in ${cfg}: ${detail}`);
     }
   }
   const step: HostCheckStep =
@@ -303,12 +293,14 @@ export function hooksStep(caps: HostCapabilities): { step: HostCheckStep; warnin
       ? {
           step: "hooks",
           ok: true,
-          detail: hookHarnesses.map((h) => `${h}: murmur hook ${h}`).join("; "),
+          detail: hookHarnesses
+            .map((h) => `${h}: mu hook ${h === "muse" ? "record" : "stop"} ${h}`)
+            .join("; "),
         }
       : {
           step: "hooks",
           ok: false,
-          detail: `${missing.join("; ")} (its workers would report no state: run murmur init on the host)`,
+          detail: `${missing.join("; ")} (its workers would record no turns: run mu init on the host)`,
         };
   return { step, warnings };
 }

@@ -627,7 +627,7 @@ export function wireHostCommands(program: Command): void {
   host
     .command("check <name>")
     .description(
-      "Run the profile's --exec under one channel: host answers, repo is git, harnesses and murmur hooks (recorded), pi and `pi list` if pi is there; lease templates expanded, not run. --agent probes its socket and job. Exit 5 on failure.",
+      "Run the profile's --exec under one channel: host answers, repo is git, harnesses and mu hooks (recorded), pi and `pi list` if pi is there; lease templates expanded, not run. --agent probes its socket and job. Exit 5 on failure.",
     )
     .option("--agent <name>", "also probe this agent's control socket (the forward rides its pane)")
     .option("--root <path>", "the remote repo the repo step checks (default: the profile's)")

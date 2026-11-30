@@ -412,21 +412,6 @@ export type SpawnedAgent = AgentRow & {
 
 export { speaksMuCtl };
 
-/** The env var that asks for the pi fallback (spec D15). murmur's pi extension reads the same one. */
-export const PI_CHANNEL_ENV = "MU_PI_CHANNEL";
-
-/**
- * True when the caller asks for the pi fallback (spec D15): `MU_PI_CHANNEL=hooks`
- * spawns a local pi on tmux on the `hooks` channel, for a pi build that breaks
- * murmur's store or a native module. Only `hooks` selects it, exactly as
- * murmur's pi extension reads the variable, so the two never disagree; unset
- * or any other value, pi stays on ctl. Read at spawn only: every verb after
- * reads the agents row.
- */
-export function piHooksRequested(env: NodeJS.ProcessEnv = process.env): boolean {
-  return env[PI_CHANNEL_ENV] === "hooks";
-}
-
 /**
  * Spawn a new agent in its tmux pane and register it in the DB.
  *
@@ -846,26 +831,6 @@ async function spawnPreparedAgent(
           remoteKey !== undefined && remoteChannelOf(mux, cli, command).hooks
             ? remoteKey
             : undefined;
-        // The pi fallback (spec D15): a local pi on tmux, asked for with MU_PI_CHANNEL=hooks,
-        // is on `hooks`. Its pane gets the variable too, so murmur's pi extension writes
-        // inbox events and never opens its store. mu's extension still serves ctl (the
-        // handshake below, delegates, doctor). A remote pi, a pi on Rex, and a
-        // gate stay as they were: murmur's walk places events only under a tmux server.
-        const piHooks =
-          !profile &&
-          muleProfile === undefined &&
-          gateToken === undefined &&
-          mux.anchorsPanes &&
-          mux.pasteToPane !== undefined &&
-          speaksMuCtl(cli, command) &&
-          piHooksRequested();
-        // Every other local pi pins it empty: a tmux server a fallback spawn started holds
-        // `hooks` in its global env, and a pane would inherit it, putting murmur's extension
-        // in store-free mode under a row that says ctl. murmur takes only `hooks`.
-        if (piHooks) paneEnv[PI_CHANNEL_ENV] = "hooks";
-        else if (!profile && gateToken === undefined && speaksMuCtl(cli, command)) {
-          paneEnv[PI_CHANNEL_ENV] = "";
-        }
         let localLaunch = launch;
         if (muleProfile !== undefined) {
           if (staged === undefined) throw new Error("mule workspace was not staged");
@@ -908,7 +873,6 @@ async function spawnPreparedAgent(
         const env =
           mux.name === "rex" && profile === undefined
             ? {
-                MU_PI_CHANNEL: "",
                 ...paneEnv,
                 MU_MUX: "rex",
                 MU_REX_SERVER: process.env.MU_REX_SERVER ?? "",
@@ -973,7 +937,6 @@ async function spawnPreparedAgent(
           // A hook harness on a backend that anchors and pastes (tmux) is on `hooks`:
           // locally, or remotely with its remote key (spec D11).
           hooks: (!profile || hooksKey !== undefined) && remoteChannelOf(mux, cli, command).hooks,
-          piHooks,
           ...(hooksKey !== undefined ? { remoteKey: hooksKey } : {}),
           // Pane ids restart per tmux server: the row owns this pane only on this one.
           ...(paneIdentity !== undefined ? { paneIdentity } : {}),
@@ -1337,8 +1300,6 @@ export function finalizeAgentRow(
     reservation: string | undefined;
     /** The pane runs a hook harness (claude, codex, cursor-agent, muse) on tmux, locally or remotely. */
     hooks: boolean;
-    /** The pane runs pi on the `hooks` fallback (spec D15): local, on tmux, `MU_PI_CHANNEL=hooks`. */
-    piHooks: boolean;
     /** A remote hook harness worker's key on its node (spec D11). */
     remoteKey?: string;
     /** The tmux server the pane runs on, recorded on the row (`agents.pane_identity`). */
@@ -1356,13 +1317,11 @@ export function finalizeAgentRow(
     args.channel ??
     (gateToken !== undefined
       ? "mux"
-      : args.piHooks
-        ? "hooks"
-        : speaksMuCtl(cli, command)
-          ? "ctl"
-          : args.hooks
-            ? "hooks"
-            : "mux");
+      : speaksMuCtl(cli, command)
+        ? "ctl"
+        : args.hooks
+          ? "hooks"
+          : "mux");
   const placeholder = staged?.incarnation ?? args.placeholder;
   if (placeholder === undefined) {
     const row: InsertAgentInput = {

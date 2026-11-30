@@ -42,8 +42,7 @@ const PINNED: Readonly<Record<string, number>> = {
   // 3. The Stop hook, and CLOSE blocks from a hooks agent's `turn_stopped` text whatever its cli.
   'src/close-block.ts#applyInTxn !== "hooks"': 1,
   'src/hook-stop.ts#applyStopClose !== "hooks"': 1,
-  // 4. The pi fallback (`MU_PI_CHANNEL=hooks`), and pi's harness read from its channel.
-  'src/agents/spawn.ts#piHooksRequested === "hooks"': 1,
+  // 4. pi's harness read from its channel.
   'src/agent-output.ts#harnessOf === "ctl"': 1,
   'src/agent-output.ts#harnessOf === "hooks"': 1,
   // 5. ctl-only `mu agent wait --after-runs` and `--inc`.

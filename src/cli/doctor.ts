@@ -25,6 +25,7 @@ import {
   ctlSocketsDoctorCheck,
   type DoctorCheck,
   extensionLive,
+  hooksOscDoctorCheck,
   leaseJobHintLine,
   leaseJobHints,
   muleProfileMigrations,
@@ -376,10 +377,14 @@ export async function cmdDoctor(
   // ─ mu's own Stop hook entries (spec D13: each tool's doctor checks its
   // own), read through `mu init`'s matcher. Warn rows only.
   console.log(pc.bold("\nhooks"));
+  const oscCheck = hooksOscDoctorCheck(muxHealth);
+  console.log(
+    `  ${oscCheck.name.padEnd(16)} : ${oscCheck.status === "ok" ? pc.green("ok") : pc.yellow("WARN")} ${pc.dim(oscCheck.detail)}`,
+  );
   const hooks = checkMuHooks(initHome());
   if (hooks.length === 0) {
     console.log(
-      `  ${"mu hook stop".padEnd(16)} : ${pc.green("ok")} ${pc.dim("no claude, codex or cursor-agent config here")}`,
+      `  ${"mu hook stop".padEnd(16)} : ${pc.green("ok")} ${pc.dim("no claude, codex, cursor-agent or muse config here")}`,
     );
   } else if (printHazards(hooks)) {
     sawHazard = true;

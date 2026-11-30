@@ -121,7 +121,7 @@ describe("mu doctor: the hooks section", () => {
       const human = await runCli(["doctor"], join(tmp, "mu.db"));
       expect(human.exitCode ?? 0).toBe(0);
       expect(plain(human.stdout)).toMatch(
-        /\nhooks\n\s+claude\s+: WARN missing: no `mu hook stop claude/,
+        /\nhooks\n\s+osc 7501\s+: (?:ok|WARN) .*\n\s+claude\s+: WARN missing: no `mu hook stop claude/,
       );
       const j = await runCliJson(["doctor", "--json"], join(tmp, "mu.db"));
       expect(j.data.hooks).toEqual([expect.objectContaining({ name: "claude", severity: "warn" })]);
@@ -132,7 +132,7 @@ describe("mu doctor: the hooks section", () => {
     await withEnv("MU_INIT_HOME", home, async () => {
       const human = await runCli(["doctor"], join(tmp, "mu.db"));
       expect(plain(human.stdout)).toMatch(
-        /\nhooks\n\s+mu hook stop\s+: ok no claude, codex or cursor-agent config here/,
+        /\nhooks\n\s+osc 7501\s+: (?:ok|WARN) .*\n\s+mu hook stop\s+: ok no claude, codex, cursor-agent or muse config here/,
       );
     });
   });

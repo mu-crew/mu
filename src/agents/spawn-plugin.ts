@@ -663,7 +663,6 @@ async function openView(
         gateToken: undefined,
         reservation: v.token,
         hooks: v.builtIn?.hooks === true,
-        piHooks: false,
         ...(paneIdentity !== undefined ? { paneIdentity } : {}),
         channel: v.channel,
         ...(v.builtIn === undefined ? { channelPlugin: kind.plugin } : {}),

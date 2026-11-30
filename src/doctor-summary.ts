@@ -112,7 +112,7 @@ export function murmurDoctorCheck(
       ? {
           name: "murmur",
           status: "ok",
-          detail: "agent state from vtmux (OSC 7501); murmur hooks not needed",
+          detail: "agent state from vtmux (OSC 7501)",
         }
       : {
           name: "murmur",
@@ -151,6 +151,41 @@ export function murmurDoctorCheck(
     name: "murmur",
     status: "ok",
     detail: version === null ? "agent state from murmur" : `agent state from murmur ${version}`,
+  };
+}
+
+/**
+ * OSC 7501 prerequisite check for the `hooks` channel (spec Unit 6): Rex and vtmux
+ * (>= 3.8-rc3 with `vtmux-program-status on`) carry OSC 7501; stock tmux does not.
+ */
+export function hooksOscDoctorCheck(
+  health: { name: string; vtmux?: { version: string; programStatus: boolean } } | undefined,
+): DoctorCheck {
+  if (health === undefined) {
+    return { name: "osc 7501", status: "warn", detail: "no multiplexer detected" };
+  }
+  if (health.name === "rex") {
+    return { name: "osc 7501", status: "ok", detail: "Rex program_status" };
+  }
+  if (health.vtmux !== undefined) {
+    return health.vtmux.programStatus
+      ? {
+          name: "osc 7501",
+          status: "ok",
+          detail: `vtmux ${health.vtmux.version} (vtmux-program-status on)`,
+        }
+      : {
+          name: "osc 7501",
+          status: "warn",
+          detail:
+            "vtmux-program-status is off: hooks channel needs `set -g vtmux-program-status on`",
+        };
+  }
+  return {
+    name: "osc 7501",
+    status: "warn",
+    detail:
+      "stock tmux lacks OSC 7501: hooks channel requires vtmux (>= 3.8-rc3, vtmux-program-status on) or Rex",
   };
 }
 

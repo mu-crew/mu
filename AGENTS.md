@@ -200,8 +200,7 @@ Call sites use `await activeMux()` and never name a backend.
 Run tmux only through `tmux(args)` and Rex only through `rex(args)`. A send goes through the
 channel the agent's row recorded at spawn (`src/channels/`). pi agents are
 driven through the control socket (`ctl`), not the multiplexer. A hook
-harness on tmux (claude, codex, cursor-agent, muse, and pi on its
-`MU_PI_CHANNEL=hooks` fallback) is on `hooks`: mu presses the harness's
+harness on vtmux (claude, codex, cursor-agent, muse) is on `hooks`: mu presses the harness's
 clear-input key, pastes once (`pasteToPane`), and counts a local send
 confirmed when the harness's `run_count` in murmur's pane inbox rises; an
 unconfirmed one reports `unknown` and is never resent. A `--host` worker's

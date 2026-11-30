@@ -50,14 +50,14 @@ or older? Read [How to upgrade mu](docs/guide/upgrade.md) before you install.
 ```bash
 npm i -g @mu-crew/mu
 pi install npm:@mu-crew/mu   # pi: extension (control socket, mu_delegate), the mu skill, recipe prompts
-npm i -g @mu-crew/murmur@2 && murmur init   # optional, murmur 2.x only: hook entries for Claude Code, Codex, cursor-agent, Muse Code (3.x writes none)
-mu init                      # Claude Code, Codex, cursor-agent: mu's Stop hook entry, skill (prompt skills: not Codex)
+mu init                      # Claude Code, Codex, cursor-agent, Muse Code: mu's Stop/record hook entry, skill (prompt skills: not Codex)
 mu doctor
 ```
 
-Install only what your harnesses need: the pi package for pi, `mu init` for
-the others, plus (for hook-confirmed sends) `murmur init` from
-[murmur](https://github.com/mu-crew/murmur) 2.x (`@mu-crew/murmur@2`).
+Install only what your harnesses need: the pi package for pi, and `mu init`
+for Claude Code, Codex, cursor-agent and Muse Code (on vtmux ≥ 3.8-rc3 with
+`vtmux-program-status on` or Rex for OSC 7501 pane state; murmur 2.x hooks
+are no longer used).
 Each `init` touches only entries it wrote. Read
 [Run mu with other agent CLIs](docs/guide/other-agent-clis.md) before the
 first non-pi crew: it covers each harness's setup, pinning which `mu` it runs,

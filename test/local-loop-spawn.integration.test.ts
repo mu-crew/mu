@@ -237,7 +237,6 @@ it("starts local pi on ctl after preparing a remote tree and collects its commit
       env: expect.objectContaining({
         MU_DB_PATH: db.name,
         MU_STATE_DIR: join(dir, "state"),
-        MU_PI_CHANNEL: "",
       }),
     }),
   );

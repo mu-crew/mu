@@ -159,8 +159,8 @@ describe("the harness probe in host check", () => {
     expect(caps).toMatchObject({
       shell: "sh",
       harnesses: {
-        claude: { command: join(bin, "claude"), murmurHooks: true, muHooks: true },
-        codex: { command: null, murmurHooks: false, muHooks: false },
+        claude: { command: join(bin, "claude"), murmurHooks: null, muHooks: true },
+        codex: { command: null, murmurHooks: null, muHooks: false },
         muse: { command: null, muHooks: false },
         pi: { command: null, murmurHooks: null, muHooks: null },
       },
@@ -169,19 +169,18 @@ describe("the harness probe in host check", () => {
     expect(r.capabilities).toEqual(caps);
   });
 
-  it("a hook harness without murmur's entries fails the hooks step; without mu's only warns", async () => {
+  it("a hook harness without mu's Stop/record entry fails the hooks step", async () => {
     shim("claude", "exit 0");
     shim("codex", "exit 0");
     config(".claude/settings.json", ["murmur hook claude"]);
-    config(".codex/hooks.json", ["murmur notify", "mu hook stop codex"]);
+    config(".codex/hooks.json", ["mu hook stop codex"]);
     const r = await checkHost(db, "dev");
     expect(r.ok).toBe(false);
     expect(stepOf(r, "hooks")).toMatchObject({ ok: false });
     expect(stepOf(r, "hooks")?.detail).toMatch(
-      /codex: no `murmur hook codex` entry in \$\{CODEX_HOME:-~\/\.codex\}\/hooks\.json/,
+      /claude: no `mu hook stop claude` entry in \$\{CLAUDE_CONFIG_DIR:-~\/\.claude\}\/settings\.json/,
     );
-    expect(stepOf(r, "hooks")?.detail).not.toContain("claude:");
-    expect(r.warnings).toEqual([expect.stringContaining("claude: no `mu hook stop claude` entry")]);
+    expect(stepOf(r, "hooks")?.detail).not.toContain("codex:");
   });
 
   it("codex with no hook trust recorded warns with a fix that runs on any codex; it never fails the step", async () => {
@@ -204,7 +203,7 @@ describe("the harness probe in host check", () => {
 
   it("any recorded trust is no warning, whatever its TOML quoting (review repro): mu does not judge per hook", async () => {
     shim("codex", "exit 0");
-    config(".codex/hooks.json", ["murmur hook codex"]);
+    config(".codex/hooks.json", ["mu hook stop codex"]);
     const codexHome = join(home, ".codex");
     for (const key of [
       `[hooks.state."${codexHome}/hooks.json:stop:0:0"]`,
@@ -260,16 +259,13 @@ describe("the harness probe in host check", () => {
     config(".config/muse/settings.json", ["murmur hook muse-x"]);
     const r = await checkHost(db, "dev");
     expect(stepOf(r, "hooks")).toMatchObject({ ok: false });
-    config(".config/muse/settings.json", [
-      "/opt/bin/murmur hook muse",
-      "mu hook record muse || true",
-    ]);
+    config(".config/muse/settings.json", ["mu hook record muse || true"]);
     const ok = await checkHost(db, "dev");
-    expect(stepOf(ok, "hooks")).toMatchObject({ ok: true, detail: "muse: murmur hook muse" });
+    expect(stepOf(ok, "hooks")).toMatchObject({ ok: true, detail: "muse: mu hook record muse" });
     expect(ok.warnings).toEqual([]);
     expect(hostCapabilities(getHost(db, "dev"))?.harnesses.muse).toEqual({
       command: join(bin, "muse"),
-      murmurHooks: true,
+      murmurHooks: null,
       muHooks: true,
     });
   });
@@ -378,16 +374,16 @@ describe("the probe's record", () => {
         }),
         "sh",
       );
-    config(".claude/settings.json", ["murmur hook claude"]);
-    config(".codex/hooks.json", ["murmur hook codex"]);
-    config("moved-codex/hooks.json", ["murmur hook codex", "mu hook stop codex"]);
+    config(".claude/settings.json", ["mu hook stop claude"]);
+    config(".codex/hooks.json", ["other-hook"]);
+    config("moved-codex/hooks.json", ["mu hook stop codex"]);
     const moved = probe({ CODEX_HOME: join(home, "moved-codex"), CLAUDE_CONFIG_DIR: "" });
     // an empty CLAUDE_CONFIG_DIR is unset: claude's stays under HOME
-    expect(moved?.harnesses.claude.murmurHooks).toBe(true);
-    expect(moved?.harnesses.codex).toMatchObject({ murmurHooks: true, muHooks: true });
+    expect(moved?.harnesses.claude.muHooks).toBe(true);
+    expect(moved?.harnesses.codex).toMatchObject({ muHooks: true });
     const elsewhere = probe({ CLAUDE_CONFIG_DIR: join(home, "nowhere") });
-    expect(elsewhere?.harnesses.claude.murmurHooks).toBe(false);
-    expect(elsewhere?.harnesses.codex).toMatchObject({ murmurHooks: true, muHooks: false });
+    expect(elsewhere?.harnesses.claude.muHooks).toBe(false);
+    expect(elsewhere?.harnesses.codex).toMatchObject({ muHooks: false });
   });
 
   it.each([

@@ -48,10 +48,8 @@ export function expectsCtl(
 }
 
 /**
- * True when a `hooks` row runs pi: the pi fallback (spec D15, `MU_PI_CHANNEL=hooks`
- * at spawn). Its mu extension still serves the control socket spawn named, but
- * only for the spawn handshake, delegates and doctor: every verb reaches it
- * through `hooks`, as its row says.
+ * True when a legacy `hooks` row runs pi (from older DBs before the pi-on-hooks
+ * fallback was retired). New spawns always put pi on `ctl`.
  */
 export function piOnHooks(agent: ChannelRef & { command?: string | null }): boolean {
   if (agent.channel !== "hooks" || agent.gateToken != null) return false;

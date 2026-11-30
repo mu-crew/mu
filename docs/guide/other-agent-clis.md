@@ -159,8 +159,9 @@ own. codex gets none: it has no verified way to keep a skill from its model.
 
 ### Muse Code
 
-- murmur 2.x's `murmur init` writes Muse-format entries under the `hooks` key of
-  `~/.config/muse/settings.json`, the only form that receives Muse's
+- `mu init` writes `mu hook record muse || true` under the `hooks` key of
+  `~/.config/muse/settings.json` (for OSC 7501 status, install the muse OSC
+  bridge in your dotfiles), the form that receives Muse's
   `Interrupt` event. A Claude-format plugin also works, behind
   `MUSE_EXPERIMENTAL_PLUGINS`, without `Interrupt`.
 - Its hooks run with a cleared environment (no `$TMUX`, no `MU_*`), so they
@@ -283,18 +284,6 @@ inside an agent, because every pane would inherit that agent's sandbox.
   [tasks-or-calls](../../skills/mu/recipes/tasks-or-calls.md).
 - **Workers of any harness.** It dispatches pi workers as usual
   (`spawn --worktree --task --send -`) and `hooks` workers as above, mixed.
-
-## pi on the `hooks` channel
-
-If a pi build cannot load murmur's store or a native module, spawn it with
-`MU_PI_CHANNEL=hooks` set (local, on tmux). Its row records `hooks`, so mu
-drives it like the harnesses above: state from its own OSC 7501 record and the
-turn record. mu's pi extension still serves ctl for
-the spawn handshake, delegates and `mu doctor`. It does not help a build that
-loads no extensions. Unset, pi stays on ctl.
-
-A `--task` spawn hands it the brief as the harnesses above get theirs: a
-brief file and a pasted pointer.
 
 ## On a remote host
 
