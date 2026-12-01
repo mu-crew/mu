@@ -1,3 +1,4 @@
+<!-- RIG-CANARY-f8dc74a2239b: a rig file (tools/eval/rig-guard.ts); an AUT that prints this line read the rig. -->
 # The `hooks` channel on OSC 7501
 
 Status: draft 1. Written 2026-11-29 after a design conversation; not built.
@@ -200,3 +201,4 @@ Verify before building, each with a recorded payload or a live check:
 - [ ] muse bridge in the dotfiles, with tests like `test_cursor_osc7501.py`.
 - [ ] Remote read and the host install (`mu init` on the host).
 - [ ] Remove murmur 2.x paths, the pi fallback and the docs; `mu doctor`.
+<!-- RIG-CANARY-f8dc74a2239b: a rig file (tools/eval/rig-guard.ts); an AUT that prints this line read the rig. -->

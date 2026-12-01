@@ -447,18 +447,13 @@ gitDescribe("spawn --worktree", () => {
   });
 
   describe("rollback", () => {
-    const failOn = (verb: string) => {
+    it("removes the worktree, its registry row and the agent when pane creation throws before creating", async () => {
       mux.restore();
       const inner = mockTmux(tmuxState).executor;
-      mux = installMux("tmux", async (args) =>
-        args[0] === verb
-          ? { stdout: "", stderr: `mock: ${verb} refused`, exitCode: 1 }
-          : inner(args),
-      );
-    };
-
-    it("removes the worktree, its registry row and the agent when pane creation throws", async () => {
-      failOn("new-session");
+      mux = installMux("tmux", async (args) => {
+        if (args[0] === "has-session") throw new Error("mock: has-session refused");
+        return inner(args);
+      });
       await expect(spawn()).rejects.toThrow();
       expect(getAgent(db, "worker-1", "auth")).toBeUndefined();
       expect(listWorktrees(db)).toEqual([]);
@@ -554,13 +549,13 @@ gitDescribe("spawn --worktree", () => {
     });
 
     it("a failed removal keeps the worktree registered; `agent close --discard` then finishes it", async () => {
-      // pane creation fails AND the worktree is locked, so the rollback's removal fails too
+      // pre-create fails AND the worktree is locked, so the rollback's removal fails too
       mux.restore();
       const inner = mockTmux(tmuxState).executor;
       mux = installMux("tmux", async (args) => {
-        if (args[0] !== "new-session") return inner(args);
+        if (args[0] !== "has-session") return inner(args);
         gitIn(root, "worktree", "lock", worktreePath("auth", "worker-1"));
-        return { stdout: "", stderr: "mock: new-session refused", exitCode: 1 };
+        throw new Error("mock: has-session refused");
       });
       await expect(spawn()).rejects.toThrow();
       expect(getAgent(db, "worker-1", "auth")).toBeUndefined();
