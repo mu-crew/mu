@@ -13,6 +13,8 @@ Older releases, one file per major: [5](docs/history/CHANGELOG-5.md),
 
 ## [Unreleased]
 
+## [7.0.1] — 2026-12-01
+
 ### Added
 
 - **`mule` support on `mu_delegate` and `mu delegates register`.** Pass `mule: "<profile>"` (and optional remote repo root via `cwd`) to run a delegate as a local `pi` with a managed remote worktree on a static mule profile. Refuses cleanly when no multiplexer is available instead of falling back to a local child `pi`.
