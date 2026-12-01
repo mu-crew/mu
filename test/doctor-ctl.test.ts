@@ -294,7 +294,11 @@ describe("ctl row", () => {
 
   it("skips non-pi agents (same rule as spawn's handshake)", async () => {
     const r = await ctlSocketsDoctorCheck([agent("c1", "claude")]);
-    expect(r.check).toEqual({ name: "ctl", status: "ok", detail: "no pi agents" });
+    expect(r.check).toEqual({
+      name: "ctl",
+      status: "ok",
+      detail: "no mu-managed pi agents (standalone pi sessions have no ctl socket)",
+    });
     expect(r.agents).toEqual([]);
   });
 

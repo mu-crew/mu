@@ -225,7 +225,7 @@ export function ctlExtensionDoctorCheck(reports: readonly AgentCtlReport[]): Doc
     return {
       name: "mu ext",
       status: "ok",
-      detail: `unknown: no pi agent running to ask (${INSTALL_ADVICE})`,
+      detail: `unknown: no mu-managed pi agent running to ask — standalone pi sessions are not probed (${INSTALL_ADVICE})`,
     };
   }
   return { name: "mu ext", status: "warn", detail: `no pi agent answered: ${INSTALL_ADVICE}` };
@@ -362,8 +362,13 @@ export async function ctlSocketsDoctorCheck(
     return `${who}: extension ${r.extVersion ?? "(unknown)"} older than installed ${installed ?? "mu"}`;
   };
   let check: DoctorCheck;
-  if (reports.length === 0) check = { name: "ctl", status: "ok", detail: "no pi agents" };
-  else if (bad.length === 0) {
+  if (reports.length === 0) {
+    check = {
+      name: "ctl",
+      status: "ok",
+      detail: "no mu-managed pi agents (standalone pi sessions have no ctl socket)",
+    };
+  } else if (bad.length === 0) {
     check = {
       name: "ctl",
       status: "ok",

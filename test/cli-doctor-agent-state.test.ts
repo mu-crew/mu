@@ -55,9 +55,9 @@ describe("mu doctor — agent state source", () => {
     const { stdout } = await runCli(["doctor"], dbPath);
     // biome-ignore lint/suspicious/noControlCharactersInRegex: strip ANSI colour
     const plain = stdout.replace(/\u001b\[[0-9;]*m/g, "");
-    expect(plain).toMatch(/mu ext\s*: ok unknown: no pi agent running to ask/);
+    expect(plain).toMatch(/mu ext\s*: ok unknown: no mu-managed pi agent running to ask/);
     expect(plain).not.toMatch(/mu skill/);
-    expect(plain).toMatch(/ctl\s*: ok no pi agents/);
+    expect(plain).toMatch(/ctl\s*: ok no mu-managed pi agents/);
   });
 
   it("reports environment.ctl.extension (unknown, ok) and no skill in --json", async () => {
