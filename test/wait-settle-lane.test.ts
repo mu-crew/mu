@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { type Db, openDb } from "../src/db.js";
+import { getDelegateCall } from "../src/delegates.js";
 import { setWaitSleepForTests, type WaitResult, waitForEvents } from "../src/wait.js";
 import {
   cursorKey,
@@ -22,7 +23,7 @@ import { WaitNothingError } from "../src/wait-types.js";
 import { ensureWorkstream } from "../src/workstream.js";
 import { withEnv } from "./_env.js";
 import { runCliWire } from "./_runCli.js";
-import { answer, mkDelegate } from "./_wait-fixtures.js";
+import { answer, delegateRef, mkDelegate, taskRef } from "./_wait-fixtures.js";
 
 let dir: string;
 let dbPath: string;
@@ -134,6 +135,46 @@ describe("the settle lane: each lane sees every delegate answer once", () => {
     // The model's bash `mu wait` (PI_SESSION_ID inherited), then the turn's settle: both get it.
     expect(fired(await wait(undefined))).toMatchObject({ kind: "delegate", ref: `delegate:${c}` });
     expect(fired(await wait("1"))).toMatchObject({ kind: "delegate", ref: `delegate:${c}` });
+  });
+
+  it("explicit shell wait on delegate:<id> marks the settle lane too (no re-delivery on turn end)", async () => {
+    const c = mkDelegate(db, CALLER);
+    answer(db, c);
+    const r = await waitForEvents(db, [delegateRef(c)], {
+      ...shell,
+      mode: "all",
+      eventScope: "targets",
+    });
+    expect(r.event.kind).toBe("delegate");
+    expect(owedTo(c)).toEqual([]);
+    expect(await delegates(settle)).toEqual([]);
+  });
+
+  it("explicit shell wait on a delegate's task:<ws>/<task> marks the settle lane too", async () => {
+    const c = mkDelegate(db, CALLER);
+    answer(db, c);
+    const row = getDelegateCall(db, c);
+    if (row === undefined) throw new Error("missing delegate call");
+    const r = await waitForEvents(db, [taskRef(row.task, row.workstream)], {
+      ...shell,
+      mode: "all",
+      eventScope: "targets",
+    });
+    expect(r.event.kind).toBe("closed");
+    expect(owedTo(c)).toEqual([]);
+    expect(await delegates(settle)).toEqual([]);
+  });
+
+  it("explicit shell wait with --wave marks the settle lane for the wave's delegates", async () => {
+    const c1 = mkDelegate(db, CALLER, { wave: "r1" });
+    const c2 = mkDelegate(db, CALLER, { wave: "r1" });
+    answer(db, c1);
+    answer(db, c2);
+    const r = await waitForEvents(db, [], { ...shell, mode: "all", wave: { name: "r1" } });
+    expect(r.event.kind).toBe("delegate");
+    expect(owedTo(c1)).toEqual([]);
+    expect(owedTo(c2)).toEqual([]);
+    expect(await delegates(settle)).toEqual([]);
   });
 });
 

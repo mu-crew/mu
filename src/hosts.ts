@@ -1404,6 +1404,10 @@ export async function checkHost(
           // A provider host has no profile to record the probe on: the report carries it.
           if (profile !== undefined) recordHostCapabilities(db, profile, capabilities);
           const hooks = hooksStep(capabilities);
+          if (profile?.plugin === "mule" && hooks.step.ok === false) {
+            hooks.step.ok = null;
+            hooks.step.detail = `${hooks.step.detail}; not needed for a remote workspace (--mule), only for --host spawns`;
+          }
           steps.push(hooks.step);
           warnings.push(...hooks.warnings);
         } else {

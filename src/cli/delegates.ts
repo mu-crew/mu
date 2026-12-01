@@ -165,6 +165,7 @@ export interface RegisterOpts extends WsOpt {
   model?: string;
   cwd?: string;
   workspace?: boolean;
+  mule?: string;
   timeout?: number;
   keep?: boolean;
   wave?: string;
@@ -206,6 +207,7 @@ export async function cmdDelegatesRegister(
     ...(opts.model !== undefined ? { model: opts.model } : {}),
     ...(opts.cwd !== undefined ? { cwd: opts.cwd } : {}),
     ...(opts.workspace === true ? { workspace: true } : {}),
+    ...(opts.mule !== undefined ? { mule: opts.mule } : {}),
     ...(opts.timeout !== undefined ? { timeoutS: opts.timeout } : {}),
     ...(opts.keep === true ? { keep: true } : {}),
   };
@@ -480,6 +482,7 @@ export function wireDelegatesCommands(program: Command): void {
     .option("--model <id>", "pi --model value")
     .option("--cwd <dir>", "start directory")
     .option("--workspace", "own git worktree")
+    .option("--mule <profile>", "run local pi with a remote worktree on this mule profile")
     .option("--timeout <seconds>", "seconds to wait for the answer", parsePositiveNumber)
     .option("--keep", "keep the pane after it finishes")
     .option("--wave <label>", "group this call with the others of one fan-out")

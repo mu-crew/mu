@@ -385,20 +385,19 @@ describe("mu wait --resume <id>: the stored handle", () => {
     expect(String((r.data as { resumeWhy: string }).resumeWhy)).toMatch(/nothing left/);
   });
 
-  it("the handle replays the stored wait as it was: any other flag or ref beside it is refused", async () => {
+  it("the handle replays the stored wait as it was: any other flag or ref beside it is refused, except --timeout", async () => {
     const first = await runCliJson(["wait", "task:a", "-w", "w", "--timeout", "0.05"], dbPath);
     const id = handleOf(first.data);
-    for (const extra of [
-      ["task:a"],
-      ["--all"],
-      ["--timeout", "5"],
-      ["--until-text", "x"],
-      ["--status", "OPEN"],
-    ]) {
+    for (const extra of [["task:a"], ["--all"], ["--until-text", "x"], ["--status", "OPEN"]]) {
       const r = await runCli(["wait", "--resume", id, ...extra], dbPath);
       expect(r.exitCode, extra.join(" ")).toBe(2);
       expect(JSON.parse(r.stdout).message).toMatch(/replays the stored wait/);
     }
+    // --timeout overrides the stored deadline without changing the refs or filters.
+    const extended = await runCliJson(["wait", "--resume", id, "--timeout", "0.02"], dbPath);
+    expect(extended.error).toBeUndefined();
+    expect((extended.data as { timedOut: boolean }).timedOut).toBe(true);
+    expect(stored((extended.data as { resume: string }).resume).spec.timeout).toBe(0.02);
     // -w is only a guard: it must name the stored scope.
     const wrong = await runCli(["wait", "--resume", id, "-w", "v"], dbPath);
     expect(wrong.exitCode).toBe(2);

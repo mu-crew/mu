@@ -78,6 +78,7 @@ export interface DelegateRequest {
   model?: string;
   cwd?: string;
   workspace?: boolean;
+  mule?: string;
   timeoutS?: number;
   keep?: boolean;
 }

@@ -93,10 +93,12 @@ import { DEFAULT_SUBSTATE, type TaskStatus } from "./tasks/status.js";
 import {
   type CursorToken,
   closedToken,
+  DELEGATE_TOKEN,
   isConsumed,
   logStallOnce,
   readCursors,
   recordCursors,
+  settleKey,
 } from "./wait-cursor.js";
 import {
   agentExists,
@@ -1350,9 +1352,41 @@ export async function waitForEvents(
           const mine = completed.filter((i) => ownerOfItem(i) === c);
           const tokens = delivered
             .filter((i) => i.token !== undefined && ownerOfItem(i) === c)
-            .flatMap((i) =>
-              i.token === undefined ? [] : [{ key: i.ckey ?? i.key, token: i.token }],
-            );
+            .flatMap((i) => {
+              if (i.token === undefined) return [];
+              const out: { key: string; token: CursorToken }[] = [
+                { key: i.ckey ?? i.key, token: i.token },
+              ];
+              // An explicit shell wait (`mu wait delegate:<id>`, `mu wait --wave <w>`, or
+              // `mu wait task:<ws>/<delegate-task>`) also marks the settle lane cursor so
+              // ending the turn does not re-deliver answers the caller explicitly awaited.
+              // Unnamed owned waits stay decoupled (mural r5 / fsj U4).
+              if (lane === "shell") {
+                if (i.ref.kind === "delegate" && (explicit.has(i.key) || opts.wave !== undefined)) {
+                  out.push({
+                    key: settleKey(i.ref.workstream, i.ref.id),
+                    token: DELEGATE_TOKEN,
+                  });
+                } else if (i.ref.kind === "task" && explicit.has(i.key) && isCompletion(i)) {
+                  const dc = db
+                    .prepare(
+                      `SELECT d.call_id FROM delegate_calls d
+                       JOIN tasks t ON t.id = d.task_id
+                       JOIN workstreams w ON w.id = t.workstream_id
+                       WHERE d.caller = ? AND w.name = ? AND t.local_id = ?
+                         AND d.state IN ('done', 'failed', 'cancelled')`,
+                    )
+                    .get(c, i.ref.workstream, i.ref.id) as { call_id: string } | undefined;
+                  if (dc !== undefined) {
+                    out.push({
+                      key: settleKey(i.ref.workstream, dc.call_id),
+                      token: DELEGATE_TOKEN,
+                    });
+                  }
+                }
+              }
+              return out;
+            });
           const b = begun.get(c);
           if (b !== undefined) {
             const ended = endWait(

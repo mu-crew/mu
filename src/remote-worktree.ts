@@ -475,16 +475,19 @@ export function setRemoteSettleForTests(seconds: number | null): void {
  * (it must see this very shell, else `fail unproven`). Reads /proc, else
  * `lsof`, else refuses. A holder is re-scanned once a second for up to
  * `settleSeconds`; one still there fails as `held <pid> [<etime> <args>]`
- * (from `ps`, when it answers). With `force` (the caller asserts nothing uses
- * the tree) neither refuses nor waits: each is printed as `MU_WARN unproven` /
- * `MU_WARN held <pid>` and the removal goes on. `proc` and `lsof` are test seams.
+ * (from `ps`, when it answers). Known long-lived session daemons that only
+ * inherit `cwd` with no open file under `$aside` (`conmon`, OpenSSH `ssh: ... [mux]`)
+ * emit `MU_DAEMON <pid>` as a warning instead of blocking close. With `force`
+ * (the caller asserts nothing uses the tree) neither refuses nor waits: each
+ * is printed as `MU_WARN unproven` / `MU_WARN held <pid>` and the removal goes
+ * on. `proc` and `lsof` are test seams.
  */
 function quiescenceLines(probe: { proc: string; lsof: string }, force = false): string[] {
   const proc = shellQuote(probe.proc);
   const lsof = shellQuote(probe.lsof);
-  // Prints "H<pid>" per holder and "S<pid>" per process whose cwd it could read.
-  const procAwk = `A="$aside" awk 'BEGIN{a=ENVIRON["A"]} { i=index($0," -> "); if (i==0) next; t=substr($0,i+4); n=split(substr($0,1,i-1),f," "); n=split(f[n],q,"/"); if (q[n]=="cwd") print "S" q[n-1]; h=(t==a || index(t,a "/")==1); if (h && q[n]=="cwd") print "H" q[n-1]; else if (h && q[n-1]=="fd") print "H" q[n-2] }'`;
-  const lsofAwk = `A="$aside" awk 'BEGIN{a=ENVIRON["A"]} /^p/{p=substr($0,2)} /^f/{f=substr($0,2)} /^n/{t=substr($0,2); if (f=="cwd") print "S" p; if (t==a || index(t,a "/")==1) print "H" p}'`;
+  // Prints "C<pid>" per cwd holder, "F<pid>" per open-fd holder, and "S<pid>" per readable cwd.
+  const procAwk = `A="$aside" awk 'BEGIN{a=ENVIRON["A"]} { i=index($0," -> "); if (i==0) next; t=substr($0,i+4); n=split(substr($0,1,i-1),f," "); n=split(f[n],q,"/"); if (q[n]=="cwd") print "S" q[n-1]; h=(t==a || index(t,a "/")==1); if (h && q[n]=="cwd") print "C" q[n-1]; else if (h && q[n-1]=="fd") print "F" q[n-2] }'`;
+  const lsofAwk = `A="$aside" awk 'BEGIN{a=ENVIRON["A"]} /^p/{p=substr($0,2)} /^f/{f=substr($0,2)} /^n/{t=substr($0,2); if (f=="cwd") print "S" p; if (t==a || index(t,a "/")==1) print (f=="cwd" ? "C" : "F") p}'`;
   const scan = [
     `scan=`,
     `if [ -d ${proc}/self ]; then scan=$(find ${proc}/[0-9]*/cwd ${proc}/[0-9]*/fd -maxdepth 1 -type l -exec ls -ld {} + 2>/dev/null | ${procAwk})`,
@@ -494,13 +497,21 @@ function quiescenceLines(probe: { proc: string; lsof: string }, force = false): 
   if (force)
     return [
       ...scan,
-      `printf '%s\\n' "$scan" | sed -n 's/^H//p' | sort -u | sed 's/^/MU_WARN held /'`,
+      `printf '%s\\n' "$scan" | sed -n 's/^[CF]//p' | sort -u | sed 's/^/MU_WARN held /'`,
     ];
   return [
+    `is_cwd_daemon() { case "$1" in conmon|conmon\\ *|*/conmon|*/conmon\\ *|"ssh: "*" [mux]") return 0;; *) return 1;; esac; }`,
     `tries=0`,
     `while :; do`,
     ...scan.map((l) => `  ${l}`),
-    `  held=$(printf '%s\\n' "$scan" | sed -n 's/^H//p' | head -n 1)`,
+    `  held=$(printf '%s\\n' "$scan" | sed -n 's/^F//p' | head -n 1)`,
+    `  daemons=`,
+    `  if [ -z "$held" ]; then`,
+    `    for p in $(printf '%s\\n' "$scan" | sed -n 's/^C//p' | sort -u); do`,
+    `      a=$(ps -o args= -p "$p" 2>/dev/null | head -n 1 | sed 's/^ *//')`,
+    `      if is_cwd_daemon "$a"; then daemons="$daemons $p"; else held="$p"; break; fi`,
+    `    done`,
+    `  fi`,
     `  [ -n "$held" ] && [ "$tries" -lt ${settleSeconds} ] || break`,
     `  tries=$((tries + 1)); sleep 1`,
     `done`,
@@ -508,6 +519,7 @@ function quiescenceLines(probe: { proc: string; lsof: string }, force = false): 
     `  info=$(ps -o etime= -o args= -p "$held" 2>/dev/null | head -n 1 | sed 's/^ *//')`,
     `  if [ -n "$info" ]; then fail held "$held" "$info"; else fail held "$held"; fi`,
     `fi`,
+    `for p in $daemons; do echo "MU_DAEMON $p"; done`,
   ];
 }
 
@@ -746,12 +758,14 @@ async function remoteClose(
       if (r === "removed") {
         const warnings = removed.out
           .split("\n")
-          .map((l) => /^MU_WARN (unproven|held (\d+))$/.exec(l.trim()))
+          .map((l) => /^(?:MU_WARN (unproven|held (\d+))|MU_DAEMON (\d+))$/.exec(l.trim()))
           .filter((m) => m !== null)
           .map((m) =>
-            m[2] === undefined
-              ? `host ${host} has neither /proc nor lsof to prove nothing is using ${path}; removed under --force`
-              : `process ${m[2]} on ${host} was still inside ${path}; removed under --force`,
+            m[3] !== undefined
+              ? `process ${m[3]} on ${host} (inherited-cwd daemon) was still inside ${path}; removed`
+              : m[2] === undefined
+                ? `host ${host} has neither /proc nor lsof to prove nothing is using ${path}; removed under --force`
+                : `process ${m[2]} on ${host} was still inside ${path}; removed under --force`,
           );
         const said = warnings.length > 0 ? { warnings } : {};
         const landing = remoteLanding(repo, base, head, branch);

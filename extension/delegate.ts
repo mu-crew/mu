@@ -533,8 +533,10 @@ export function registerDelegate(
       text,
       "--json",
     ];
-    // With a workspace, cwd names the git repo the worktree is made from.
-    if (req.workspace === true) args.push("--worktree", ...(req.cwd ? ["--root", req.cwd] : []));
+    // With mule or workspace, cwd names the repo the worktree is made from (--root).
+    if (req.mule) args.push("--mule", req.mule, ...(req.cwd ? ["--root", req.cwd] : []));
+    else if (req.workspace === true)
+      args.push("--worktree", ...(req.cwd ? ["--root", req.cwd] : []));
     else if (cwd) args.push("--cwd", cwd);
     const cli = req.cli ? req.cli : undefined;
     if (cli) args.push("--cli", cli);
@@ -618,7 +620,10 @@ export function registerDelegate(
     }
     const attach: unknown = out?.attach;
     // The worktree is the agent's cwd (`agents.cwd`).
-    const wsPath = req.workspace === true ? (row as { cwd?: unknown } | undefined)?.cwd : undefined;
+    const wsPath =
+      req.workspace === true || req.mule !== undefined
+        ? (row as { cwd?: unknown } | undefined)?.cwd
+        : undefined;
     return {
       name,
       // A pi just spawned has settled no run, so 0 is exact when an older
@@ -941,7 +946,7 @@ export function registerDelegate(
       // already `starting`, and a throw past it would strand it there.
       try {
         let cwd: string | undefined;
-        if (req.workspace !== true) {
+        if (req.workspace !== true && req.mule === undefined) {
           cwd = req.cwd ? req.cwd : (ctx?.cwd ?? process.cwd());
           if (!isDir(cwd))
             throw new SpawnFail(`mu_delegate: cwd ${cwd} is not a directory`, "unsent");
@@ -950,15 +955,20 @@ export function registerDelegate(
         if (closed) throw ended();
         spawned = await spawn(call, req.text, cwd, signal);
       } catch (e) {
-        // No mux: run it as a child process, unless shutdown ran during the probe.
-        if (e instanceof SpawnFail && e.kind === "nomux" && !closed) {
+        // No mux: run it as a child process, unless shutdown ran during the probe or mule was requested.
+        if (e instanceof SpawnFail && e.kind === "nomux" && !closed && req.mule === undefined) {
           freeSlot(); // startProcess counts it in inflight at once
           return startProcess(call);
         }
         const fail =
           e instanceof SpawnFail
             ? e.kind === "nomux"
-              ? ended()
+              ? req.mule !== undefined
+                ? new SpawnFail(
+                    `mu_delegate: mule (${req.mule}) requires a multiplexer (tmux or Rex)`,
+                    "refused",
+                  )
+                : ended()
               : e
             : new SpawnFail(errText(e), "unsent");
         await settleFailedStart(call, fail);
@@ -1193,6 +1203,11 @@ export function registerDelegate(
           description:
             "For tasks that edit files: its own git worktree branched from the current commit of the repo at cwd (default: yours). The result names the path; changes stay there until you merge them. This isolates repository edits only: the subagent runs as you, with your files, environment and network.",
         },
+        mule: {
+          type: "string",
+          description:
+            "Run local pi with a remote worktree on this static mule host profile (requires a multiplexer; implies a remote worktree). Use cwd to name a remote repo root instead of the profile's default. Lets review or verification delegates run builds and tests on the remote host.",
+        },
         cli: {
           type: "string",
           description:
@@ -1240,14 +1255,22 @@ export function registerDelegate(
         throw new Error(
           `mu_delegate: timeout must be a positive number of seconds (got ${JSON.stringify(t)})`,
         );
-      // With workspace, cwd is only what the caller named: the repo to branch.
+      let mule: string | undefined;
+      if (params.mule !== undefined) {
+        mule = typeof params.mule === "string" ? params.mule.trim() : "";
+        if (!mule)
+          throw new Error(
+            `mu_delegate: mule must be a non-empty host profile name (got ${JSON.stringify(params.mule)})`,
+          );
+      }
+      // With workspace or mule, cwd is only what the caller named (the repo to branch; remote with mule).
       const callCwd =
         typeof params.cwd === "string" && params.cwd
           ? params.cwd
-          : params.workspace !== true
+          : params.workspace !== true && mule === undefined
             ? (ctx?.cwd ?? process.cwd())
             : undefined;
-      if (callCwd !== undefined && !isDir(callCwd))
+      if (callCwd !== undefined && mule === undefined && !isDir(callCwd))
         throw new Error(`mu_delegate: cwd ${callCwd} is not a directory`);
       let model: string | undefined;
       if (params.model !== undefined && params.model !== "") {
@@ -1298,6 +1321,7 @@ export function registerDelegate(
           ...(model ? { model } : {}),
           ...(callCwd !== undefined ? { cwd: callCwd } : {}),
           ...(params.workspace === true ? { workspace: true } : {}),
+          ...(mule ? { mule } : {}),
           ...(typeof t === "number" ? { timeoutS: Math.ceil(t) } : {}),
           ...(params.keep === true ? { keep: true } : {}),
         },

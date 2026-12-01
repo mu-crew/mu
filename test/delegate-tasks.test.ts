@@ -116,13 +116,14 @@ describe("register", () => {
     expect(db.prepare("SELECT COUNT(*) AS c FROM delegate_calls").get()).toEqual({ c: 1 });
   });
 
-  it("keeps the spawn options durable (cli, model, cwd, workspace, timeout, keep)", () => {
+  it("keeps the spawn options durable (cli, model, cwd, workspace, mule, timeout, keep)", () => {
     const req = {
       text: "t",
       cli: "pi",
       model: "p/m:high",
       cwd: "/x",
       workspace: false,
+      mule: "linuxpc",
       timeoutS: 90,
       keep: true,
     };

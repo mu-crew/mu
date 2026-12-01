@@ -357,6 +357,22 @@ describe("agent close of a remote worktree row", () => {
     expect(forced).not.toContain("sleep");
   });
 
+  it("inherited-cwd daemon warnings (MU_DAEMON) are reported without blocking removal", async () => {
+    await remoteAgent({ name: "worker-1" });
+    answer(`MU_STATE clean ${BASE}`, "MU_DAEMON 8666\nMU_DAEMON 34875\nMU_RM removed");
+    const r = await close();
+    expect(r.worktree).toMatchObject({
+      action: "removed",
+      warnings: [
+        expect.stringContaining("process 8666 on dev (inherited-cwd daemon)"),
+        expect.stringContaining("process 34875 on dev (inherited-cwd daemon)"),
+      ],
+    });
+    const script = execCalls()[1];
+    expect(script).toContain("is_cwd_daemon()");
+    expect(script).toContain("MU_DAEMON");
+  });
+
   it("with no multiplexer to ask, the pane is never presumed dead: its channel stays and no exec runs", async () => {
     await remoteAgent();
     mux.restore();

@@ -132,6 +132,25 @@ describe("the harness probe in host check", () => {
     });
   });
 
+  it("a mule plugin profile with a remote harness missing hooks still passes: hooks are for --host spawns", async () => {
+    shim("cursor-agent", "exit 0");
+    const oldHome = process.env.HOME;
+    process.env.HOME = home;
+    try {
+      const f = fakePlugin(dir, { home, seams: linkSeam() }, "mule");
+      await registerFixturePlugin(db, f);
+      addHost(db, { name: "m", plugin: "mule", fetch: "true", repo: null, max_sessions: null });
+      const r = await checkHost(db, "m");
+      expect(r.ok).toBe(true);
+      expect(stepOf(r, "hooks")).toMatchObject({
+        ok: null,
+        detail: expect.stringContaining("not needed for a remote workspace (--mule)"),
+      });
+    } finally {
+      process.env.HOME = oldHome;
+    }
+  });
+
   it("a claude-only host passes: pi steps skipped, claude and its hooks found, the probe recorded", async () => {
     shim("claude", "exit 0");
     config(".claude/settings.json", ["murmur hook claude", "mu hook stop claude --timeout 600"]);

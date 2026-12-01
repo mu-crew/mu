@@ -97,6 +97,7 @@ export function delegatesVerb(db: Db, args: readonly string[], stdin?: string): 
             ...(flag(args, "--model") ? { model: flag(args, "--model") as string } : {}),
             ...(flag(args, "--cwd") ? { cwd: flag(args, "--cwd") as string } : {}),
             ...(args.includes("--workspace") ? { workspace: true } : {}),
+            ...(flag(args, "--mule") ? { mule: flag(args, "--mule") as string } : {}),
             ...(flag(args, "--timeout") ? { timeoutS: Number(flag(args, "--timeout")) } : {}),
             ...(args.includes("--keep") ? { keep: true } : {}),
           },

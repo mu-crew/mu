@@ -665,7 +665,6 @@ async function cmdWaitResume(
       ["--on-stall", o.onStall !== undefined],
       ["--wave", o.wave !== undefined],
       ["--blockers-of", o.blockersOf !== undefined],
-      ["--timeout", o.timeout !== undefined],
       ["--after-runs/--inc", o.afterRuns !== undefined || o.inc !== undefined],
       ["--as", o.as !== undefined],
     ] as const
@@ -686,7 +685,8 @@ async function cmdWaitResume(
       { showHelp: false },
     );
   }
-  await runWait(db, { ...stored.spec, verb: "mu wait --resume" }, sig, {
+  const spec = o.timeout !== undefined ? { ...stored.spec, timeout: o.timeout } : stored.spec;
+  await runWait(db, { ...spec, verb: "mu wait --resume" }, sig, {
     callers: stored.callers,
     text: o.text === true,
   });
@@ -763,7 +763,7 @@ export function wireWaitCommand(program: Command): void {
     )
     .option(
       "--resume <id>",
-      "continue the wait a result's `resume` handle names, with every stored condition (refs with their run baseline and pi incarnation, mode, filters, deadline, callers); only -w (matching the stored scope) and --text may be added",
+      "continue the wait a result's `resume` handle names, with every stored condition (refs with their run baseline and pi incarnation, mode, filters, deadline, callers); only --timeout, -w (matching the stored scope) and --text may be added",
     )
     .option(...WORKSTREAM_OPT)
     .option(...JSON_OPT)

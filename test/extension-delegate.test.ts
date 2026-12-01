@@ -341,6 +341,74 @@ describe("mu_delegate", () => {
     expect(mu.calls).toEqual([]);
   });
 
+  it("mule spawns with --mule <profile> (no --cwd, no --worktree) and reports the remote workspace", async () => {
+    const mu = fakeMu({ workspace: "/remote/wts/scratch/delegate-2" });
+    const p = fakePi();
+    registerDelegate(p.pi, mu.run);
+    const res = await tool(p).execute("t", { task: "x", mule: "linuxpc" });
+    const reg = mu.calls.find((c) => c[0] === "delegates" && c[1] === "register") ?? [];
+    expect(reg.slice(reg.indexOf("--mule"), reg.indexOf("--mule") + 2)).toEqual([
+      "--mule",
+      "linuxpc",
+    ]);
+    const spawn = mu.calls.find((c) => c[1] === "spawn") ?? [];
+    expect(spawn.slice(spawn.indexOf("--mule"), spawn.indexOf("--mule") + 2)).toEqual([
+      "--mule",
+      "linuxpc",
+    ]);
+    expect(spawn).not.toContain("--worktree");
+    expect(spawn).not.toContain("--cwd");
+    expect(spawn).not.toContain("--root");
+    expect(res.content[0]?.text).toContain("Workspace: /remote/wts/scratch/delegate-2");
+  });
+
+  it("mule with cwd passes --root <remote-cwd> without requiring a local directory", async () => {
+    const mu = fakeMu({ workspace: "/remote/wts/scratch/delegate-2" });
+    const p = fakePi();
+    registerDelegate(p.pi, mu.run);
+    await tool(p).execute("t", {
+      task: "x",
+      mule: "linuxpc",
+      cwd: "/nonexistent-local-remote-repo",
+    });
+    const spawn = mu.calls.find((c) => c[1] === "spawn") ?? [];
+    expect(spawn.slice(spawn.indexOf("--mule"), spawn.indexOf("--mule") + 4)).toEqual([
+      "--mule",
+      "linuxpc",
+      "--root",
+      "/nonexistent-local-remote-repo",
+    ]);
+    expect(spawn).not.toContain("--cwd");
+  });
+
+  it("mule with blank profile name refuses before anything registers", async () => {
+    const mu = fakeMu();
+    const p = fakePi();
+    registerDelegate(p.pi, mu.run);
+    await expect(tool(p).execute("t", { task: "x", mule: "   " })).rejects.toThrow(
+      /non-empty host profile/,
+    );
+    expect(mu.calls).toEqual([]);
+  });
+
+  it("mule without a multiplexer refuses instead of falling back to a local child pi", async () => {
+    const nomux = JSON.stringify({
+      ok: false,
+      error: "NoMultiplexerError",
+      message: "no tmux or Rex",
+      exit: 5,
+    });
+    const mu = fakeMu({
+      on: { spawn: () => Promise.resolve({ code: 5, stdout: nomux, stderr: "" }) },
+    });
+    const p = fakePi();
+    registerDelegate(p.pi, mu.run);
+    await expect(tool(p).execute("t", { task: "x", mule: "linuxpc" })).rejects.toThrow(
+      /mule \(linuxpc\) requires a multiplexer/,
+    );
+    expect(mu.calls.some((c) => c[0] === "delegates" && c[1] === "run")).toBe(false);
+  });
+
   it("a non-repo worktree refusal is final: names the fix, never 'reissue', recorded as failed", async () => {
     const refusal = JSON.stringify({
       ok: false,

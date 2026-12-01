@@ -252,6 +252,10 @@ export async function runDelegateProcess(
     return { ...base, ran: false, state: call.state };
   if (call.state !== "queued" && call.state !== "starting")
     throw new DelegateStateError(callId, call.state, "run");
+  if (call.request.mule !== undefined)
+    throw new Error(
+      `mu delegates run does not support --mule (${call.request.mule}): a remote workspace delegate requires a multiplexer (tmux or Rex)`,
+    );
   row = call.state === "queued" ? markDelegate(db, callId, "starting") : call;
 
   const msgId = `mu-${sha(callId, 24)}`;

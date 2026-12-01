@@ -13,6 +13,17 @@ Older releases, one file per major: [5](docs/history/CHANGELOG-5.md),
 
 ## [Unreleased]
 
+### Added
+
+- **`mule` support on `mu_delegate` and `mu delegates register`.** Pass `mule: "<profile>"` (and optional remote repo root via `cwd`) to run a delegate as a local `pi` with a managed remote worktree on a static mule profile. Refuses cleanly when no multiplexer is available instead of falling back to a local child `pi`.
+- **`mu wait --resume <id> --timeout <seconds>`.** `--resume` now accepts `--timeout` to override the stored deadline while keeping all other stored refs and filters unchanged.
+
+### Fixed
+
+- **`mu host check` on `--plugin mule` profiles no longer fails on remote `hooks`.** Matches `harnesses`, `pi`, and `extension` by downgrading missing remote harness hooks to advice (`not needed for a remote workspace (--mule), only for --host spawns`).
+- **Remote worktree close no longer blocks on inherited-cwd session daemons.** `conmon` and OpenSSH `ssh: ... [mux]` processes holding only `cwd` (with no open file descriptors under the worktree) now emit a warning and let `mu agent close` remove the worktree without `--force`; open file descriptors and all other processes still refuse.
+- **Explicit shell `mu wait` on delegates suppresses settle re-delivery.** Waiting explicitly on `delegate:<id>`, a delegate's `task:<ws>/<task>`, or `--wave <name>` now marks the settle-lane cursor too, while unnamed owned shell waits remain decoupled (`mural r5` / `fsj U4`).
+
 ## [7.0.0] — 2026-11-30
 
 **Breaking: schema 15, capture revision 10, sync segment v3.** Upgrade every reader and writer together (stop writers, flush v2, back up the DB and segments, upgrade, verify `mu doctor`, then resume sync). A v2-only reader stops at the first v3 line; a mixed fleet is a cutover condition, not a steady state.

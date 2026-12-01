@@ -790,7 +790,7 @@ describe.each([
   const lsofHere = spawnLsof();
   // Registered for the files format only (not skipped for reftable: a permanent
   // skip hides real ones in the count).
-  if (format === "files")
+  if (format === "files") {
     (supported && lsofHere ? it : it.skip)("with no /proc, lsof finds the holder", async () => {
       await remoteAgent("worker-1", { pane: false });
       await holder("cwd");
@@ -802,6 +802,78 @@ describe.each([
       expect((err as RemoteCloseRefusedError).reason).toBe("held");
       expect(existsSync(wt())).toBe(true);
     });
+
+    it_(
+      "known inherited-cwd daemons (conmon, ssh [mux]) warn without blocking, while open fds and other processes still refuse",
+      async () => {
+        const shimDir = join(dir, "quiesce-shims");
+        mkdirSync(shimDir, { recursive: true });
+        const fakeLsof = join(shimDir, "fake-lsof");
+        const fakePs = join(shimDir, "ps");
+        const lsofBody = join(shimDir, "lsof-extra");
+        const psArgs = join(shimDir, "ps-args");
+        // Emit the outer sh's own cwd (`S$$` check) plus whatever extra records the case writes.
+        writeFileSync(
+          fakeLsof,
+          `#!/bin/sh\ngppid=$(/bin/ps -o ppid= -p "$PPID" | tr -d ' ')\nprintf 'p%s\\nfcwd\\nn/tmp\\np%s\\nfcwd\\nn/tmp\\n' "$PPID" "$gppid"\ncat ${JSON.stringify(lsofBody)}\n`,
+        );
+        chmodSync(fakeLsof, 0o755);
+        writeFileSync(fakePs, `#!/bin/sh\ncat ${JSON.stringify(psArgs)}\n`);
+        chmodSync(fakePs, 0o755);
+        const oldPath = process.env.PATH;
+        process.env.PATH = `${shimDir}:${oldPath ?? ""}`;
+        try {
+          // 1. conmon holding only cwd -> removed with warning.
+          const row1 = await remoteAgent("worker-1", { pane: false });
+          const aside1 = `${wt()}.mu-removing-${row1.incarnation}`;
+          writeFileSync(lsofBody, `p8666\nfcwd\nn${aside1}\n`);
+          writeFileSync(psArgs, "/usr/bin/conmon --api-version 1 -c 1c6bccb9\n");
+          const r1 = await closeRemoteWorktree(db, row1, {
+            probe: { proc: "/nonexistent-proc", lsof: fakeLsof },
+          });
+          expect(r1.action).toBe("removed");
+          expect(r1.warnings).toEqual([expect.stringContaining("process 8666")]);
+          expect(existsSync(wt())).toBe(false);
+
+          // 2. ssh [mux] holding only cwd -> removed with warning.
+          db.prepare("DELETE FROM agents").run();
+          const row2 = await remoteAgent("worker-1", { pane: false });
+          const aside2 = `${wt()}.mu-removing-${row2.incarnation}`;
+          writeFileSync(lsofBody, `p34875\nfcwd\nn${aside2}\n`);
+          writeFileSync(psArgs, "ssh: /home/u/.ssh/control/git@github.com:22 [mux]\n");
+          const r2 = await closeRemoteWorktree(db, row2, {
+            probe: { proc: "/nonexistent-proc", lsof: fakeLsof },
+          });
+          expect(r2.action).toBe("removed");
+          expect(r2.warnings).toEqual([expect.stringContaining("process 34875")]);
+          expect(existsSync(wt())).toBe(false);
+
+          // 3. conmon holding an open file fd under the tree -> still refused!
+          db.prepare("DELETE FROM agents").run();
+          const row3 = await remoteAgent("worker-1", { pane: false });
+          const aside3 = `${wt()}.mu-removing-${row3.incarnation}`;
+          writeFileSync(lsofBody, `p8666\nf3r\nn${aside3}/file.txt\n`);
+          writeFileSync(psArgs, "00:10 /usr/bin/conmon --api-version 1 -c 1c6bccb9\n");
+          const err3 = await closeRemoteWorktree(db, row3, {
+            probe: { proc: "/nonexistent-proc", lsof: fakeLsof },
+          }).catch((e: unknown) => e);
+          expect((err3 as RemoteCloseRefusedError).reason).toBe("held");
+          expect(existsSync(wt())).toBe(true);
+
+          // 4. non-daemon (bash) holding only cwd -> still refused!
+          writeFileSync(lsofBody, `p9999\nfcwd\nn${aside3}\n`);
+          writeFileSync(psArgs, "00:10 /bin/bash\n");
+          const err4 = await closeRemoteWorktree(db, row3, {
+            probe: { proc: "/nonexistent-proc", lsof: fakeLsof },
+          }).catch((e: unknown) => e);
+          expect((err4 as RemoteCloseRefusedError).reason).toBe("held");
+          expect(existsSync(wt())).toBe(true);
+        } finally {
+          process.env.PATH = oldPath;
+        }
+      },
+    );
+  }
 });
 
 function spawnLsof(): boolean {

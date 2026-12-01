@@ -17,6 +17,7 @@ export type CallRequest = {
   model?: string;
   cwd?: string;
   workspace?: boolean;
+  mule?: string;
   timeoutS?: number;
   keep?: boolean;
 };
@@ -125,6 +126,7 @@ export function callsApi(run: MuRunner) {
         ...(q.model ? ["--model", q.model] : []),
         ...(q.cwd ? ["--cwd", q.cwd] : []),
         ...(q.workspace === true ? ["--workspace"] : []),
+        ...(q.mule ? ["--mule", q.mule] : []),
         ...(q.timeoutS !== undefined ? ["--timeout", String(q.timeoutS)] : []),
         ...(q.keep === true ? ["--keep"] : []),
         ...(c.wave ? ["--wave", c.wave] : []),
