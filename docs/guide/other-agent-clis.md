@@ -101,7 +101,7 @@ provider, key or proxy for it.
 
 Every row takes `--model <id>` through its own `--model` flag; the
 [models recipe](../../skills/mu/recipes/models.md) says which. The prompts pi
-gets as commands (`/mu-review`, `/ultrathink`) are skills of the same name for
+gets as commands (`/mu-review`, `/ultracode`) are skills of the same name for
 claude and cursor-agent: `/mu-review <target>`. They run only when you invoke
 them (`disable-model-invocation`), so the model never starts a crew on its
 own. codex gets none: it has no verified way to keep a skill from its model.

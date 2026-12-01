@@ -62,7 +62,7 @@ groups by project. `workstream init` prints a hint for a name with no
   the ops log keeps the history. A long-lived
   catch-all becomes a log nobody reads: `mu state` hints once a
   workstream passes 300 tasks with fewer than 10% open.
-- **Ultrathink runs** get their own: `<project>-ut-<topic>`.
+- **Ultracode runs** get their own: `<project>-uc-<topic>`.
 - **Delegate-only work** (reviewing someone's PR or a doc) goes in
   `scratch`, never a new workstream.
 - `mu-` is reserved, so the mu repo's own workstreams use the purpose

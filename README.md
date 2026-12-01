@@ -120,7 +120,7 @@ on the Attention tab.
 
 ![The mu dashboard: a payments workstream with a dead worker, one waiting on a permission, one stalled on a tool, and a human-needed task.](docs/img/tui-dashboard.png)
 
-## Ultrathink, the mu way
+## Ultracode, the mu way
 
 Long agent runs fail in two ways: the agent stops at 35 of 50 items and
 calls it done, and it grades its own work generously. The fix is to
@@ -152,7 +152,7 @@ as delegates only: findings come back in their answers, and nothing
 enters your workstream's task graph. Each call is still a task in
 `scratch` (its prompt and answer), which syncs like any task.
 
-Ask your orchestrator to *ultrathink* a job, and it follows the
+Ask your orchestrator to *ultracode* a job, and it follows the
 [orchestrator loop](skills/mu/recipes/orchestrator-loop.md): every unit,
 review and round is a task, and checks are calls. The recipes it composes
 you can also use on their own:
@@ -166,7 +166,7 @@ you can also use on their own:
 | [course-correct](skills/mu/recipes/course-correct.md) | a periodic look at whether a long job is on course |
 | [move](skills/mu/recipes/move.md) | move a workstream to another machine |
 
-In pi, the package adds them as commands: `/ultrathink <job>`,
+In pi, the package adds them as commands: `/ultracode <job>`,
 `/mu-research <question>`, `/mu-review [target]`, `/mu-refute <scope>`,
 `/mu-tournament <task>`, `/mu-rules-audit [target]`,
 `/mu-debug <symptom>`, `/mu-sweep <change>`, and `/mu-until <stop rule>`.

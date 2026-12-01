@@ -13,6 +13,10 @@ Older releases, one file per major: [5](docs/history/CHANGELOG-5.md),
 
 ## [Unreleased]
 
+### Changed
+
+- **Renamed `/ultrathink` to `/ultracode`.** Renamed `prompts/ultrathink.md` to `prompts/ultracode.md` and updated the docs (`README.md`, `docs/reference/naming.md`, `docs/guide/other-agent-clis.md`) to match Claude Code's `ultracode` reference.
+
 ## [7.0.1] — 2026-12-01
 
 ### Added
