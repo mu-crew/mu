@@ -13,6 +13,8 @@ Older releases, one file per major: [5](docs/history/CHANGELOG-5.md),
 
 ## [Unreleased]
 
+## [7.0.2] — 2026-12-05
+
 ### Added
 
 - **`MU_NODE` for standalone Pi.** Set it to an absolute Node executable when Pi's PATH has no `node`.
@@ -23,6 +25,7 @@ Older releases, one file per major: [5](docs/history/CHANGELOG-5.md),
 
 ### Changed
 
+- **`mu doctor` clarifies its Pi checks.** The ctl and extension rows probe only mu-managed Pi agents.
 - **Renamed `/ultrathink` to `/ultracode`.** Renamed `prompts/ultrathink.md` to `prompts/ultracode.md` and updated the docs (`README.md`, `docs/reference/naming.md`, `docs/guide/other-agent-clis.md`) to match Claude Code's `ultracode` reference.
 
 ## [7.0.1] — 2026-12-01
