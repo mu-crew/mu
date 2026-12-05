@@ -19,7 +19,12 @@ import {
 } from "../src/wait-event-text.js";
 import type { MuResult } from "./mu-run.js";
 
-export type Envelope = { ok?: unknown; error?: unknown; data?: Record<string, unknown> };
+export type Envelope = {
+  ok?: unknown;
+  error?: unknown;
+  message?: unknown;
+  data?: Record<string, unknown>;
+};
 
 export function envelopeOf(stdout: string): Envelope | undefined {
   try {

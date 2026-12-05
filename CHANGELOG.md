@@ -13,6 +13,14 @@ Older releases, one file per major: [5](docs/history/CHANGELOG-5.md),
 
 ## [Unreleased]
 
+### Added
+
+- **`MU_NODE` for standalone Pi.** Set it to an absolute Node executable when Pi's PATH has no `node`.
+
+### Fixed
+
+- **Pi settle reports the underlying `mu state --me` failure** instead of dropping it. Structured CLI errors take precedence over generic subprocess errors.
+
 ### Changed
 
 - **Renamed `/ultrathink` to `/ultracode`.** Renamed `prompts/ultrathink.md` to `prompts/ultracode.md` and updated the docs (`README.md`, `docs/reference/naming.md`, `docs/guide/other-agent-clis.md`) to match Claude Code's `ultracode` reference.

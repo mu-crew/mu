@@ -264,25 +264,37 @@ function identityEnvs(sid: string | undefined): Record<string, string | undefine
   return out;
 }
 
-/** Open human needs across every caller identity; undefined when a read failed. */
-async function humanNeeds(run: MuRunner, sid: string | undefined): Promise<number | undefined> {
+/** Open human needs across every caller identity, or the reason the read failed. */
+async function humanNeeds(run: MuRunner, sid: string | undefined): Promise<number | string> {
   const counts = await Promise.all(
-    identityEnvs(sid).map(async (env) => {
-      const r = await run(["state", "--me", "--all", "--full", "--json"], undefined, undefined, {
-        env,
-      }).catch(() => undefined);
-      const env0 = r === undefined ? undefined : envelopeOf(r.stdout);
-      const ws = env0?.ok === true ? env0.data?.workstreams : undefined;
-      if (!Array.isArray(ws)) return undefined;
-      return ws.reduce(
-        (n: number, w: { human_needs?: unknown[] }) => n + (w.human_needs?.length ?? 0),
-        0,
-      );
+    identityEnvs(sid).map(async (env): Promise<number | string> => {
+      try {
+        const r = await run(["state", "--me", "--all", "--full", "--json"], undefined, undefined, {
+          env,
+        });
+        const result = envelopeOf(r.stdout);
+        const ws = result?.ok === true ? result.data?.workstreams : undefined;
+        if (!Array.isArray(ws))
+          return (
+            (result?.ok === false && typeof result.message === "string" && result.message.trim()) ||
+            r.stderr.trim() ||
+            `unexpected response (exit ${r.code})`
+          );
+        return ws.reduce(
+          (n: number, w: { human_needs?: unknown[] }) => n + (w.human_needs?.length ?? 0),
+          0,
+        );
+      } catch (error) {
+        return error instanceof Error ? error.message : String(error);
+      }
     }),
   );
-  return counts.some((c) => c === undefined)
-    ? undefined
-    : counts.reduce((a: number, b) => a + (b ?? 0), 0);
+  let total = 0;
+  for (const count of counts) {
+    if (typeof count === "string") return count;
+    total += count;
+  }
+  return total;
 }
 
 /** `details.shown`: the delegate call ids this settle showed, so a transcript reader
@@ -376,11 +388,11 @@ export function registerNudge(
         for (;;) {
           const needs = await humanNeeds(run, sid);
           if (ctl.signal.aborted || hold(ctx)) return undefined;
-          if (needs === undefined)
+          if (typeof needs === "string")
             return {
               entries: [
                 entry(
-                  "[mu] settle: could not read your open human needs (mu state --me); not waiting.",
+                  `[mu] settle: could not read your open human needs (mu state --me); not waiting: ${needs.slice(0, 1000)}`,
                 ),
               ],
             };

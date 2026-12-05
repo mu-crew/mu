@@ -292,12 +292,32 @@ describe("the settle wait", () => {
     const mu = fakeMu([okWait({})]);
     const run: typeof mu.run = (args, ...rest) =>
       args[0] === "state"
-        ? Promise.resolve({ code: 1, stdout: "", stderr: "x" })
+        ? Promise.resolve({ code: 1, stdout: "", stderr: "spawn node ENOENT (PATH lookup)" })
         : mu.run(args, ...rest);
     const f = fakePi(SESSION);
     registerNudge(f.pi, run, SKILL);
     const r = (await f.emit("agent_before_settle", settled)) as Settle;
     expect(r.entries?.[0]?.content).toContain("could not read");
+    expect(r.entries?.[0]?.content).toContain("spawn node ENOENT (PATH lookup)");
+    expect(mu.waits()).toHaveLength(0);
+  });
+
+  it("prefers the structured state failure to a generic subprocess error", async () => {
+    const mu = fakeMu([NOTHING]);
+    const f = fakePi(SESSION);
+    registerNudge(
+      f.pi,
+      (args, ...rest) =>
+        args[0] === "state"
+          ? Promise.resolve({
+              ...out({ ok: false, error: "SqliteError", message: "file is not a database" }, 5),
+              stderr: "Command failed: node cli.js state",
+            })
+          : mu.run(args, ...rest),
+      SKILL,
+    );
+    const result = (await f.emit("agent_before_settle", settled)) as Settle;
+    expect(result.entries?.[0]?.content).toContain("file is not a database");
     expect(mu.waits()).toHaveLength(0);
   });
 

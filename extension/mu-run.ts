@@ -35,7 +35,7 @@ function childEnv(over: MuRunOpts["env"]): NodeJS.ProcessEnv | undefined {
 
 /**
  * The program that runs the bundled CLI. Under Node it is this process's own
- * binary. Under Bun it is `node` from PATH: there `process.execPath` is the host
+ * binary. Under Bun it is `MU_NODE` or `node` from PATH: there `process.execPath` is the host
  * app (pi built as a single-file Bun executable), so running it would start
  * another pi that loads this extension and waits, and the turn hangs. Bun could
  * not run the CLI anyway: it loads better-sqlite3's native addon.
@@ -44,7 +44,7 @@ export function cliInterpreter(
   bunVersion: string | undefined = (process.versions as Record<string, string | undefined>).bun,
   execPath: string = process.execPath,
 ): string {
-  return bunVersion === undefined ? execPath : "node";
+  return bunVersion === undefined ? execPath : process.env.MU_NODE?.trim() || "node";
 }
 
 /** The running pi session, as its ctx's sessionManager exposes it. */

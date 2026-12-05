@@ -53,6 +53,15 @@ describe("cliInterpreter", () => {
   it("is node from PATH under Bun, never the host app", () => {
     expect(cliInterpreter("1.3.14", "/opt/pi/libexec/pi.real")).toBe("node");
   });
+
+  it("uses the configured Node binary for standalone Pi", () =>
+    withEnv("MU_NODE", process.execPath, async () => {
+      const binary = cliInterpreter("1.3.14", "/opt/pi/libexec/pi.real");
+      const result = await runChild(binary, ["--version"], undefined, undefined, {
+        env: { PATH: dir },
+      });
+      expect(result.stdout.trim(), result.stderr).toBe(process.version);
+    }));
 });
 
 describe("defaultRunner", () => {

@@ -96,6 +96,10 @@ strips these and the other local routing variables before running the template.
 
 ## pi package and `mu pi migrate`
 
+Set `MU_NODE` in the environment that launches standalone Pi if its PATH
+cannot find Node. Use an absolute path to a Node executable, not a shell
+command. Pi running on Node uses its own executable instead.
+
 | Name | Effect | Default |
 | --- | --- | --- |
 | `MU_DELEGATE` | `0` hides the `mu_delegate` tool. `mu doctor` reports it. mu itself sets `1` in a mux-free delegate process and clears it on normal spawns; `1` marks `ops.actor_role = "delegate"` and the Rex `mu/role` report. | unset: shown |
