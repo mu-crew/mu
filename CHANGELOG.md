@@ -19,7 +19,7 @@ Older releases, one file per major: [5](docs/history/CHANGELOG-5.md),
 
 ### Fixed
 
-- **Pi settle reports the underlying `mu state --me` failure** instead of dropping it. Structured CLI errors take precedence over generic subprocess errors.
+- **Pi settle reports the underlying `mu state --me` failure** instead of dropping it. Structured CLI errors take precedence over generic subprocess errors. If standalone Pi cannot find Node, both settle and delegate errors explain how to restart Pi with Node on PATH or set `MU_NODE`.
 
 ### Changed
 

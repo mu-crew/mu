@@ -112,6 +112,16 @@ describe("defaultRunner", () => {
       expect(r.code).not.toBe(0);
     }));
 
+  it("tells Pi how to recover when its PATH lacks Node", async () => {
+    const opts = { env: { PATH: dir } };
+    const result = await runChild("node", ["--version"], undefined, undefined, opts);
+    expect(result.code).not.toBe(0);
+    expect(result.stderr).toContain("spawn node ENOENT");
+    expect(result.stderr).toMatch(/ask the user to restart Pi.*MU_NODE.*absolute path/i);
+    const other = await runChild("missing-helper", [], undefined, undefined, opts);
+    expect(other.stderr).not.toContain("MU_NODE");
+  });
+
   // runChild directly (real `sh`): a child that traps TERM finishes its cleanup first.
   it("waits for a child that traps TERM to finish its cleanup", async () => {
     const ctl = new AbortController();

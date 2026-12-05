@@ -136,7 +136,12 @@ export function runChild(
     try {
       executable = helperPath(cmd, undefined, env);
     } catch (err) {
-      resolve({ code: 1, stdout: "", stderr: err instanceof Error ? err.message : String(err) });
+      const message = err instanceof Error ? err.message : String(err);
+      const hint =
+        cmd === "node" && (err as NodeJS.ErrnoException).code === "ENOENT"
+          ? "\nAsk the user to restart Pi with Node on PATH, or set MU_NODE to the absolute path of a Node executable before launching Pi. Setting it in a tool shell will not fix this session."
+          : "";
+      resolve({ code: 1, stdout: "", stderr: message + hint });
       return;
     }
     const child = execFile(
