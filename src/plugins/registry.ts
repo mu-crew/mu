@@ -106,9 +106,12 @@ export function trustProblems(name: string, path: string): string[] {
   }
   if (!st.isFile()) out.push(`${what} is not a regular file`);
   const uid = process.getuid?.();
-  if (uid !== undefined && st.uid !== uid) out.push(`${what} is not owned by you`);
+  if (uid !== undefined && st.uid !== uid && st.uid !== 0) {
+    out.push(`${what} is not owned by you or root`);
+  }
   if ((st.mode & 0o022) !== 0) out.push(`${what} is group- or world-writable`);
-  if ((st.mode & 0o100) === 0) out.push(`${what} is not executable by you`);
+  const execBit = uid !== undefined && st.uid === 0 && uid !== 0 ? 0o001 : 0o100;
+  if ((st.mode & execBit) === 0) out.push(`${what} is not executable by you`);
   return out;
 }
 

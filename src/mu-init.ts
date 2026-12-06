@@ -46,6 +46,7 @@
 // same files through the same matcher (`checkMuHooks`, D13).
 
 import {
+  chmodSync,
   cpSync,
   existsSync,
   lstatSync,
@@ -236,9 +237,29 @@ interface SkillSource {
   digest: string;
 }
 
+/** Make a copied tree user-writable (source dirs in /nix/store are 0555/0444). */
+function ensureUserWritable(dir: string): void {
+  const st = lstatSync(dir);
+  if (st.isSymbolicLink()) return;
+  if (st.isDirectory()) {
+    chmodSync(dir, st.mode | 0o700);
+    for (const name of readdirSync(dir)) {
+      ensureUserWritable(join(dir, name));
+    }
+  } else {
+    chmodSync(dir, st.mode | 0o200);
+  }
+}
+
 /** A skill copied from a directory (skills/mu as shipped). */
 function dirSource(src: string, digest: string): SkillSource {
-  return { fill: (dir) => cpSync(src, dir, { recursive: true }), digest };
+  return {
+    fill: (dir) => {
+      cpSync(src, dir, { recursive: true });
+      ensureUserWritable(dir);
+    },
+    digest,
+  };
 }
 
 /** Write `source` over `dest` in two renames, the marker inside. */

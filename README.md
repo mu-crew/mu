@@ -48,7 +48,7 @@ or older? Read [How to upgrade mu](docs/guide/upgrade.md) before you install.
 ## Install
 
 ```bash
-npm i -g @mu-crew/mu
+npm i -g @mu-crew/mu         # or: nix profile add github:mu-crew/mu (also exposes overlays.default)
 pi install npm:@mu-crew/mu   # pi: extension (control socket, mu_delegate), the mu skill, recipe prompts
 mu init                      # Claude Code, Codex, cursor-agent, Muse Code: mu's Stop/record hook entry, skill (prompt skills: not Codex)
 mu doctor

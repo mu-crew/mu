@@ -39,3 +39,4 @@ tools/eval/candidates/
 docs/eval/**/*.jsonl
 # except the small tournament control file per group (spec 2026-11-07-hill-r2-tournament §6, Q3)
 !docs/eval/hill-r2/*.tournament.jsonl
+.direnv/
