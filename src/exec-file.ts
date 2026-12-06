@@ -217,6 +217,15 @@ export function execGroupCapture(
         into.push(part);
       };
     };
+    const drained = (s: NodeJS.ReadableStream | null): Promise<void> =>
+      s === null || ("destroyed" in s && s.destroyed) || ("readableEnded" in s && s.readableEnded)
+        ? Promise.resolve()
+        : new Promise((r) => {
+            s.once("end", r);
+            s.once("close", r);
+          });
+    const stdoutDrained = drained(child.stdout);
+    const stderrDrained = drained(child.stderr);
     child.stdout?.on("data", keep(out));
     child.stderr?.on("data", keep(err));
     child.stdin?.on("error", () => {});
@@ -234,19 +243,26 @@ export function execGroupCapture(
       settled = true;
       opts.signal?.removeEventListener("abort", onAbort);
       if (timer) clearTimeout(timer);
-      const done = (): void => {
-        release();
-        child.stdout?.destroy();
-        child.stderr?.destroy();
-        resolve({
-          stdout: stripFinalNewline(decode(out)),
-          stderr: stripFinalNewline(decode(err)),
-          exitCode: timedOut ? null : code,
-          ...(truncated ? { truncated: true as const } : {}),
-        });
+      const done = (drain: boolean): void => {
+        const finishNow = (): void => {
+          release();
+          child.stdout?.destroy();
+          child.stderr?.destroy();
+          resolve({
+            stdout: stripFinalNewline(decode(out)),
+            stderr: stripFinalNewline(decode(err)),
+            exitCode: timedOut ? null : code,
+            ...(truncated ? { truncated: true as const } : {}),
+          });
+        };
+        if (drain) void Promise.all([stdoutDrained, stderrDrained]).then(finishNow);
+        else finishNow();
       };
-      if (child.pid === undefined) done();
-      else void reapGroup(child.pid, opts.graceMs ?? 500).then(done);
+      if (child.pid === undefined) done(false);
+      else
+        void reapGroup(child.pid, opts.graceMs ?? 500).then(() =>
+          done(!timedOut && !opts.signal?.aborted),
+        );
     };
     const timer =
       opts.timeoutMs === undefined
