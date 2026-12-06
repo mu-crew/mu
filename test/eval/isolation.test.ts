@@ -211,7 +211,8 @@ describe("the sandbox shims pin its isolation variables", () => {
   });
 });
 
-const hasZsh = spawnSync("zsh", ["-fc", "true"]).status === 0;
+const zshBin = spawnSync("sh", ["-c", "command -v zsh"], { encoding: "utf8" }).stdout.trim();
+const hasZsh = zshBin !== "" && spawnSync(zshBin, ["-fc", "true"]).status === 0;
 
 describe("a live sandbox's shell startup", () => {
   it("sets ZDOTDIR, the user's own ZDOTDIR and claude's env file; the ssh host drops them", () => {
@@ -254,9 +255,9 @@ describe("a live sandbox's shell startup", () => {
       };
       const show = 'print -r -- "$ENV_RAN|$RC_RAN|$MU_SYNC_DIR|$MU_PI_COMMAND|$path[1]"';
       // a login shell (codex's), then an interactive one (claude's snapshot reads $ZDOTDIR/.zshrc)
-      const login = spawnSync("zsh", ["-l", "-c", show], { encoding: "utf8", env });
+      const login = spawnSync(zshBin, ["-l", "-c", show], { encoding: "utf8", env });
       expect(login.stdout.trim()).toBe(`1||${join(sb.dir, "sync")}||${sb.bin}`);
-      const inter = spawnSync("zsh", ["-i", "-c", show], { encoding: "utf8", env });
+      const inter = spawnSync(zshBin, ["-i", "-c", show], { encoding: "utf8", env });
       expect(inter.stdout.trim().split("\n").at(-1)).toBe(`1|1|${join(sb.dir, "sync")}||${sb.bin}`);
     },
   );
@@ -289,14 +290,14 @@ describe("a live sandbox's shell startup", () => {
       };
       const show = 'print -r -- "$MU_SYNC_DIR|$path[1]"; whence -w mu murmur muzzle';
       // the snapshot alone: the user's rc wins, whatever ZDOTDIR says
-      const snap = spawnSync("zsh", ["-l", "-c", `source "$HOME/.zshrc"; ${show}`], {
+      const snap = spawnSync(zshBin, ["-l", "-c", `source "$HOME/.zshrc"; ${show}`], {
         encoding: "utf8",
         env,
       });
       expect(snap.stdout.split("\n")[0]).toBe(`${join(home, "mu")}|/usr/local/bin`);
       // then claude sources CLAUDE_ENV_FILE before the command
       const cmd = spawnSync(
-        "zsh",
+        zshBin,
         ["-l", "-c", `source "$HOME/.zshrc"; source "$CLAUDE_ENV_FILE"\n${show}`],
         { encoding: "utf8", env },
       );
