@@ -288,7 +288,7 @@ describe("E2 under an AUT of any vendor's model", () => {
       /unknown to the rig.*claude refuter/,
     );
     flagged(
-      await judge(s, world(aut, "cursor-agent/default", hooks)),
+      await judge(s, world(aut, "grok/default", hooks)),
       /unknown to the rig.*claude refuter/,
     );
   });

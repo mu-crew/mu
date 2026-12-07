@@ -468,7 +468,7 @@ describe.skipIf(!built)("mu hook stop under a fake claude", () => {
 
 describe("record-only hook with muse's cleared environment", () => {
   it("finds the canonical DB through HOME and the pane through the ancestor anchor", async () => {
-    const canonical = openDb({ path: join(home, ".local/state/mu5/mu.db") });
+    const canonical = openDb({ path: join(home, ".local/state/mu/mu.db") });
     try {
       ensureWorkstream(canonical, "auth");
       insertAgent(canonical, {
