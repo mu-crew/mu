@@ -40,28 +40,29 @@ describe("HARNESS_TABLE", () => {
     }
   });
 
-  it("every harness clears the input with C-u and interrupts with Escape (pi only on its hooks fallback)", () => {
-    for (const id of HARNESSES) expect(HARNESS_TABLE[id].interruptKey).toBe("Escape");
+  it("every harness clears the input with C-u and interrupts with its interrupt key", () => {
+    for (const id of HARNESSES) {
+      expect(HARNESS_TABLE[id].interruptKey).toBe(id === "grok" ? "C-c" : "Escape");
+    }
     for (const id of HARNESSES) expect(HARNESS_TABLE[id].clearInputKey).toBe("C-u");
   });
 
   it("records the per-harness facts U0 observed", () => {
     expect(HARNESS_TABLE.claude.freshCommand).toBe("/clear");
-    expect(HARNESS_TABLE["cursor-agent"].freshCommand).toBe("/new-chat");
+    expect(HARNESS_TABLE.grok.freshCommand).toBe("/new");
     // claude's /clear fires SessionStart at once; codex and muse on the first prompt (D6).
     expect(HARNESS_TABLE.claude.freshSessionStart).toBe("immediate");
     expect(HARNESS_TABLE.codex.freshSessionStart).toBe("first-prompt");
     expect(HARNESS_TABLE.muse.freshSessionStart).toBe("first-prompt");
-    expect(HARNESS_TABLE["cursor-agent"].freshSessionStart).toBeNull();
-    // Only cursor-agent's text can arrive after its stop (afterAgentResponse).
-    expect(HARNESSES.filter((h) => HARNESS_TABLE[h].textFollowsStop)).toEqual(["cursor-agent"]);
+    expect(HARNESS_TABLE.grok.freshSessionStart).toBeNull();
+    expect(HARNESSES.filter((h) => HARNESS_TABLE[h].textFollowsStop)).toEqual([]);
     expect(HARNESS_TABLE.codex.events.interrupted).toEqual([{ name: "Interrupt" }]);
     expect(HARNESS_TABLE.claude.events.interrupted).toEqual([]);
-    expect(HARNESS_TABLE["cursor-agent"].events.permission_requested).toEqual([]);
+    expect(HARNESS_TABLE.grok.events.permission_requested).toEqual([]);
     expect(HARNESS_TABLE.muse.hookEnv).toBe("allowlist");
     expect(HARNESS_TABLE.muse.canBlockOnStop).toBe(false);
-    expect(HARNESS_TABLE["cursor-agent"].neverStore).toContain("CURSOR_ASKPASS_SECRET");
-    expect(HARNESS_TABLE["cursor-agent"].sessionsBackedUp).toBe(true);
+    expect(HARNESS_TABLE.grok.neverStore).toContain("XAI_API_KEY");
+    expect(HARNESS_TABLE.grok.sessionsBackedUp).toBe(true);
     expect(HARNESS_TABLE.codex.trustFlag.join(" ")).toContain("<realpath>");
   });
 
@@ -78,11 +79,11 @@ describe("HARNESS_TABLE", () => {
     );
   });
 
-  it("tells cursor-agent's stop outcomes apart by status", () => {
-    const e = HARNESS_TABLE["cursor-agent"].events;
-    expect(e.turn_stopped).toEqual([{ name: "stop", status: "completed" }]);
-    expect(e.turn_failed).toEqual([{ name: "stop", status: "error" }]);
-    expect(e.interrupted).toEqual([{ name: "stop", status: "aborted" }]);
+  it("maps grok's Stop, StopFailure and StopCancelled events", () => {
+    const e = HARNESS_TABLE.grok.events;
+    expect(e.turn_stopped).toEqual([{ name: "Stop" }]);
+    expect(e.turn_failed).toEqual([{ name: "StopFailure" }]);
+    expect(e.interrupted).toEqual([{ name: "StopCancelled" }]);
   });
 
   it("maps each native event (with its qualifier) to at most one normalized event", () => {
@@ -98,10 +99,10 @@ describe("HARNESS_TABLE", () => {
     }
   });
 
-  it("carries murmur's argv-match fields: pi and cursor-agent run under an interpreter", () => {
+  it("carries murmur's argv-match fields: pi and grok run under an interpreter", () => {
     for (const id of HARNESSES) expect(HARNESS_TABLE[id].names).toContain(id);
     expect(HARNESS_TABLE.pi.packages).toEqual(["pi-coding-agent"]);
-    expect(HARNESS_TABLE["cursor-agent"].packages).toEqual(["cursor-agent"]);
+    expect(HARNESS_TABLE.grok.packages).toEqual([".grok", "grok"]);
   });
 
   it("never points a skill at the shared ~/.agents/skills directory", () => {
@@ -112,7 +113,7 @@ describe("HARNESS_TABLE", () => {
 
 describe("harnessFor", () => {
   it("finds a blessed harness by its cli key and nothing else", () => {
-    expect(harnessFor("cursor-agent")?.displayName).toBe("cursor-agent");
+    expect(harnessFor("grok")?.displayName).toBe("Grok");
     expect(harnessFor("pi")?.defaultChannel).toBe("ctl");
     expect(harnessFor("sh")).toBeUndefined();
     expect(harnessFor("constructor")).toBeUndefined();
@@ -127,7 +128,7 @@ describe("harness from key (spec D17)", () => {
     expect(harnessOfCli("big", "/opt/bin/codex.real --x")).toBe("codex");
     expect(harnessOfCli("claude-big")).toBe("claude");
     expect(harnessOfCli("muse_fast")).toBe("muse");
-    expect(harnessOfCli("cursor-agent")).toBe("cursor-agent");
+    expect(harnessOfCli("grok")).toBe("grok");
     expect(harnessOfCli("pi-meta")).toBe("pi");
     expect(harnessOfCli("aider")).toBeUndefined();
   });
@@ -147,8 +148,8 @@ describe("withSpawnPresets (spec D6, D17)", () => {
     expect(withSpawnPresets("codex", "codex", { approve: true })).toBe(
       "codex --dangerously-bypass-approvals-and-sandbox",
     );
-    expect(withSpawnPresets("cursor-agent", "cursor-agent", { approve: true })).toBe(
-      "cursor-agent --sandbox enabled",
+    expect(withSpawnPresets("grok", "grok", { approve: true })).toBe(
+      "grok --sandbox enabled",
     );
     expect(withSpawnPresets("muse", "muse", { approve: true })).toBe("muse --approval-mode never");
     expect(withSpawnPresets("pi-meta --no-solo", "pi", { approve: true })).toBe(
@@ -172,8 +173,8 @@ describe("withSpawnPresets (spec D6, D17)", () => {
     keeps("claude --permission-mode plan", "claude");
     keeps("claude --permission-mode=plan", "claude");
     keeps("claude --dangerously-skip-permissions", "claude");
-    keeps("cursor-agent --sandbox=disabled", "cursor-agent");
-    keeps("cursor-agent --force", "cursor-agent");
+    keeps("grok --sandbox=disabled", "grok");
+    keeps("grok --always-approve", "grok");
     keeps("muse --yolo", "muse");
     keeps("muse --approval-mode=on-request", "muse");
     // Other options do not count: the model flag still gets the preset.
@@ -239,11 +240,11 @@ describe("launch flags: a codex mu launches never joins the shared app-server da
 });
 
 describe("CLAUDE_CONFIG_DIR and CODEX_HOME move claude's and codex's config", () => {
-  const env = { CLAUDE_CONFIG_DIR: "/c/claude", CODEX_HOME: "/c/codex" };
+  const env = { CLAUDE_CONFIG_DIR: "/c/claude", CODEX_HOME: "/c/codex", GROK_HOME: "/c/grok" };
   it("hook files and skill dirs follow the variable; the others stay under home", () => {
     expect(hookConfigPath("claude", "/h", env)).toBe("/c/claude/settings.json");
     expect(hookConfigPath("codex", "/h", env)).toBe("/c/codex/hooks.json");
-    expect(hookConfigPath("cursor-agent", "/h", env)).toBe("/h/.cursor/hooks.json");
+    expect(hookConfigPath("grok", "/h", env)).toBe("/c/grok/hooks/hooks.json");
     expect(hookConfigPath("muse", "/h", env)).toBe("/h/.config/muse/settings.json");
     expect(hookConfigPath("pi", "/h", env)).toBeUndefined();
     expect(harnessHomePath("codex", ".codex/skills", "/h", env)).toBe("/c/codex/skills");
@@ -264,6 +265,6 @@ describe("CLAUDE_CONFIG_DIR and CODEX_HOME move claude's and codex's config", ()
       /^\$\{CLAUDE_CONFIG_DIR:-~\/\.claude\}\/settings\.json$/,
     );
     expect(hookConfigLabel("codex")).toMatch(/^\$\{CODEX_HOME:-~\/\.codex\}\/hooks\.json$/);
-    expect(hookConfigLabel("cursor-agent")).toBe("~/.cursor/hooks.json");
+    expect(hookConfigLabel("grok")).toMatch(/^\$\{GROK_HOME:-~\/\.grok\}\/hooks\/hooks\.json$/);
   });
 });

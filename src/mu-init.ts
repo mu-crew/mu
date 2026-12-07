@@ -334,51 +334,14 @@ function noSkill(h: Harness): string {
     : `${HARNESS_TABLE[h].displayName} installs skills through \`${HARNESS_TABLE[h].skillLocation ?? "its own tooling"}\``;
 }
 
-/** The harnesses whose skill directories cursor-agent reads too (third-party skills, on by default). */
-const CURSOR_ALSO_READS: readonly Harness[] = ["claude", "codex"];
-
-/**
- * cursor-agent's item for skill `name` when Claude Code's or Codex's skill
- * directory already holds one (it reads those too): its own copy is removed if
- * mu wrote it, so it sees exactly one. undefined: it needs its own copy.
- * cursor-agent reads the literal `~/.claude/skills` and `~/.codex/skills`: it
- * ignores CLAUDE_CONFIG_DIR and CODEX_HOME (its installed build), so this
- * checks those and not where the variables move claude's and codex's copies.
- */
-function cursorCovered(
-  home: string,
-  name: string,
-  dest: string,
-): Pick<InitItem, "state" | "detail"> | undefined {
-  const other = CURSOR_ALSO_READS.map((o) => skillDir(o))
-    .filter((d): d is string => d !== undefined)
-    .map((d) => join(home, d, name))
-    .find((d) => existsSync(join(d, "SKILL.md")));
-  if (other === undefined) return undefined;
-  const own = isOwnSkillCopy(dest);
-  if (own) rmSync(dest, { recursive: true, force: true });
-  const kept = !own && lstatOrUndefined(dest) !== undefined;
-  // The directory, not the copy, so one line can name every skill it covers.
-  const where = dirname(other);
-  return {
-    state: kept ? "kept" : own ? "written" : "covered",
-    detail: kept
-      ? `cursor-agent also reads ${where}, and a skill mu did not write is here: left as found`
-      : `${own ? "removed: " : ""}cursor-agent reads ${where} (its third-party skills)`,
-  };
-}
-
 /** How a prompt's argument reads in a skill: only claude substitutes `$ARGUMENTS`, and it appends the text when the skill names none. */
 export const PROMPT_ARGUMENT = "the text the user gave with this skill";
 
 /**
  * The harnesses that get the prompts as skills: those whose skill format has
- * a verified way to keep a skill from the model (`disable-model-invocation`:
- * claude per D6, cursor-agent read from its installed build). codex has none
- * verified, and a prompt skill its model picks by description would start a
- * crew on its own (VISION: recursion is opt-in).
+ * a verified way to keep a skill from the model (`disable-model-invocation`).
  */
-const PROMPT_SKILL_HARNESSES: readonly Harness[] = ["claude", "cursor-agent"];
+const PROMPT_SKILL_HARNESSES: readonly Harness[] = ["claude", "grok"];
 
 /**
  * One shipped pi prompt (`prompts/<name>.md`) as a SKILL.md, or undefined
@@ -522,11 +485,10 @@ export function runInit(opts: InitOptions = {}): InitResult {
     }
     try {
       if (srcDigest === undefined) throw new Error(`cannot read the shipped skill at ${src}`);
-      const covered = h === "cursor-agent" ? cursorCovered(home, "mu", dest) : undefined;
       skills.push({
         harness: h,
         path: dest,
-        ...(covered ?? installSkill(dirSource(src, srcDigest), dest, home)),
+        ...installSkill(dirSource(src, srcDigest), dest, home),
       });
     } catch (err) {
       skills.push({ harness: h, path: dest, ...failed(err) });
@@ -560,11 +522,10 @@ export function runInit(opts: InitOptions = {}): InitResult {
         continue;
       }
       try {
-        const covered = h === "cursor-agent" ? cursorCovered(home, p.name, dest) : undefined;
         prompts.push({
           harness: h,
           path: dest,
-          ...(covered ?? installSkill(p.source, dest, home)),
+          ...installSkill(p.source, dest, home),
         });
       } catch (err) {
         prompts.push({ harness: h, path: dest, ...failed(err) });

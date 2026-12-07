@@ -68,7 +68,7 @@ export function wireInitCommand(program: Command): void {
   program
     .command("init")
     .description(
-      "Write mu's Stop hook entry and skill for claude, codex and cursor-agent, and prompt skills for claude and cursor-agent, where each harness set up here reads them. Touches only what it wrote. Rerun after upgrading mu",
+      "Write mu's Stop hook entry and skill for claude, codex and grok, and prompt skills for claude and grok, where each harness set up here reads them. Touches only what it wrote. Rerun after upgrading mu",
     )
     .option(
       "--harness <names>",

@@ -229,8 +229,9 @@ export function oneShot(harness: Harness, args: string): boolean {
     case "muse":
       return oneShotSubcommand(rest);
     case "claude":
-    case "cursor-agent":
       return rest.some((t) => t === "-p" || t === "--print" || t.startsWith("--print="));
+    case "grok":
+      return rest.some((t) => t === "-p" || t === "--single" || t.startsWith("--single="));
     case "pi":
       return false;
   }

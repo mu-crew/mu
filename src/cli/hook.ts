@@ -113,7 +113,7 @@ export function wireHookCommand(program: Command): void {
   const hook = program
     .command("hook")
     .description(
-      "Hook entries for claude, codex and cursor-agent: each reads the hook payload on stdin and never fails the turn",
+      "Hook entries for claude, codex and grok: each reads the hook payload on stdin and never fails the turn",
     );
   hook
     .command("turn")
@@ -136,7 +136,7 @@ export function wireHookCommand(program: Command): void {
     });
   hook
     .command("record")
-    .argument("[harness]", "muse Stop or cursor-agent afterAgentResponse")
+    .argument("[harness]", "muse Stop")
     .description("Record turn facts without blocking or printing an answer")
     .option(...JSON_OPT)
     .allowUnknownOption()
@@ -148,7 +148,7 @@ export function wireHookCommand(program: Command): void {
     });
   hook
     .command("stop")
-    .argument("[harness]", "the harness running the hook: claude, codex or cursor-agent")
+    .argument("[harness]", "the harness running the hook: claude, codex or grok")
     .description(
       "Stop hook for a mu pane agent: an orchestrator keeps driving (it waits as its caller and is blocked with the event), a worker owning a task is told once to close it. stdout is the block answer; empty lets the turn end",
     )

@@ -492,7 +492,7 @@ describe("the pane is the transport", () => {
         probedAt: "2026-11-25T00:00:00.000Z",
         shell: "login",
         harnesses: Object.fromEntries(
-          ["claude", "codex", "cursor-agent", "muse", "pi"].map((h) => [
+          ["claude", "codex", "grok", "muse", "pi"].map((h) => [
             h,
             {
               command: `/usr/bin/${h}`,

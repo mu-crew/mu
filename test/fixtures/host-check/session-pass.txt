@@ -3,7 +3,7 @@ exit: 0
 --- stdout
 ok   reachable exec answered
 ok   repo      <DIR>
-ok   harnesses pi (<DIR>/bin-pi/pi); not found: claude, codex, cursor-agent, muse
+ok   harnesses pi (<DIR>/bin-pi/pi); not found: claude, codex, grok, muse
 skip hooks     skipped: no hook harness on the host
 ok   pi        0.99.1
 ok   extension npm:@mu-crew/mu
@@ -13,6 +13,6 @@ ok   extension npm:@mu-crew/mu
 $ mu host check dev --json
 exit: 0
 --- stdout
-{"ok":true,"data":{"host":"dev","ok":true,"steps":[{"step":"reachable","ok":true,"detail":"exec answered"},{"step":"repo","ok":true,"detail":"<DIR>"},{"step":"harnesses","ok":true,"detail":"pi (<DIR>/bin-pi/pi); not found: claude, codex, cursor-agent, muse"},{"step":"hooks","ok":null,"detail":"skipped: no hook harness on the host"},{"step":"pi","ok":true,"detail":"0.99.1"},{"step":"extension","ok":true,"detail":"npm:@mu-crew/mu"}],"warnings":[],"capabilities":{"probedAt":"<TIME>","shell":"login","harnesses":{"claude":{"command":null,"murmurHooks":null,"muHooks":false},"codex":{"command":null,"murmurHooks":null,"muHooks":false},"cursor-agent":{"command":null,"murmurHooks":null,"muHooks":false},"muse":{"command":null,"murmurHooks":null,"muHooks":false},"pi":{"command":"<DIR>/bin-pi/pi","murmurHooks":null,"muHooks":null}}}},"next":null}
+{"ok":true,"data":{"host":"dev","ok":true,"steps":[{"step":"reachable","ok":true,"detail":"exec answered"},{"step":"repo","ok":true,"detail":"<DIR>"},{"step":"harnesses","ok":true,"detail":"pi (<DIR>/bin-pi/pi); not found: claude, codex, grok, muse"},{"step":"hooks","ok":null,"detail":"skipped: no hook harness on the host"},{"step":"pi","ok":true,"detail":"0.99.1"},{"step":"extension","ok":true,"detail":"npm:@mu-crew/mu"}],"warnings":[],"capabilities":{"probedAt":"<TIME>","shell":"login","harnesses":{"claude":{"command":null,"murmurHooks":null,"muHooks":false},"codex":{"command":null,"murmurHooks":null,"muHooks":false},"grok":{"command":null,"murmurHooks":null,"muHooks":false},"muse":{"command":null,"murmurHooks":null,"muHooks":false},"pi":{"command":"<DIR>/bin-pi/pi","murmurHooks":null,"muHooks":null}}}},"next":null}
 --- stderr
 

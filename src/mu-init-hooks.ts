@@ -18,6 +18,7 @@ import {
 import { basename, dirname, join, resolve } from "node:path";
 import type { FleetHazard } from "./fleet-hazards.js";
 import {
+  CONFIG_DIR_ENV,
   HARNESS_TABLE,
   HARNESSES,
   type Harness,
@@ -57,25 +58,14 @@ function runsMuHook(command: unknown, verb: "stop" | "record", h: Harness): bool
   ).test(command);
 }
 
-/** How a config file nests its handlers: Claude Code's `hooks.<Event>[].hooks[]` (codex too), or cursor's flat `hooks.<event>[]`. */
-type Shape = "grouped" | "flat";
-
-function hookShape(h: Harness): Shape {
-  return h === "cursor-agent" ? "flat" : "grouped";
-}
-
-/** The native event mu's entry hangs on: the row's stop event (`Stop`, cursor's `stop`). */
+/** The native event mu's entry hangs on: the row's stop event (`Stop`). */
 function stopEvent(h: Harness): string {
   return HARNESS_TABLE[h].events.turn_stopped[0]?.name ?? "Stop";
 }
 
-/** The handler `init` writes. cursor's own cap on stop follow-ups (`loop_limit`)
- *  is lifted: mu caps its own blocks (`MU_KEEP_DRIVING_MAX`). */
-function muHandler(h: Harness, event: string, command: string): Record<string, unknown> {
-  if (event === "afterAgentResponse") return { command, timeout: 5 };
-  return hookShape(h) === "flat"
-    ? { command, timeout: STOP_HOOK_TIMEOUT_S, loop_limit: null }
-    : { type: "command", command, timeout: STOP_HOOK_TIMEOUT_S };
+/** The handler `init` writes. */
+function muHandler(command: string): Record<string, unknown> {
+  return { type: "command", command, timeout: STOP_HOOK_TIMEOUT_S };
 }
 
 /** The file holds something mu will not guess its way through. */
@@ -103,18 +93,7 @@ export interface HookPlan {
  * handler of its own and adds none, so two consuming waits never run.
  */
 export function planMuHook(h: Harness, root: Json): HookPlan {
-  const plan = planHookEvent(h, root, stopEvent(h), muHookCommand(h));
-  if (h === "cursor-agent") {
-    const response = planHookEvent(
-      h,
-      root,
-      "afterAgentResponse",
-      "mu hook record cursor-agent || true",
-    );
-    plan.changes.push(...response.changes);
-    plan.foreign ??= response.foreign;
-  }
-  return plan;
+  return planHookEvent(h, root, stopEvent(h), muHookCommand(h));
 }
 
 function planHookEvent(h: Harness, root: Json, event: string, command: string): HookPlan {
@@ -123,16 +102,12 @@ function planHookEvent(h: Harness, root: Json, event: string, command: string): 
     throw new Unworkable("its `hooks` is not an object");
   }
   const hooks: Json = isObject(root.hooks) ? root.hooks : {};
-  const shape = hookShape(h);
   const entries = hooks[event] ?? [];
   if (!Array.isArray(entries)) throw new Unworkable(`its \`hooks.${event}\` is not a list`);
 
-  const lists: { group: Json | null; list: unknown[] }[] =
-    shape === "flat"
-      ? [{ group: null, list: entries }]
-      : entries
-          .filter((g): g is Json => isObject(g) && Array.isArray(g.hooks))
-          .map((group) => ({ group, list: group.hooks as unknown[] }));
+  const lists: { group: Json; list: unknown[] }[] = entries
+    .filter((g): g is Json => isObject(g) && Array.isArray(g.hooks))
+    .map((group) => ({ group, list: group.hooks as unknown[] }));
   const expectedVerb: "stop" | "record" = command.startsWith("mu hook record ") ? "record" : "stop";
   for (const { list } of lists) {
     for (const handler of list) {
@@ -158,27 +133,22 @@ function planHookEvent(h: Harness, root: Json, event: string, command: string): 
           : `removed its ${event} entry: one mu did not write already runs it (\`${plan.foreign}\`)`,
       );
     }
-    if (group !== null && before > 0 && list.length === 0)
-      entries.splice(entries.indexOf(group), 1);
+    if (before > 0 && list.length === 0) entries.splice(entries.indexOf(group), 1);
   }
 
-  const handler = muHandler(h, event, command);
+  const handler = muHandler(command);
   if (kept !== undefined) {
-    const oldLoopLimit = event === "afterAgentResponse" && "loop_limit" in kept;
-    if (oldLoopLimit || Object.entries(handler).some(([k, v]) => kept[k] !== v)) {
+    if (Object.entries(handler).some(([k, v]) => kept[k] !== v)) {
       Object.assign(kept, handler);
-      if (oldLoopLimit) delete kept.loop_limit;
       plan.changes.push(`updated ${event}`);
     }
   } else if (plan.foreign === undefined) {
-    entries.push(shape === "flat" ? handler : { hooks: [handler] });
+    entries.push({ hooks: [handler] });
     plan.changes.push(`added ${event}`);
   }
   if (plan.changes.length > 0) {
     hooks[event] = entries;
     root.hooks = hooks;
-    // The Cursor CLI reads no hook file without its schema version.
-    if (shape === "flat" && root.version === undefined) root.version = 1;
   }
   return plan;
 }
@@ -288,6 +258,8 @@ export function installHook(h: Harness, path: string): Pick<InitItem, "state" | 
 
 /** The config directory whose presence says the harness is set up here, where its variable moves it. */
 export function setupPath(h: Harness, home: string, env: NodeJS.ProcessEnv): string | undefined {
+  const moved = CONFIG_DIR_ENV[h];
+  if (moved !== undefined) return harnessHomePath(h, moved.dir, home, env);
   const rel = homeHookConfig(h);
   if (rel === undefined) return undefined;
   const dir = dirname(rel);

@@ -33,7 +33,7 @@ function optionHelp(path: string[], flag: string): string {
 
 const TIMEOUT_CLAIMS = [
   "pi",
-  "local hook harness that reports its interrupt (codex, muse, cursor-agent)",
+  "local hook harness that reports its interrupt (codex, grok, muse)",
   "claude and remote hook workers are not waited on",
 ];
 

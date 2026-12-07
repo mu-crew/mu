@@ -293,7 +293,7 @@ export const MESSAGES = {
   "agent.spawn_gate_worktree": () =>
     "--worktree cannot be used with a remote command gate (--host with a non-pi --command): a gate runs in --cwd, else the profile's default repo",
   "agent.spawn_model_unknown_cli": (cli: string) =>
-    `--model goes through a harness's own model flag, and ${cli} is not claude, codex, cursor-agent, muse or pi: put the model in --command or MU_<KEY>_COMMAND instead`,
+    `--model goes through a harness's own model flag, and ${cli} is not claude, codex, grok, muse or pi: put the model in --command or MU_<KEY>_COMMAND instead`,
   "agent.spawn_attempt_task": () => "--attempt needs --task",
   "agent.spawn_task_default": (task: string, ws: string, title: string) =>
     `Task ${task} (workstream ${ws}): ${title}. Read: mu task notes ${task} -w ${ws}`,

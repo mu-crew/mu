@@ -117,33 +117,7 @@ function commandRe(words: string, h: Harness): string {
   return `${words.split(" ").join("[[:space:]]+")}[[:space:]]+${h}([^A-Za-z0-9_.-]|$)`;
 }
 
-/** Find each command in its Cursor event array. Scan strings as whole tokens
- * so that brackets in commands do not affect the nesting depth. */
-const CURSOR_MU_HOOKS = String.raw`
-  { config = config $0 "\n" }
-  function entry(event, verb, pattern, handlers, token, depth, command, found) {
-    pattern = "\"" event "\"[[:space:]]*:[[:space:]]*\\["
-    if (!match(config, pattern)) return 0
-    handlers = substr(config, RSTART + RLENGTH)
-    pattern = "(^|[^A-Za-z0-9_.-])mu[[:space:]]+hook[[:space:]]+" verb "[[:space:]]+cursor-agent([^A-Za-z0-9_.-]|$)"
-    depth = 1
-    while (match(handlers, /"([^"\\]|\\.)*"|\[|\]/)) {
-      token = substr(handlers, RSTART, RLENGTH)
-      handlers = substr(handlers, RSTART + RLENGTH)
-      if (token == "[") depth++
-      if (token == "]" && --depth == 0) return found
-      if (depth == 1 && token == "\"command\"" &&
-          match(handlers, /^[[:space:]]*:[[:space:]]*"([^"\\]|\\.)*"/)) {
-        command = substr(handlers, 1, RLENGTH)
-        sub(/^[^"]*"/, "", command)
-        sub(/"$/, "", command)
-        if (command ~ pattern) found = 1
-      }
-    }
-    return 0
-  }
-  END { exit !(entry("stop", "stop") && entry("afterAgentResponse", "record")) }
-`;
+
 
 /**
  * `cfg` (home-relative) as a word for the remote shell: under `$HOME`, or
@@ -176,9 +150,7 @@ export function harnessProbeScript(): string {
     const file = shellConfigPath(h, cfg);
     const verb = h === "muse" ? "record" : "stop";
     lines.push(
-      h === "cursor-agent"
-        ? `u=0; awk ${shellQuote(CURSOR_MU_HOOKS)} ${file} 2>/dev/null && u=1`
-        : `u=0; grep -Eq ${shellQuote(`(^|[^A-Za-z0-9_.-])${commandRe(`mu hook ${verb}`, h)}`)} ${file} 2>/dev/null && u=1`,
+      `u=0; grep -Eq ${shellQuote(`(^|[^A-Za-z0-9_.-])${commandRe(`mu hook ${verb}`, h)}`)} ${file} 2>/dev/null && u=1`,
     );
     lines.push(`printf '${MARK} %s - %s %s\\n' ${shellQuote(h)} "$u" "$p"`);
     // Only where codex runs: a host without it has no trust to report.
@@ -277,11 +249,7 @@ export function hooksStep(caps: HostCapabilities): { step: HostCheckStep; warnin
     const cfg = hookConfigLabel(h);
     const verb = h === "muse" ? "record" : "stop";
     if (p.muHooks !== true) {
-      missing.push(
-        h === "cursor-agent"
-          ? `${h}: missing a mu Stop or afterAgentResponse entry in ${cfg}`
-          : `${h}: no \`mu hook ${verb} ${h}\` entry in ${cfg}`,
-      );
+      missing.push(`${h}: no \`mu hook ${verb} ${h}\` entry in ${cfg}`);
     } else if (p.trustedHashes === 0) {
       warnings.push(
         `${h}: its config.toml records no trusted hook (no \`trusted_hash\` under [hooks.state]), so codex likely skips mu's Stop hook: a worker would sit at a "Hooks need review" dialog and record no turns. Fix: on the host run \`codex\` once in a terminal and trust them at its review (or with /hooks). mu cannot check each hook's trust, only that some exists`,

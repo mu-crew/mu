@@ -775,7 +775,7 @@ export function wireSpawnCommand(agent: Command): void {
     .option("--no-ctl", "skip the control-socket handshake with the mu pi extension")
     .option(
       "--model <id>",
-      "the model, passed through the harness's own model flag (--model for claude, codex, cursor-agent, muse and pi)",
+      "the model, passed through the harness's own model flag (--model for claude, codex, grok, muse and pi)",
     )
     .option(
       "--next-free",

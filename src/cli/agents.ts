@@ -538,7 +538,7 @@ export function wireAgentCommands(program: Command): void {
     )
     .option(
       "--timeout <seconds>",
-      "with --interrupt: max seconds to wait for the stop to be confirmed: pi, or a local hook harness that reports its interrupt (codex, muse, cursor-agent); claude and remote hook workers are not waited on (default 30)",
+      "with --interrupt: max seconds to wait for the stop to be confirmed: pi, or a local hook harness that reports its interrupt (codex, grok, muse); claude and remote hook workers are not waited on (default 30)",
       parsePositiveNumber,
     )
     .option(
@@ -666,7 +666,7 @@ export function wireAgentCommands(program: Command): void {
     )
     .option(
       "--timeout <seconds>",
-      "max seconds to wait for the stop to be confirmed: pi, or a local hook harness that reports its interrupt (codex, muse, cursor-agent); claude and remote hook workers are not waited on (default 30)",
+      "max seconds to wait for the stop to be confirmed: pi, or a local hook harness that reports its interrupt (codex, grok, muse); claude and remote hook workers are not waited on (default 30)",
       parsePositiveNumber,
     )
     .option(...WORKSTREAM_OPT)

@@ -77,7 +77,7 @@ describe("hook-chain: argv matching and the table", () => {
   it("matches a harness by its executable or an interpreter's script, never by later args", () => {
     expect(harnessFromArgs("/usr/local/bin/claude --model x")).toBe("claude");
     expect(harnessFromArgs("/opt/codex/bin/codex.real -s workspace-write")).toBe("codex");
-    expect(harnessFromArgs("node /home/u/.local/cursor-agent/index.js")).toBe("cursor-agent");
+    expect(harnessFromArgs("node /home/u/.grok/runtime/host-dist/bin/xai-grok-agent-host.cjs")).toBe("grok");
     expect(harnessFromArgs("bun /x/node_modules/pi-coding-agent/dist/cli.js")).toBe("pi");
     expect(harnessFromArgs("/bin/sh -c claude -p hi")).toBeNull();
     expect(harnessFromArgs("node /usr/local/lib/mu/dist/cli.js hook stop claude")).toBeNull();
@@ -251,7 +251,7 @@ describe("hook-chain: the D7 guards", () => {
     expect(oneShot("codex", "codex --unknown-flag exec")).toBe(true);
     expect(oneShot("muse", "node /opt/muse/cli.js -p work exec hi")).toBe(true);
     expect(oneShot("muse", "node /opt/muse/cli.js resume")).toBe(false);
-    expect(oneShot("cursor-agent", "cursor-agent --print=text hi")).toBe(true);
+    expect(oneShot("grok", "grok --single hi")).toBe(true);
   });
 
   it("refuses an anchor of another harness and a remote anchor", () => {
@@ -365,8 +365,9 @@ describe("hook-stop: helpers", () => {
       decision: "block",
       reason: "go on",
     });
-    expect(JSON.parse(stopHookOutput("cursor-agent", block))).toEqual({
-      followup_message: "go on",
+    expect(JSON.parse(stopHookOutput("grok", block))).toEqual({
+      decision: "block",
+      reason: "go on",
     });
     expect(stopHookOutput("claude", { decision: "allow", why: "x" })).toBe("");
   });
@@ -992,65 +993,59 @@ describe("hook-stop: runStopHook", () => {
     expect(waits).toEqual([]);
   });
 
-  /** Deps for a cursor-agent pane: its node process (300) carries the anchor. */
-  function cursorDeps(env: NodeJS.ProcessEnv = {}): StopHookDeps {
+  /** Deps for a grok pane: its agent-host node process (300) carries the anchor. */
+  function grokDeps(env: NodeJS.ProcessEnv = {}): StopHookDeps {
     return {
-      ...deps({ cli: "cursor-agent" }, env),
+      ...deps({ cli: "grok" }, env),
       table: () =>
         table([
           [100, 1, "tmux new-session -d"],
           [200, 100, "-zsh"],
-          [300, 200, "node /home/u/.local/share/cursor-agent/versions/1/index.js"],
-          [500, 300, "node /usr/local/lib/mu/dist/cli.js hook stop cursor-agent"],
+          [300, 200, "node /home/u/.grok/runtime/1/host-dist/bin/xai-grok-agent-host.cjs"],
+          [500, 300, "node /usr/local/lib/mu/dist/cli.js hook stop grok"],
         ]),
     };
   }
 
-  it("cursor-agent: the anchored node process keeps driving, answered as a followup", async () => {
+  it("grok: the anchored process keeps driving, answered as a standard block", async () => {
     outcomes.push({ kind: "events", data: { firing: { kind: "closed" } } });
     const d = await runStopHook(
       db,
-      "cursor-agent",
-      { session_id: "c1", status: "completed", loop_count: 0 },
+      "grok",
+      { sessionId: "g1", reason: "end_turn", stopHookActive: false },
       {},
-      cursorDeps(),
+      grokDeps(),
     );
     expect(d.decision).toBe("block");
-    expect(Object.keys(JSON.parse(stopHookOutput("cursor-agent", d)))).toEqual([
-      "followup_message",
-    ]);
+    expect(JSON.parse(stopHookOutput("grok", d))).toMatchObject({ decision: "block" });
   });
 
-  it("cursor-agent: an aborted or failed stop is let go without a wait", async () => {
+  it("grok: session-end Stop (channel_closed / shutdown) is let go without a wait", async () => {
     outcomes.push({ kind: "events", data: { firing: { kind: "closed" } } });
-    for (const status of ["aborted", "error"]) {
+    for (const reason of ["channel_closed", "shutdown"]) {
       expect(
         await runStopHook(
           db,
-          "cursor-agent",
-          { session_id: "c1", status, loop_count: 0 },
+          "grok",
+          { sessionId: "g1", reason, stopHookActive: false },
           {},
-          cursorDeps(),
+          grokDeps(),
         ),
-      ).toEqual({ decision: "allow", why: `turn ${status}` });
+      ).toEqual({ decision: "allow", why: `session ${reason}` });
     }
     expect(waits).toEqual([]);
   });
 
-  it("cursor-agent: loop_count 0 is a turn the user started and resets the empty count", async () => {
+  it("grok: stopHookActive false resets the empty block count", async () => {
     const env = { MU_KEEP_DRIVING_MAX: "1" };
     outcomes.push(...Array.from({ length: 3 }, () => ({ kind: "timeout" }) as const));
-    const at = (loop_count: number) => ({ session_id: "c1", status: "completed", loop_count });
-    expect((await runStopHook(db, "cursor-agent", at(0), {}, cursorDeps(env))).decision).toBe(
-      "block",
-    );
-    const capped = await runStopHook(db, "cursor-agent", at(1), {}, cursorDeps(env));
+    const at = (stopHookActive: boolean) => ({ sessionId: "g1", reason: "end_turn", stopHookActive });
+    expect((await runStopHook(db, "grok", at(false), {}, grokDeps(env))).decision).toBe("block");
+    const capped = await runStopHook(db, "grok", at(true), {}, grokDeps(env));
     expect(capped).toMatchObject({ decision: "allow" });
     expect(capped.decision === "allow" && capped.why).toContain("cap 1");
-    expect((await runStopHook(db, "cursor-agent", at(0), {}, cursorDeps(env))).decision).toBe(
-      "block",
-    );
-    expect(readKeepDriving(db, "c1").emptyBlocks).toBe(1);
+    expect((await runStopHook(db, "grok", at(false), {}, grokDeps(env))).decision).toBe("block");
+    expect(readKeepDriving(db, "g1").emptyBlocks).toBe(1);
     expect(waits).toHaveLength(3);
   });
 });

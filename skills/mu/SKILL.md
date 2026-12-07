@@ -23,7 +23,7 @@ description: >-
 Verbs follow each agent's channel (`mu agent list`):
 
 - **ctl** (pi): exact send, `--steer` and abort.
-- **hooks** (claude, codex, cursor-agent, muse on tmux): a paste confirmed by
+- **hooks** (claude, codex, grok, muse on tmux): a paste confirmed by
   run count, no `--steer`; `blocked` takes `mu agent answer`
   ([sending](recipes/orchestrator-loop.md#sending)).
 - **mux** (other CLIs): send; read the pane.

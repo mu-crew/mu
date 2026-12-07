@@ -133,7 +133,7 @@ describe("the harness probe in host check", () => {
   });
 
   it("a mule plugin profile with a remote harness missing hooks still passes: hooks are for --host spawns", async () => {
-    shim("cursor-agent", "exit 0");
+    shim("grok", "exit 0");
     const oldHome = process.env.HOME;
     process.env.HOME = home;
     try {
@@ -168,7 +168,7 @@ describe("the harness probe in host check", () => {
       ["extension", null],
     ]);
     expect(stepOf(r, "harnesses")?.detail).toBe(
-      `claude (${join(bin, "claude")}); not found: codex, cursor-agent, muse, pi`,
+      `claude (${join(bin, "claude")}); not found: codex, grok, muse, pi`,
     );
     expect(stepOf(r, "pi")?.detail).toBe("skipped: the host has no pi");
     expect(r.warnings).toEqual([]);
@@ -358,7 +358,7 @@ describe("the probe's record", () => {
       "welcome to the host",
       "MU_HARNESS claude 1 0 /usr/bin/claude",
       "MU_HARNESS codex 0 0 ",
-      "MU_HARNESS cursor-agent 0 0 /opt/my tools/cursor-agent",
+      "MU_HARNESS grok 0 0 /opt/my tools/grok",
       "MU_HARNESS muse 1 - ",
       "MU_HARNESS pi - - /usr/local/bin/pi",
     ].join("\n");
@@ -369,8 +369,8 @@ describe("the probe's record", () => {
       harnesses: {
         claude: { command: "/usr/bin/claude", murmurHooks: true, muHooks: false },
         codex: { command: null, murmurHooks: false, muHooks: false },
-        "cursor-agent": {
-          command: "/opt/my tools/cursor-agent",
+        grok: {
+          command: "/opt/my tools/grok",
           murmurHooks: false,
           muHooks: false,
         },
@@ -405,39 +405,21 @@ describe("the probe's record", () => {
     expect(elsewhere?.harnesses.codex).toMatchObject({ muHooks: false });
   });
 
-  it.each([
-    ["foomu hook stop cursor-agent", "mu hook record cursor-agent", false, false],
-    ["mu hook stop cursor-agent", "foomu hook record cursor-agent", false, false],
-    ["mu hook stop cursor-agent", "mu hook record cursor-agent", false, true],
-    ["/opt/bin/mu hook stop cursor-agent", "mu hook record cursor-agent", true, true],
-  ])(
-    "probes cursor commands %s and %s with nested handler arrays=%s",
-    (stop, record, nested, expected) => {
-      mkdirSync(join(home, ".cursor"), { recursive: true });
-      const earlier = nested
-        ? [{ command: "other-hook", args: ['literal ] and "quotes"', ["nested"]] }]
-        : [];
-      writeFileSync(
-        join(home, ".cursor/hooks.json"),
-        JSON.stringify(
-          {
-            version: 1,
-            hooks: {
-              stop: [...earlier, { command: stop }],
-              afterAgentResponse: [...earlier, { command: record }],
-            },
-          },
-          null,
-          2,
-        ),
-      );
-      const out = execFileSync("/bin/sh", ["-c", harnessProbeScript()], {
-        env: { HOME: home, PATH: "/usr/bin:/bin" },
-        encoding: "utf8",
-      });
-      expect(parseHarnessProbe(out, "sh")?.harnesses["cursor-agent"].muHooks).toBe(expected);
-    },
-  );
+  it("probes grok hooks under GROK_HOME", () => {
+    const grokHome = join(home, "custom-grok");
+    mkdirSync(join(grokHome, "hooks"), { recursive: true });
+    writeFileSync(
+      join(grokHome, "hooks", "hooks.json"),
+      JSON.stringify({
+        hooks: { Stop: [{ hooks: [{ type: "command", command: "mu hook stop grok || true" }] }] },
+      }),
+    );
+    const out = execFileSync("/bin/sh", ["-c", harnessProbeScript()], {
+      env: { HOME: home, GROK_HOME: grokHome, PATH: "/usr/bin:/bin" },
+      encoding: "utf8",
+    });
+    expect(parseHarnessProbe(out, "sh")?.harnesses.grok.muHooks).toBe(true);
+  });
 
   it("the script never exits 3 (that is a hand-back)", () => {
     expect(harnessProbeScript()).not.toMatch(/exit 3/);
@@ -445,7 +427,7 @@ describe("the probe's record", () => {
 
   it("is stored only on the profile it was probed through", () => {
     const caps = parseHarnessProbe(
-      ["claude", "codex", "cursor-agent", "muse", "pi"]
+      ["claude", "codex", "grok", "muse", "pi"]
         .map((h) => `MU_HARNESS ${h} - - `)
         .join("\n"),
       "sh",
@@ -517,7 +499,7 @@ describe("isCommandGate: harness launchers are agents (spec D17)", () => {
   it("a command or cli key that maps to a hook harness row is a worker", () => {
     expect(gate(undefined, "claude --model opus")).toBe(false);
     expect(gate(undefined, "/usr/local/bin/codex")).toBe(false);
-    expect(gate(undefined, "cursor-agent")).toBe(false);
+    expect(gate(undefined, "grok")).toBe(false);
     expect(gate("claude-big", "my-wrapper --x")).toBe(false);
     expect(gate("muse", "launch.sh")).toBe(false);
   });

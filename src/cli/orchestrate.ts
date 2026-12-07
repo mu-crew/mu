@@ -126,7 +126,7 @@ export function wireOrchestrateCommand(program: Command): void {
     )
     .option(
       "--cli <cli>",
-      "agent CLI key (default: pi): claude, codex, cursor-agent, muse, pi, or a key whose $MU_<UPPER_CLI>_COMMAND names one",
+      "agent CLI key (default: pi): claude, codex, grok, muse, pi, or a key whose $MU_<UPPER_CLI>_COMMAND names one",
     )
     .option(
       "--name <name>",

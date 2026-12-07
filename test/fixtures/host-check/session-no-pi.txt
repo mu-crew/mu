@@ -3,7 +3,7 @@ exit: 0
 --- stdout
 ok   reachable exec answered
 ok   repo      <DIR>
-ok   harnesses claude (<DIR>/bin-claude/claude); not found: codex, cursor-agent, muse, pi
+ok   harnesses claude (<DIR>/bin-claude/claude); not found: codex, grok, muse, pi
 ok   hooks     claude: mu hook stop claude
 skip pi        skipped: the host has no pi
 skip extension skipped: the host has no pi
@@ -13,6 +13,6 @@ skip extension skipped: the host has no pi
 $ mu host check dev --json
 exit: 0
 --- stdout
-{"ok":true,"data":{"host":"dev","ok":true,"steps":[{"step":"reachable","ok":true,"detail":"exec answered"},{"step":"repo","ok":true,"detail":"<DIR>"},{"step":"harnesses","ok":true,"detail":"claude (<DIR>/bin-claude/claude); not found: codex, cursor-agent, muse, pi"},{"step":"hooks","ok":true,"detail":"claude: mu hook stop claude"},{"step":"pi","ok":null,"detail":"skipped: the host has no pi"},{"step":"extension","ok":null,"detail":"skipped: the host has no pi"}],"warnings":[],"capabilities":{"probedAt":"<TIME>","shell":"login","harnesses":{"claude":{"command":"<DIR>/bin-claude/claude","murmurHooks":null,"muHooks":true},"codex":{"command":null,"murmurHooks":null,"muHooks":false},"cursor-agent":{"command":null,"murmurHooks":null,"muHooks":false},"muse":{"command":null,"murmurHooks":null,"muHooks":false},"pi":{"command":null,"murmurHooks":null,"muHooks":null}}}},"next":null}
+{"ok":true,"data":{"host":"dev","ok":true,"steps":[{"step":"reachable","ok":true,"detail":"exec answered"},{"step":"repo","ok":true,"detail":"<DIR>"},{"step":"harnesses","ok":true,"detail":"claude (<DIR>/bin-claude/claude); not found: codex, grok, muse, pi"},{"step":"hooks","ok":true,"detail":"claude: mu hook stop claude"},{"step":"pi","ok":null,"detail":"skipped: the host has no pi"},{"step":"extension","ok":null,"detail":"skipped: the host has no pi"}],"warnings":[],"capabilities":{"probedAt":"<TIME>","shell":"login","harnesses":{"claude":{"command":"<DIR>/bin-claude/claude","murmurHooks":null,"muHooks":true},"codex":{"command":null,"murmurHooks":null,"muHooks":false},"grok":{"command":null,"murmurHooks":null,"muHooks":false},"muse":{"command":null,"murmurHooks":null,"muHooks":false},"pi":{"command":null,"murmurHooks":null,"muHooks":null}}}},"next":null}
 --- stderr
 

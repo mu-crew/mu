@@ -94,7 +94,7 @@ afterEach(() => {
 });
 
 /** A live `hooks` agent of `cli` on %3: started, three turns settled ("run 3" last), idle. */
-function live(cli: "claude" | "codex" | "cursor-agent"): DeliveryTarget {
+function live(cli: "claude" | "codex" | "grok"): DeliveryTarget {
   const agent: AgentRow = insertAgent(db, {
     name: cli,
     workstream: WS,
@@ -102,7 +102,7 @@ function live(cli: "claude" | "codex" | "cursor-agent"): DeliveryTarget {
     cli,
     channel: "hooks",
   });
-  fake.freshCommand = cli === "claude" ? "/clear" : cli === "codex" ? "/new" : "/new-chat";
+  fake.freshCommand = cli === "claude" ? "/clear" : "/new";
   fake.freshMode = cli === "claude" ? "immediate" : "first-prompt";
   fake.onEscape = "event";
   fake.emit("session_start", { source: "startup" });
@@ -465,18 +465,12 @@ describe("settle and last text on hooks", () => {
     expect(await w?.settled).toMatchObject({ settled: true, runs: 4, lastText: "run 3" });
   });
 
-  it("cursor-agent's text that lands after its stop is waited for", async () => {
-    const t = live("cursor-agent");
+  it("grok's stop text is returned directly with the settled turn", async () => {
+    const t = live("grok");
     const w = await hooksChannel.watch(t, signal(), { afterRuns: 3 });
-    fake.emit("prompt_submitted", { generation_id: "g4" });
-    fake.emit("turn_stopped", { generation_id: "g4" });
-    let reads = 0;
-    // afterAgentResponse, a few reads after the stop.
-    fake.onRead = () => {
-      if (++reads === 3) fake.emit("turn_stopped", { generation_id: "g4", text: "late" });
-      return undefined;
-    };
-    expect(await w?.settled).toMatchObject({ settled: true, runs: 4, lastText: "late" });
+    fake.emit("prompt_submitted");
+    fake.emit("turn_stopped", { text: "grok done" });
+    expect(await w?.settled).toMatchObject({ settled: true, runs: 4, lastText: "grok done" });
   });
 
   it("a failed turn carries its error and not the previous text", async () => {
@@ -704,19 +698,14 @@ describe("last text of a turn that ended before the read", () => {
     expect(failed?.lastText).toBeUndefined();
   });
 
-  it("cursor-agent: its late text is waited for even when the stop was read first", async () => {
-    const t = live("cursor-agent");
-    fake.emit("prompt_submitted", { generation_id: "g4" });
-    fake.emit("turn_stopped", { generation_id: "g4" });
-    let reads = 0;
-    fake.onRead = () => {
-      if (++reads === 3) fake.emit("turn_stopped", { generation_id: "g4", text: "late" });
-      return undefined;
-    };
+  it("grok: lastRun returns the settled turn's text", async () => {
+    const t = live("grok");
+    fake.emit("prompt_submitted");
+    fake.emit("turn_stopped", { text: "grok done" });
     expect(await hooksChannel.lastRun(t, { afterRuns: 3, ms: 100 })).toMatchObject({
       settled: true,
       runs: 4,
-      lastText: "late",
+      lastText: "grok done",
     });
   });
 });

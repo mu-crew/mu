@@ -110,7 +110,7 @@ describe("docs: every harness first-class", () => {
     const skill = read("skills/mu/SKILL.md");
     const noMux = skill.replace(/^- \*\*mux\*\*.*\n/m, "");
     expect(skillChannels(noMux)).not.toEqual([...CHANNEL_NAMES]);
-    expect(hooksBullet(skill.replace("cursor-agent, ", ""))).not.toContain("cursor-agent");
+    expect(hooksBullet(skill.replace("grok, ", ""))).not.toContain("grok");
   });
 
   it("each named recipe gives the non-pi path", () => {

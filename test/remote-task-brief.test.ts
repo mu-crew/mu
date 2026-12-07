@@ -201,7 +201,7 @@ describe("a remote claude worker and a remote pi worker on one host (spec D17)",
       [
         "MU_HARNESS claude 1 1 /usr/bin/claude",
         "MU_HARNESS codex 0 0 ",
-        "MU_HARNESS cursor-agent 0 0 ",
+        "MU_HARNESS grok 0 0 ",
         "MU_HARNESS muse 0 - ",
         "MU_HARNESS pi - - /usr/bin/pi",
       ].join("\n"),

@@ -45,14 +45,14 @@ describe("checkMuHooks", () => {
   });
 
   it("ok after mu init, for the four hook harnesses, never pi", () => {
-    for (const d of [".claude", ".codex", ".cursor", ".config/muse"])
+    for (const d of [".claude", ".codex", ".grok", ".config/muse"])
       mkdirSync(join(home, d), { recursive: true });
     runInit({ home, packageRoot: root, env: {} });
     const r = checkMuHooks(home, {});
     expect(r.map((x) => [x.name, x.severity])).toEqual([
       ["claude", "ok"],
       ["codex", "ok"],
-      ["cursor-agent", "ok"],
+      ["grok", "ok"],
       ["muse", "ok"],
     ]);
   });
@@ -95,9 +95,9 @@ describe("checkMuHooks", () => {
   });
 
   it("a file it cannot read as a hook config is a warn row", () => {
-    write(join(home, ".cursor", "hooks.json"), "{ not json");
-    expect(rows()["cursor-agent"]).toMatchObject({ severity: "warn" });
-    expect(rows()["cursor-agent"]?.detail).toMatch(/cannot check it: it is not valid JSON/);
+    write(join(home, ".grok", "hooks", "hooks.json"), "{ not json");
+    expect(rows().grok).toMatchObject({ severity: "warn" });
+    expect(rows().grok?.detail).toMatch(/cannot check it: it is not valid JSON/);
   });
 
   it("reads claude's and codex's file where CLAUDE_CONFIG_DIR and CODEX_HOME move them", () => {
@@ -132,7 +132,7 @@ describe("mu doctor: the hooks section", () => {
     await withEnv("MU_INIT_HOME", home, async () => {
       const human = await runCli(["doctor"], join(tmp, "mu.db"));
       expect(plain(human.stdout)).toMatch(
-        /\nhooks\n\s+osc 7501\s+: (?:ok|WARN) .*\n\s+mu hook stop\s+: ok no claude, codex, cursor-agent or muse config here/,
+        /\nhooks\n\s+osc 7501\s+: (?:ok|WARN) .*\n\s+mu hook stop\s+: ok no claude, codex, grok or muse config here/,
       );
     });
   });

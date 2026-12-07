@@ -20,7 +20,7 @@ export function envVarNameForCli(cli: string): string {
 }
 
 /** The agent CLIs mu treats as first-class. */
-export const HARNESSES = ["claude", "codex", "cursor-agent", "muse", "pi"] as const;
+export const HARNESSES = ["claude", "codex", "grok", "muse", "pi"] as const;
 export type Harness = (typeof HARNESSES)[number];
 
 /** The channel a harness's panes use unless told otherwise (spec D4). */
@@ -288,50 +288,45 @@ export const HARNESS_TABLE: Readonly<Record<Harness, HarnessRow>> = deepFreeze({
     // `~/.agents/skills`, which is pi's too: never that one.
     skillLocation: "~/.codex/skills/",
   },
-  "cursor-agent": {
-    id: "cursor-agent",
-    names: ["cursor-agent"],
-    packages: ["cursor-agent"],
-    displayName: "cursor-agent",
+  grok: {
+    id: "grok",
+    names: ["grok", "agent-host", "xai-grok-agent-host"],
+    packages: [".grok", "grok"],
+    displayName: "Grok",
     defaultChannel: "hooks",
-    processChain: ["cursor-agent"],
-    hookConfig: ["~/.cursor/hooks.json", ".cursor/hooks.json"],
+    processChain: ["grok", "agent-host"],
+    hookConfig: ["~/.grok/hooks/hooks.json", ".grok/hooks/*.json"],
     hookEnv: "full",
     hooksSandboxed: false,
     events: {
-      prompt_submitted: on("beforeSubmitPrompt"),
+      prompt_submitted: on("UserPromptSubmit"),
       permission_requested: [],
-      turn_stopped: [{ name: "stop", status: "completed" }],
-      // An `error` stop that follows an `aborted` one is dropped (dropEvents), not a failure.
-      turn_failed: [{ name: "stop", status: "error" }],
-      interrupted: [{ name: "stop", status: "aborted" }],
-      session_start: on("sessionStart"),
-      session_end: on("sessionEnd"),
+      turn_stopped: on("Stop"),
+      turn_failed: on("StopFailure"),
+      interrupted: on("StopCancelled"),
+      session_start: on("SessionStart"),
+      session_end: on("SessionEnd"),
     },
-    lastText: "afterAgentResponse.text",
-    textFollowsStop: true,
-    dropEvents: ["the error stop after an aborted stop of the same generation_id"],
-    neverStore: ["user_email", "CURSOR_USER_EMAIL", "CURSOR_ASKPASS_SECRET"],
-    freshCommand: "/new-chat",
+    lastText: "Stop.last_assistant_message",
+    textFollowsStop: false,
+    dropEvents: ["session-end Stop (reason: channel_closed | shutdown)"],
+    neverStore: ["XAI_API_KEY", "GROK_AUTH_PATH"],
+    freshCommand: "/new",
     freshSessionStart: null,
     startupSessionStart: "immediate",
     readyMarks: null,
-    interruptKey: "Escape",
+    interruptKey: "C-c",
     clearInputKey: "C-u",
     canBlockOnStop: true,
-    sandboxMarkerEnv: ["CURSOR_AGENT", "CURSOR_CONVERSATION_ID"],
-    sessions: "~/.cursor/projects/*/agent-transcripts/ (not SQLite chats)",
+    sandboxMarkerEnv: ["GROK_SESSION_ID", "GROK_WORKSPACE_ROOT"],
+    sessions: "~/.grok/sessions/",
     sessionsBackedUp: true,
     trustFlag: ["--trust"],
     launchFlags: [],
     modelFlag: "--model",
-    // `--sandbox` takes a value (`enabled` or `disabled`): bare, cursor-agent refuses to start.
     autoApproveFlags: ["--sandbox", "enabled"],
-    approvalOptions: ["--sandbox", "-f", "--force", "--yolo"],
-    // Its first-party personal skills, read from cursor-agent 2026.10.22's
-    // bundle (`skills-cursor/` is its own built-ins). It also reads
-    // `~/.agents/skills`, which is pi's too: never that one.
-    skillLocation: "~/.cursor/skills/",
+    approvalOptions: ["--sandbox", "--always-approve", "--permission-mode"],
+    skillLocation: "~/.grok/skills/",
   },
   muse: {
     id: "muse",
@@ -436,6 +431,7 @@ export const CONFIG_DIR_ENV: Readonly<Partial<Record<Harness, { name: string; di
   Object.freeze({
     claude: { name: "CLAUDE_CONFIG_DIR", dir: ".claude" },
     codex: { name: "CODEX_HOME", dir: ".codex" },
+    grok: { name: "GROK_HOME", dir: ".grok" },
   });
 
 /**

@@ -47,7 +47,7 @@ import {
   type ProcessTable,
   readProcessTable,
 } from "./hook-chain.js";
-import { REMOTE_TURN_IDENTITY, type RecordedTurn, recordStop, recordText } from "./hook-record.js";
+import { REMOTE_TURN_IDENTITY, type RecordedTurn, recordStop } from "./hook-record.js";
 import { closeNudgeText, keepDrivingRule } from "./nudge-text.js";
 import { listTasksByOwner } from "./tasks/queries.js";
 import { consumedEvents, eventLine, owedLine, recs } from "./wait-event-text.js";
@@ -118,20 +118,22 @@ interface StopPayload {
 
 function payloadOf(raw: unknown): StopPayload {
   const p = typeof raw === "object" && raw !== null ? (raw as Record<string, unknown>) : {};
-  const sid = typeof p.session_id === "string" && p.session_id !== "" ? p.session_id : null;
-  // claude and codex: stop_hook_active; cursor-agent: loop_count (0 for a user's turn).
-  const resumed =
-    typeof p.stop_hook_active === "boolean"
-      ? p.stop_hook_active
-      : typeof p.loop_count === "number"
-        ? p.loop_count > 0
-        : null;
+  const rawSid = p.session_id ?? p.sessionId;
+  const sid = typeof rawSid === "string" && rawSid !== "" ? rawSid : null;
+  const rawActive = p.stop_hook_active ?? p.stopHookActive;
+  const resumed = typeof rawActive === "boolean" ? rawActive : null;
+  const rawText = p.last_assistant_message ?? p.lastAssistantMessage;
   return {
     sessionId: sid,
     resumed,
-    status: typeof p.status === "string" ? p.status : null,
+    status:
+      typeof p.status === "string"
+        ? p.status
+        : typeof p.reason === "string"
+          ? p.reason
+          : null,
     transcriptNull: "transcript_path" in p && p.transcript_path === null,
-    lastText: typeof p.last_assistant_message === "string" ? p.last_assistant_message : null,
+    lastText: typeof rawText === "string" ? rawText : null,
   };
 }
 
@@ -139,9 +141,9 @@ function payloadOf(raw: unknown): StopPayload {
 function skipped(harness: Harness, p: StopPayload): string | undefined {
   // codex's hidden title-generation session fires Stop with no transcript (D6 drop rule).
   if (harness === "codex" && p.transcriptNull) return "codex title-generation session";
-  // cursor-agent's aborted or failed stop is not a completed turn: Esc or an error, stop.
-  if (harness === "cursor-agent" && p.status !== null && p.status !== "completed") {
-    return `turn ${p.status}`;
+  // grok fires a session-end Stop with reason "channel_closed" or "shutdown" (not a turn end).
+  if (harness === "grok" && (p.status === "channel_closed" || p.status === "shutdown")) {
+    return `session ${p.status}`;
   }
   return undefined;
 }
@@ -282,9 +284,8 @@ export function owedReason(n: number, max: number): string {
 // ─── the hook ──────────────────────────────────────────────────────
 
 /** The answer to one Stop, as the harness reads it: "" lets the turn end. */
-export function stopHookOutput(harness: string, d: StopDecision): string {
+export function stopHookOutput(_harness: string, d: StopDecision): string {
   if (d.decision === "allow") return "";
-  if (harness === "cursor-agent") return JSON.stringify({ followup_message: d.reason });
   return JSON.stringify({ decision: "block", reason: d.reason });
 }
 
@@ -547,7 +548,7 @@ async function applyStopClose(
   }
 }
 
-/** muse Stop and cursor afterAgentResponse: guarded, silent, record-only. */
+/** muse Stop: guarded, silent, record-only. */
 export function runRecordHook(
   db: Db,
   harness: string,
@@ -565,16 +566,14 @@ export function runRecordHook(
     if (!who.ok) {
       if (who.reason === "remote" && who.remoteKey !== undefined) {
         const key = { paneId: who.remoteKey, identity: REMOTE_TURN_IDENTITY };
-        if (harness === "cursor-agent") recordText(db, key, payload);
-        else if (harness === "muse") recordStop(db, key, payload);
+        if (harness === "muse") recordStop(db, key, payload);
       }
       return;
     }
     const row = getAgent(db, who.agent.name, who.agent.workstream);
     if (row === undefined) return;
     const key = { paneId: row.paneId, identity: row.paneIdentity ?? null };
-    if (harness === "cursor-agent") recordText(db, key, payload);
-    else if (harness === "muse") recordStop(db, key, payload);
+    if (harness === "muse") recordStop(db, key, payload);
   } catch {
     /* a recorder never blocks or fails the turn */
   }

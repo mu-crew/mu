@@ -108,13 +108,9 @@ describe("mu init: hook entries", () => {
     write([".codex", "hooks.json"], {
       hooks: { Stop: [{ hooks: [{ type: "command", command: "murmur hook codex" }] }] },
     });
-    write([".cursor", "hooks.json"], {
-      version: 1,
+    write([".grok", "hooks", "hooks.json"], {
       hooks: {
-        stop: [{ command: "muzzle hook cursor" }],
-        afterAgentResponse: [
-          { command: "mu hook record cursor-agent || true", timeout: 600, loop_limit: null },
-        ],
+        PreToolUse: [{ matcher: "Bash", hooks: [{ type: "command", command: "muzzle hook grok" }] }],
       },
     });
     const muse = {
@@ -134,7 +130,7 @@ describe("mu init: hook entries", () => {
     expect(state(first, "hooks")).toEqual({
       claude: "written",
       codex: "written",
-      "cursor-agent": "written",
+      grok: "written",
       muse: "written",
       pi: "none",
     });
@@ -162,16 +158,9 @@ describe("mu init: hook entries", () => {
       "murmur hook codex",
       muHookCommand("codex"),
     ]);
-    expect(json(".cursor", "hooks.json")).toEqual({
-      version: 1,
-      hooks: {
-        afterAgentResponse: [{ command: "mu hook record cursor-agent || true", timeout: 5 }],
-        stop: [
-          { command: "muzzle hook cursor" },
-          { command: muHookCommand("cursor-agent"), timeout: 600, loop_limit: null },
-        ],
-      },
-    });
+    expect(grouped(json(".grok", "hooks", "hooks.json"), "Stop")).toEqual([
+      muHookCommand("grok"),
+    ]);
     expect(grouped(json(".config", "muse", "settings.json"), "Stop")).toEqual([
       "murmur hook muse",
       "mu hook record muse || true",
@@ -180,7 +169,7 @@ describe("mu init: hook entries", () => {
     const files = [
       ".claude/settings.json",
       ".codex/hooks.json",
-      ".cursor/hooks.json",
+      ".grok/hooks/hooks.json",
       ".config/muse/settings.json",
     ];
     const before = files.map((f) => read(f));
@@ -188,7 +177,7 @@ describe("mu init: hook entries", () => {
     expect(state(second, "hooks")).toEqual({
       claude: "unchanged",
       codex: "unchanged",
-      "cursor-agent": "unchanged",
+      grok: "unchanged",
       muse: "unchanged",
       pi: "none",
     });
@@ -196,7 +185,7 @@ describe("mu init: hook entries", () => {
   });
 
   it("writes entries the host probe recognises as mu's", () => {
-    runInit({ home, packageRoot: root, harnesses: ["claude", "codex", "cursor-agent", "muse"] });
+    runInit({ home, packageRoot: root, harnesses: ["claude", "codex", "grok", "muse"] });
     const out = execFileSync("/bin/sh", ["-c", harnessProbeScript()], {
       env: { HOME: home, PATH: "/usr/bin:/bin" },
       encoding: "utf8",
@@ -204,26 +193,8 @@ describe("mu init: hook entries", () => {
     const caps = parseHarnessProbe(out, "sh");
     expect(caps?.harnesses.claude.muHooks).toBe(true);
     expect(caps?.harnesses.codex.muHooks).toBe(true);
-    expect(caps?.harnesses["cursor-agent"].muHooks).toBe(true);
+    expect(caps?.harnesses.grok.muHooks).toBe(true);
     expect(caps?.harnesses.muse.muHooks).toBe(true);
-  });
-
-  it("the host probe requires cursor Stop and afterAgentResponse on their own events", () => {
-    const stop = { command: "mu hook stop cursor-agent" };
-    const response = { command: "mu hook record cursor-agent" };
-    for (const [hooks, expected] of [
-      [{ stop: [stop] }, false],
-      [{ afterAgentResponse: [response] }, false],
-      [{ stop: [stop, response], afterAgentResponse: [] }, false],
-      [{ stop: [stop], afterAgentResponse: [response] }, true],
-    ] as const) {
-      write([".cursor", "hooks.json"], { version: 1, hooks });
-      const out = execFileSync("/bin/sh", ["-c", harnessProbeScript()], {
-        env: { HOME: home, PATH: "/usr/bin:/bin" },
-        encoding: "utf8",
-      });
-      expect(parseHarnessProbe(out, "sh")?.harnesses["cursor-agent"].muHooks).toBe(expected);
-    }
   });
 
   it("adds none beside an entry mu did not write that already runs mu hook stop", () => {
@@ -303,12 +274,12 @@ describe("mu init: hook entries", () => {
   it("refuses a file it cannot read as a hook config, and still writes the others", () => {
     write([".claude", "settings.json"], "{ not json");
     write([".codex", "hooks.json"], { hooks: { Stop: { not: "a list" } } });
-    mkdirSync(at(".cursor"));
+    mkdirSync(at(".grok"));
     const r = runInit({ home, packageRoot: root });
     expect(state(r, "hooks")).toMatchObject({
       claude: "refused",
       codex: "refused",
-      "cursor-agent": "written",
+      grok: "written",
     });
     expect(initRefused(r)).toBe(true);
     expect(read(".claude", "settings.json")).toBe("{ not json");
@@ -351,7 +322,7 @@ describe("mu init: hook entries", () => {
     expect(state(r, "hooks")).toMatchObject({ claude: "skipped", codex: "written" });
     expect(state(r, "skills")).toMatchObject({ claude: "skipped", codex: "written" });
     expect(existsSync(at(".claude"))).toBe(false);
-    expect(existsSync(at(".cursor"))).toBe(false);
+    expect(existsSync(at(".grok"))).toBe(false);
     const named = runInit({ home, packageRoot: root, harnesses: ["claude"] });
     expect(grouped(json(".claude", "settings.json"), "Stop")).toEqual([muHookCommand("claude")]);
     // codex is set up here; --harness left it out, and says so.
@@ -364,12 +335,12 @@ describe("mu init: hook entries", () => {
 
 describe("mu init: the skill", () => {
   it("twice: one copy per harness, nothing where pi reads skills", () => {
-    for (const d of [".claude", ".codex", ".cursor", ".pi"]) mkdirSync(at(d));
+    for (const d of [".claude", ".codex", ".grok", ".pi"]) mkdirSync(at(d));
     const first = runInit({ home, packageRoot: root });
     expect(state(first, "skills")).toEqual({
       claude: "written",
       codex: "written",
-      "cursor-agent": "covered",
+      grok: "written",
       muse: "none",
       pi: "none",
     });
@@ -377,37 +348,21 @@ describe("mu init: the skill", () => {
     expect(read(".codex", "skills", "mu", "recipes", "worker.md")).toBe(
       readFileSync(join(root, "skills", "mu", "recipes", "worker.md"), "utf8"),
     );
+    expect(read(".grok", "skills", "mu", "SKILL.md")).toBe(shippedSkill);
     const files = tree();
     const second = runInit({ home, packageRoot: root });
     expect(state(second, "skills")).toMatchObject({
       claude: "unchanged",
       codex: "unchanged",
-      "cursor-agent": "covered",
+      grok: "unchanged",
     });
     expect(tree()).toEqual(files);
-    // One copy in each of claude's and codex's dirs; cursor-agent reads those
-    // (its third-party skills) and gets none of its own.
     expect(muSkills([".claude", "skills"])).toHaveLength(1);
     expect(muSkills([".codex", "skills"])).toHaveLength(1);
-    expect(existsSync(at(".cursor", "skills", "mu"))).toBe(false);
+    expect(muSkills([".grok", "skills"])).toHaveLength(1);
     // pi reads only its own dirs and the package: no mu skill there.
     for (const d of piSkillDirs(home)) expect(existsSync(d)).toBe(false);
     expect(files.some((f) => f.startsWith(".agents/"))).toBe(false);
-  });
-
-  it("gives cursor-agent its own copy only while no other harness dir holds one", () => {
-    mkdirSync(at(".cursor"));
-    const alone = runInit({ home, packageRoot: root });
-    expect(state(alone, "skills")["cursor-agent"]).toBe("written");
-    expect(read(".cursor", "skills", "mu", "SKILL.md")).toBe(shippedSkill);
-
-    mkdirSync(at(".claude"));
-    const both = runInit({ home, packageRoot: root });
-    expect(state(both, "skills")).toMatchObject({ claude: "written", "cursor-agent": "written" });
-    expect(both.skills.find((i) => i.harness === "cursor-agent")?.detail).toMatch(/^removed/);
-    expect(muSkills([".cursor", "skills"], [".claude", "skills"], [".codex", "skills"])).toEqual([
-      at(".claude", "skills", "mu"),
-    ]);
   });
 
   it("leaves a skill it did not write, or one edited since, as found", () => {
@@ -497,10 +452,10 @@ describe("mu init: the prompts, as skills", () => {
 
   it("twice: every shipped prompt once, user-invoked only, never for codex or where pi reads", () => {
     expect(promptNames.length).toBeGreaterThan(0);
-    for (const d of [".claude", ".codex", ".cursor"]) mkdirSync(at(d));
+    for (const d of [".claude", ".codex", ".grok"]) mkdirSync(at(d));
     const first = runInit({ home, packageRoot: root });
     expect(promptState(first, "claude")).toEqual(["written"]);
-    expect(promptState(first, "cursor-agent")).toEqual(["covered"]);
+    expect(promptState(first, "grok")).toEqual(["written"]);
     // codex has no verified way to keep a skill from its model: a prompt skill would start a crew.
     expect(first.prompts.find((i) => i.harness === "codex")).toMatchObject({
       state: "none",
@@ -523,7 +478,7 @@ describe("mu init: the prompts, as skills", () => {
       const recipe = /recipes\/[a-z-]+\.md/.exec(skill)?.[0] ?? "";
       expect(existsSync(at(".claude", "skills", "mu", recipe)), `${name} -> ${recipe}`).toBe(true);
       expect(existsSync(at(".claude", "skills", name, SKILL_MARKER))).toBe(true);
-      expect(existsSync(at(".cursor", "skills", name))).toBe(false);
+      expect(existsSync(at(".grok", "skills", name, SKILL_MARKER))).toBe(true);
     }
     const files = tree();
     const second = runInit({ home, packageRoot: root });
@@ -532,12 +487,12 @@ describe("mu init: the prompts, as skills", () => {
     for (const d of piSkillDirs(home)) expect(existsSync(d)).toBe(false);
   });
 
-  it("gives cursor-agent its own copies, user-invoked only, while claude's dir holds none", () => {
-    mkdirSync(at(".cursor"));
+  it("gives grok its own copies, user-invoked only", () => {
+    mkdirSync(at(".grok"));
     const r = runInit({ home, packageRoot: root });
-    expect(promptState(r, "cursor-agent")).toEqual(["written"]);
-    expect(readdirSync(at(".cursor", "skills")).sort()).toEqual(["mu", ...promptNames].sort());
-    expect(read(".cursor", "skills", "mu-review", "SKILL.md")).toContain(
+    expect(promptState(r, "grok")).toEqual(["written"]);
+    expect(readdirSync(at(".grok", "skills")).sort()).toEqual(["mu", ...promptNames].sort());
+    expect(read(".grok", "skills", "mu-review", "SKILL.md")).toContain(
       "\ndisable-model-invocation: true\n",
     );
   });
@@ -592,15 +547,15 @@ describe("mu init: the prompts, as skills", () => {
       "c.md": prompt("c"),
     });
     mkdirSync(at(".claude"));
-    mkdirSync(at(".cursor"));
+    mkdirSync(at(".grok"));
     const r = runInit({ home, packageRoot: next });
-    for (const h of ["claude", "cursor-agent"]) {
+    for (const h of ["claude", "grok"]) {
       expect(
         r.prompts.filter((i) => i.harness === h).map((i) => [basename(i.path ?? ""), i.state]),
       ).toEqual([
-        ["a", h === "claude" ? "written" : "covered"],
+        ["a", "written"],
         ["broken", "refused"],
-        ["c", h === "claude" ? "written" : "covered"],
+        ["c", "written"],
       ]);
     }
     expect(r.prompts.find((i) => i.state === "refused")?.detail).toContain("broken.md");
@@ -630,20 +585,7 @@ describe("mu init: CLI", () => {
     });
   });
 
-  it("names what each grouped prompt line did: cursor-agent's own copies removed once claude holds them", async () => {
-    mkdirSync(at(".cursor"));
-    await withEnv("MU_INIT_HOME", home, async () => {
-      await runCli(["init"], join(tmp, "mu.db"));
-      mkdirSync(at(".claude"));
-      const human = await runCli(["init"], join(tmp, "mu.db"));
-      expect(human.stdout).toMatch(
-        new RegExp(
-          `prompts cursor-agent: .* written ${promptNames.length} \\(removed: cursor-agent reads `,
-        ),
-      );
-      expect(existsSync(at(".cursor", "skills", "mu-review"))).toBe(false);
-    });
-  });
+
 
   it("refuses an unknown --harness before writing anything", async () => {
     await withEnv("MU_INIT_HOME", home, async () => {
@@ -670,53 +612,46 @@ describe("mu init: CLI", () => {
 });
 
 describe("mu init: CLAUDE_CONFIG_DIR and CODEX_HOME", () => {
-  it("writes claude's and codex's hook entry and skills where the variables move them, nothing under ~/.claude or ~/.codex", () => {
-    const env = { CLAUDE_CONFIG_DIR: join(tmp, "claude-cfg"), CODEX_HOME: join(tmp, "codex-home") };
+  it("writes claude's, codex's and grok's hook entry and skills where the variables move them", () => {
+    const env = {
+      CLAUDE_CONFIG_DIR: join(tmp, "claude-cfg"),
+      CODEX_HOME: join(tmp, "codex-home"),
+      GROK_HOME: join(tmp, "grok-home"),
+    };
     mkdirSync(env.CLAUDE_CONFIG_DIR);
     mkdirSync(env.CODEX_HOME);
-    mkdirSync(at(".cursor"));
+    mkdirSync(env.GROK_HOME);
     const r = runInit({ home, packageRoot: root, env });
     expect(state(r, "hooks")).toMatchObject({
       claude: "written",
       codex: "written",
-      "cursor-agent": "written",
+      grok: "written",
     });
     const moved = (...p: string[]) => JSON.parse(readFileSync(join(...p), "utf8"));
     expect(grouped(moved(env.CLAUDE_CONFIG_DIR, "settings.json"), "Stop")).toEqual([
       muHookCommand("claude"),
     ]);
     expect(grouped(moved(env.CODEX_HOME, "hooks.json"), "Stop")).toEqual([muHookCommand("codex")]);
+    expect(grouped(moved(env.GROK_HOME, "hooks", "hooks.json"), "Stop")).toEqual([
+      muHookCommand("grok"),
+    ]);
     expect(readFileSync(join(env.CLAUDE_CONFIG_DIR, "skills", "mu", "SKILL.md"), "utf8")).toBe(
       shippedSkill,
     );
     expect(existsSync(join(env.CODEX_HOME, "skills", "mu", "SKILL.md"))).toBe(true);
+    expect(existsSync(join(env.GROK_HOME, "skills", "mu", "SKILL.md"))).toBe(true);
     expect(existsSync(join(env.CLAUDE_CONFIG_DIR, "skills", "mu-review", "SKILL.md"))).toBe(true);
-    // cursor-agent ignores both variables and reads only ~/.claude and ~/.codex:
-    // the moved copies do not cover it, so it gets its own
-    expect(state(r, "skills")["cursor-agent"]).toBe("written");
-    expect(existsSync(at(".cursor", "skills", "mu", "SKILL.md"))).toBe(true);
-    expect(r.prompts.filter((i) => i.harness === "cursor-agent").map((i) => i.state)).not.toContain(
-      "covered",
-    );
-    expect(existsSync(at(".cursor", "skills", "mu-review", "SKILL.md"))).toBe(true);
-    expect(tree().filter((f) => f.startsWith(".claude/") || f.startsWith(".codex/"))).toEqual([]);
+    expect(existsSync(join(env.GROK_HOME, "skills", "mu-review", "SKILL.md"))).toBe(true);
+    expect(
+      tree().filter(
+        (f) => f.startsWith(".claude/") || f.startsWith(".codex/") || f.startsWith(".grok/"),
+      ),
+    ).toEqual([]);
     expect(state(runInit({ home, packageRoot: root, env }), "hooks")).toMatchObject({
       claude: "unchanged",
       codex: "unchanged",
+      grok: "unchanged",
     });
-  });
-
-  it("a skill in ~/.claude/skills still covers cursor-agent when CLAUDE_CONFIG_DIR moves claude's", () => {
-    const env = { CLAUDE_CONFIG_DIR: join(tmp, "claude-cfg") };
-    mkdirSync(env.CLAUDE_CONFIG_DIR);
-    mkdirSync(at(".cursor"));
-    write([".claude", "skills", "mu", "SKILL.md"], "---\nname: mu\n---\nstale\n");
-    const r = runInit({ home, packageRoot: root, env });
-    expect(state(r, "skills")["cursor-agent"]).toBe("covered");
-    expect(r.skills.find((i) => i.harness === "cursor-agent")?.detail).toContain(
-      join(home, ".claude", "skills"),
-    );
-    expect(existsSync(at(".cursor", "skills", "mu"))).toBe(false);
   });
 
   it("set up here means the moved directory exists; ~/.codex alone does not count", () => {

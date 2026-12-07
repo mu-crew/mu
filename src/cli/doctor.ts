@@ -384,7 +384,7 @@ export async function cmdDoctor(
   const hooks = checkMuHooks(initHome());
   if (hooks.length === 0) {
     console.log(
-      `  ${"mu hook stop".padEnd(16)} : ${pc.green("ok")} ${pc.dim("no claude, codex, cursor-agent or muse config here")}`,
+      `  ${"mu hook stop".padEnd(16)} : ${pc.green("ok")} ${pc.dim("no claude, codex, grok or muse config here")}`,
     );
   } else if (printHazards(hooks)) {
     sawHazard = true;

@@ -12,7 +12,7 @@ task DAG in SQLite. Each agent gets its own git worktree.
   change, so `mu log --group <group>` shows one action and `mu rebuild`
   replays the whole history.
 - **Five first-class agent CLIs, mixed.** pi, Claude Code, Codex,
-  cursor-agent and Muse Code each orchestrate and work, side by side in one
+  Grok and Muse Code each orchestrate and work, side by side in one
   crew, locally and on remote hosts. pi has the exact channel: mu's pi
   extension serves a control socket inside each agent, so send, state, wait,
   and abort are exact, locally and over ssh. The other four are driven by
@@ -30,7 +30,7 @@ task DAG in SQLite. Each agent gets its own git worktree.
 - **One wait.** `mu wait` blocks until the first event you own (closed,
   settled, needs you, dead, stalled) and prints one JSON result with a
   `resume` command. In pi, the extension runs it for you, and in Claude
-  Code, Codex and cursor-agent mu's Stop hook does, so an orchestrator
+  Code, Codex and Grok mu's Stop hook does, so an orchestrator
   keeps driving until nothing is owed.
 - **Recorded checks.** A `mu_delegate` call is a fresh-context helper
   recorded as a task with a durable id; with no multiplexer it runs as a
@@ -50,12 +50,12 @@ or older? Read [How to upgrade mu](docs/guide/upgrade.md) before you install.
 ```bash
 npm i -g @mu-crew/mu         # or: nix profile add github:mu-crew/mu (also exposes overlays.default)
 pi install npm:@mu-crew/mu   # pi: extension (control socket, mu_delegate), the mu skill, recipe prompts
-mu init                      # Claude Code, Codex, cursor-agent, Muse Code: mu's Stop/record hook entry, skill (prompt skills: not Codex)
+mu init                      # Claude Code, Codex, Grok, Muse Code: mu's Stop/record hook entry, skill (prompt skills: not Codex)
 mu doctor
 ```
 
 Install only what your harnesses need: the pi package for pi, and `mu init`
-for Claude Code, Codex, cursor-agent and Muse Code (on vtmux ≥ 3.8-rc3 with
+for Claude Code, Codex, Grok and Muse Code (on vtmux ≥ 3.8-rc3 with
 `vtmux-program-status on` or Rex for OSC 7501 pane state; murmur 2.x hooks
 are no longer used).
 Each `init` touches only entries it wrote. Read
@@ -70,7 +70,7 @@ You need:
   ([choosing one](docs/guide/backends.md)). `mu doctor` reports which one
   is active. Without any, task verbs
   and pi's `mu_delegate` still work (a delegate runs as a child pi).
-- One or more of pi, Claude Code, Codex, cursor-agent and Muse Code (any
+- One or more of pi, Claude Code, Codex, Grok and Muse Code (any
   other agent CLI works on Rex, with less).
 - git on `PATH` for `--worktree`.
 
@@ -78,14 +78,14 @@ You need:
 On **vtmux >= 3.8-rc3** with `set -s vtmux-program-status on` and
 `set -s vtmux-program-resume on`, mu reads each pane's own OSC 7501 report
 natively (`paneStatus()`): Claude Code and Codex send one, pi too, and
-Cursor is bridged by a small hook. That gives pane state and the send gate
+Grok speaks OSC 7501 natively (`program_status = "on"` in tmux). That gives pane state and the send gate
 without murmur. Confirmed sends, `--fresh`, `mu wait` turn settles and
-`CLOSE:` blocks for claude, codex, cursor-agent and muse read that report plus
+`CLOSE:` blocks for claude, codex, grok and muse read that report plus
 the settled turns mu's own Stop hook records (`mu init`). On Rex it is the same report.
 
 **Vanilla tmux 3.8** drops OSC 7501 and OSC 7577. pi workers still work fully
 through pi's `ctl` socket (only the `mu/delegates` window-tab glyph is absent).
-Claude Code, Codex, cursor-agent and Muse Code degrade to `state: unknown`
+Claude Code, Codex, Grok and Muse Code degrade to `state: unknown`
 (a send needs `--force`, a wait never sees them finish, stall detection never
 fires) unless you switch to vtmux or Rex.
 
@@ -171,7 +171,7 @@ In pi, the package adds them as commands: `/ultracode <job>`,
 `/mu-tournament <task>`, `/mu-rules-audit [target]`,
 `/mu-debug <symptom>`, `/mu-sweep <change>`, and `/mu-until <stop rule>`.
 `mu init` installs the same prompts as skills of the same names for Claude
-Code and cursor-agent (`/mu-review`), which only you can start. Codex gets
+Code and Grok (`/mu-review`), which only you can start. Codex gets
 none: it has no verified way to keep a skill from its model.
 
 All recipes, including the orchestrator loop and remote workers, are

@@ -107,12 +107,12 @@ describe("spawn presets", () => {
     await spawnAgent(db, {
       name: "orch-1",
       workstream: "auth",
-      cli: "cursor-agent",
+      cli: "grok",
       orchestrator: true,
     });
     expect(launched("worker-1")).toBe("claude --verbose --permission-mode acceptEdits");
     expect(launched("worker-2")).toBe("claude --dangerously-skip-permissions --model opus");
-    expect(launched("orch-1")).toBe("cursor-agent");
+    expect(launched("orch-1")).toBe("grok");
   });
 
   it("a codex orchestrator gets --no-daemon but no approval flag; a literal --command gets neither", async () => {
@@ -174,7 +174,7 @@ describe("spawn presets", () => {
       dbPath,
     );
     expect(r.exitCode).not.toBeNull();
-    expect(r.stderr).toContain("aider is not claude, codex, cursor-agent, muse or pi");
+    expect(r.stderr).toContain("aider is not claude, codex, grok, muse or pi");
     expect(getAgent(db, "worker-1", "auth")).toBeUndefined();
     expect(state.panes.size).toBe(0);
     // MU_<KEY>_COMMAND naming a harness is enough.

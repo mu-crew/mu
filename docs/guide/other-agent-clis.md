@@ -1,7 +1,7 @@
 # How to run mu with other agent CLIs
 
 mu treats five agent CLIs (harnesses) as first-class: pi, Claude Code
-(`claude`), Codex (`codex`), cursor-agent and Muse Code (`muse`). Any of
+(`claude`), Codex (`codex`), Grok (`grok`) and Muse Code (`muse`). Any of
 them can orchestrate, and any can work, side by side in one crew, locally and
 on remote hosts. Each worker's harness and channel are on its agents row
 (`mu agent list`), so every verb picks the right path per worker.
@@ -9,7 +9,7 @@ on remote hosts. Each worker's harness and channel are on its agents row
 - **pi** is on the `ctl` channel: mu's pi extension serves a control socket,
   so send, steer, abort, wait and the final text are exact, and pi delegates
   through `mu_delegate`.
-- **claude, codex, cursor-agent and muse** on tmux are on the `hooks`
+- **claude, codex, grok and muse** on tmux are on the `hooks`
   channel: mu pastes into the pane and reads the harness's own OSC 7501
   record plus the settled turns its Stop hook records (`mu init`). That is
   close to pi, but not equal: no mid-turn steer, a send confirmed by the
@@ -44,7 +44,7 @@ once (`/hooks`): until then it fires none of them. `CLAUDE_CONFIG_DIR` and
 `CODEX_HOME`, when set, move Claude Code's and codex's files (hooks and
 skills) for every `init`, `doctor` and `mu host check`, as they do for the
 harnesses. `mu doctor`'s `hooks` section reports a missing, drifted or
-foreign mu hook entry for claude, codex, cursor-agent and muse.
+foreign mu hook entry for claude, codex, grok and muse.
 
 On vtmux the entries are not needed for state (the pane's OSC 7501 report
 supplies it), only for confirmed sends, settles and `CLOSE:`. Without them on vanilla tmux, a `hooks` agent's state is `unknown`: sends are
@@ -86,23 +86,23 @@ access. mu spawns the launcher on `PATH`, or the command `MU_<KEY>_COMMAND`
 names (`MU_CLAUDE_COMMAND`, `MU_CURSOR_AGENT_COMMAND`), and sets no base URL,
 provider, key or proxy for it.
 
-| | Claude Code | Codex | cursor-agent | Muse Code |
+| | Claude Code | Codex | Grok | Muse Code |
 | --- | --- | --- | --- | --- |
-| `--cli` | `claude` | `codex` | `cursor-agent` | `muse` |
-| hook config the `init`s write | `~/.claude/settings.json` | `~/.codex/hooks.json` | `~/.cursor/hooks.json` | `hooks` in `~/.config/muse/settings.json` |
+| `--cli` | `claude` | `codex` | `grok` | `muse` |
+| hook config the `init`s write | `~/.claude/settings.json` | `~/.codex/hooks.json` | `~/.grok/hooks/hooks.json` | `hooks` in `~/.config/muse/settings.json` |
 | keeps driving by | `mu hook stop` | `mu hook stop` | `mu hook stop` | the skill's rule |
 | interrupt confirmed | yes | yes | yes | yes |
 | fresh command | `/clear` | `/new` | `/new-chat` | `/new` |
 | worker preset | `--permission-mode acceptEdits` | `--dangerously-bypass-approvals-and-sandbox` (see Codex below) | `--sandbox enabled` | `--approval-mode never` |
 | a worktree mu made | inherits the repo's trust | `-c 'projects={"<path>"={trust_level="trusted"}}'` | `--trust` | `--trust-workspace` |
 | every launch mu resolves | | `--no-daemon`, if its `--help` lists it | | |
-| mu's skill | `~/.claude/skills/mu` | `~/.codex/skills/mu` | Claude Code's or Codex's, else `~/.cursor/skills/mu` | `muse skills` |
+| mu's skill | `~/.claude/skills/mu` | `~/.codex/skills/mu` | `~/.grok/skills/mu` | `muse skills` |
 | failed turn under `mu task auto` | retried once in place | not reported | retried once in place | parked as a human need |
 
 Every row takes `--model <id>` through its own `--model` flag; the
 [models recipe](../../skills/mu/recipes/models.md) says which. The prompts pi
 gets as commands (`/mu-review`, `/ultracode`) are skills of the same name for
-claude and cursor-agent: `/mu-review <target>`. They run only when you invoke
+claude and grok: `/mu-review <target>`. They run only when you invoke
 them (`disable-model-invocation`), so the model never starts a crew on its
 own. codex gets none: it has no verified way to keep a skill from its model.
 
@@ -142,7 +142,7 @@ own. codex gets none: it has no verified way to keep a skill from its model.
 - A failed turn reports nothing: `mu task auto` neither retries nor parks it.
 - museum backs up its sessions (`~/.codex/sessions/`).
 
-### cursor-agent
+### Grok
 
 - It has no permission hook, so a dialog it waits on never reads `blocked`.
   Read the pane (`mu agent read`).
@@ -154,8 +154,7 @@ own. codex gets none: it has no verified way to keep a skill from its model.
 - muzzle cannot rewrite its shell calls. It denies a heavy one with the exact
   `muzzle run` line to run instead.
 - museum backs up its agent-transcripts
-  (`~/.cursor/projects/*/agent-transcripts/`), not the live SQLite chats under
-  `~/.cursor/chats/`.
+  (`~/.grok/sessions/`).
 
 ### Muse Code
 
@@ -239,7 +238,7 @@ spawns. Run tmux from a terminal first: mu will not start a tmux server from
 inside an agent, because every pane would inherit that agent's sandbox.
 
 - **Keep driving with `mu hook stop`.** pi's settle wait has a twin for
-  claude, codex and cursor-agent: a Stop hook entry that keeps an orchestrator
+  claude, codex and grok: a Stop hook entry that keeps an orchestrator
   `mu orchestrate` started from ending its turn while its workers run. It
   waits as the orchestrator (`mu wait --ready --as <ws>/<name>`) and hands the
   model every ready event in one block, or tells it to run `mu wait --ready`
@@ -249,11 +248,9 @@ inside an agent, because every pane would inherit that agent's sandbox.
   task is told once per session to close it. `mu init` writes the entry:
   `mu hook stop claude --timeout 600 || true` under `Stop` in
   `~/.claude/settings.json` with `"timeout": 600`, the same in
-  `~/.codex/hooks.json` (`codex`), and a `stop` hook in `~/.cursor/hooks.json`
-  (`cursor-agent`, with `"loop_limit": null`). It also installs silent
-  `mu hook record muse || true` on muse's `Stop` in
-  `~/.config/muse/settings.json`, and `mu hook record cursor-agent || true`
-  on cursor's `afterAgentResponse`. Stop records the session id, settled-turn
+  `~/.codex/hooks.json` (`codex`), and `~/.grok/hooks/hooks.json` (`grok`).
+  It also installs silent `mu hook record muse || true` on muse's `Stop` in
+  `~/.config/muse/settings.json`. Stop records the session id, settled-turn
   count and last assistant text; cursor's separate text event is paired by
   `generation_id`. A Stop blocked by a nudge updates text without counting
   a settled turn. An entry you wrote yourself
@@ -287,7 +284,7 @@ inside an agent, because every pane would inherit that agent's sandbox.
 
 ## On a remote host
 
-A remote claude, codex, cursor-agent or muse worker is on `hooks` too, with a
+A remote claude, codex, grok or muse worker is on `hooks` too, with a
 remote key (`mu` on PATH and `mu init` on the remote host); live state flows
 through ssh via OSC 7501 and settled turns sync via `mu hook turn`; see
 [Run a worker on another machine](remote.md#a-claude-codex-cursor-agent-or-muse-worker).
