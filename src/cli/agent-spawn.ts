@@ -766,7 +766,7 @@ export function wireSpawnCommand(agent: Command): void {
     )
     .option(
       "--host <profile>",
-      "run on this host profile (mu host add): the pane runs its --shell template, which starts the remote pi and forwards its control socket here; --cwd and --worktree name REMOTE paths (the worktree is made by its --exec, under ~/.local/state/mu-next/remote-worktrees/<ws>/<name>); --root names the remote repo; the pane dying is the agent dying",
+      "run on this host profile (mu host add): the pane runs its --shell template, which starts the remote pi and forwards its control socket here; --cwd and --worktree name REMOTE paths (the worktree is made by its --exec, under ~/.local/state/mu/remote-worktrees/<ws>/<name>); --root names the remote repo; the pane dying is the agent dying",
     )
     .option(
       "--mule <profile>",

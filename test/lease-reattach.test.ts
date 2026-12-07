@@ -65,7 +65,7 @@ import { runCliJson } from "./_runCli.js";
 import { freshMockState, type MockState, mockTmux } from "./_verbs-mock.js";
 
 const BASE = "b".repeat(40);
-const WT = "/home/u/.local/state/mu-next/remote-worktrees/auth/worker-1";
+const WT = "/home/u/.local/state/mu/remote-worktrees/auth/worker-1";
 const ATTACH =
   "carrier --attach {job} --job-file {job_file} --forward-unix {local_sock}:{remote_sock}";
 

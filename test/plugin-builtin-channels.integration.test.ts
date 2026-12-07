@@ -177,7 +177,7 @@ const channelPlugin = (): string | null =>
       | { channel_plugin: string | null }
       | undefined
   )?.channel_plugin ?? null;
-const treeOf = (name: string) => join(h.dir, ".local/state/mu-next/remote-worktrees/ws", name);
+const treeOf = (name: string) => join(h.dir, ".local/state/mu/remote-worktrees/ws", name);
 
 describe("pi on the built-in ctl (placement spec §A, R5)", () => {
   it("the JobSpec carries the socket pair and MU_CTL_SOCK, only HOST_ENV_KEYS; the view is interactive; the handshake answers", async () => {

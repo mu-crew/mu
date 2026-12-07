@@ -58,7 +58,7 @@ afterEach(() => {
 });
 
 /** The tree's physical path, as the host's `pwd -P` names it (macOS's /var is /private/var). */
-const tree = () => join(realpathSync(h.dir), ".local/state/mu-next/remote-worktrees/ws/w1");
+const tree = () => join(realpathSync(h.dir), ".local/state/mu/remote-worktrees/ws/w1");
 
 /** mu "restarts": its plugin sessions end and the DB file is opened afresh. */
 async function restart(): Promise<void> {

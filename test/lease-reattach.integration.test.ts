@@ -35,7 +35,7 @@ const deadPid = cachedDeadPid();
 const describeIfTmux = tmuxIntegrationAvailable() ? describe : describe.skip;
 
 const SHA = "a".repeat(40);
-const WT = "/home/u/.local/state/mu-next/remote-worktrees/lri/worker-1";
+const WT = "/home/u/.local/state/mu/remote-worktrees/lri/worker-1";
 
 /**
  * The fake carrier: argv <mode dir> <log> <job file> <local sock> [<job>]. Without a job it is

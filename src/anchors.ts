@@ -57,9 +57,9 @@ export function newRemoteKey(workstream: string, name: string): string {
   return `${hostname()}/${workstream}.${name}.${randomBytes(6).toString("hex")}`;
 }
 
-/** Where anchors live: `~/.local/state/mu-next/anchors`, whatever the env (D3). */
+/** Where anchors live: `~/.local/state/mu/anchors`, whatever the env (D3). */
 export function anchorDir(): string {
-  return join(homedir(), ".local", "state", "mu-next", "anchors");
+  return join(homedir(), ".local", "state", "mu", "anchors");
 }
 
 /**
@@ -89,7 +89,7 @@ export function anchorWrapper(
  * remote shell expands: D3's `"$HOME"/.local/state/mu-next/anchors`, which
  * murmur's reader on that node reads first, as the local one does.
  */
-export const REMOTE_ANCHOR_DIR_WORDS: readonly string[] = ['"$HOME"/.local/state/mu-next/anchors'];
+export const REMOTE_ANCHOR_DIR_WORDS: readonly string[] = ['"$HOME"/.local/state/mu/anchors'];
 
 /**
  * `anchorWrapper` for a command that runs on a remote host (spec D11): the

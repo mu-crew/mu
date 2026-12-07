@@ -33,6 +33,7 @@ import { hostname } from "node:os";
 import { dirname, join } from "node:path";
 import Database from "better-sqlite3";
 import {
+  CURRENT_SCHEMA_VERSION,
   type Db,
   refuseRemoteWorkspace,
   SchemaTooNewError,
@@ -103,7 +104,7 @@ export async function importStateIfDue(): Promise<ImportResult | null> {
   const result = await importState(due.source, due.target);
   if (result.status === "imported") {
     process.stderr.write(
-      `mu: imported ${due.source} into ${due.target} (mu 5's state; mu 4's is untouched)\n`,
+      `mu: imported ${due.source} into ${due.target} (${due.source} is untouched)\n`,
     );
   }
   return result;
@@ -192,9 +193,16 @@ function convert(
   dir: string | null,
 ): { previous: string | null; next: string } {
   const version = schemaVersion(db);
+  if (version !== null && version >= V14 && version <= CURRENT_SCHEMA_VERSION) {
+    // Already a v14+ (mu5) DB: keep machine_id intact and upgrade additively.
+    const existing = currentMachineId(db);
+    step("upgrade-current");
+    upgradeSchema(db);
+    return { previous: existing, next: currentMachineId(db) ?? existing ?? randomUUID() };
+  }
   if (version !== V13) {
-    throw version !== null && version > V13
-      ? new SchemaTooNewError(version, V13)
+    throw version !== null && version > CURRENT_SCHEMA_VERSION
+      ? new SchemaTooNewError(version, CURRENT_SCHEMA_VERSION)
       : new SchemaTooOldError(version ?? 0, V13);
   }
 

@@ -49,7 +49,7 @@ import { freshMockState, type MockState, mockTmux } from "./_verbs-mock.js";
 const SHA = "a".repeat(40);
 const SHA2 = "b".repeat(40);
 /** What the fake host's `pwd -P` answers for every --cwd. */
-const P = "/home/u/.local/state/mu-next/remote-worktrees/other/w-9";
+const P = "/home/u/.local/state/mu/remote-worktrees/other/w-9";
 
 let dir: string;
 let db: Db;
@@ -434,7 +434,7 @@ describe("the refusal's way out", () => {
 
   it("a command gate whose owner's repo is itself a managed tree (--worktree --root <tree>): only the close", async () => {
     // What two nested --worktree spawns record: w-8's tree Q, then w-9 at P with --root Q.
-    const Q = "/home/u/.local/state/mu-next/remote-worktrees/other/w-8";
+    const Q = "/home/u/.local/state/mu/remote-worktrees/other/w-8";
     insertAgent(db, {
       ...{ name: "w-8", workstream: "other", paneId: "%89", host: "dev", cwd: Q, base: SHA },
       repo: "/srv/repo",

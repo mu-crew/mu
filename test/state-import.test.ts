@@ -82,7 +82,7 @@ function writeSource(edit?: (r: Database.Database) => void, opts: { agents?: boo
  *  SQLite's own reader sidecars (-wal/-shm) appeared beside it. */
 function expectSourceUntouched(): void {
   expect(sha(source)).toBe(sourceSha);
-  const extra = readdirSync(join(root, "mu-next")).filter(
+  const extra = readdirSync(join(root, "mu5")).filter(
     (f) => !["mu.db", "mu.db-wal", "mu.db-shm"].includes(f),
   );
   expect(extra).toEqual([]);
@@ -98,11 +98,11 @@ function expectNothingImported(): void {
 
 beforeEach(() => {
   root = mkdtempSync(join(tmpdir(), "mu-state-import-"));
-  mkdirSync(join(root, "mu-next"));
-  source = join(root, "mu-next", "mu.db");
-  target = join(root, "mu5", "mu.db");
+  mkdirSync(join(root, "mu5"));
+  source = join(root, "mu5", "mu.db");
+  target = join(root, "mu", "mu.db");
   copy = `${target}.importing`;
-  lock = join(root, "mu5", "locks", "import");
+  lock = join(root, "mu", "locks", "import");
   writeSource();
 });
 afterEach(() => rmFixtureDir(root));
@@ -113,7 +113,7 @@ describe("a successful import", () => {
     expect(result).toMatchObject({ status: "imported", previousMachineId: FIXTURE_MACHINE });
     if (result.status !== "imported") throw new Error("expected an import");
     expect(result.machineId).not.toBe(FIXTURE_MACHINE);
-    expect(readdirSync(join(root, "mu5")).sort()).toEqual(["locks", "mu.db"]);
+    expect(readdirSync(join(root, "mu")).sort()).toEqual(["locks", "mu.db"]);
     expect(existsSync(lock)).toBe(false);
     expectSourceUntouched();
 
@@ -200,7 +200,7 @@ describe("a successful import", () => {
         await expect(importStateIfDue()).rejects.toBeInstanceOf(RemoteWorkspaceDbError);
       });
     });
-    expect(existsSync(join(root, "mu5"))).toBe(false);
+    expect(existsSync(join(root, "mu"))).toBe(false);
     expectNothingImported();
   });
 
@@ -216,7 +216,7 @@ describe("a successful import", () => {
 
 describe("refusals", () => {
   it("never replaces an existing mu5/mu.db: it reports it and reads nothing", async () => {
-    mkdirSync(join(root, "mu5"));
+    mkdirSync(join(root, "mu"));
     writeFileSync(target, "theirs");
     expect(await importState(source, target, { syncDir: null })).toEqual({ status: "exists" });
     expect(readFileSync(target, "utf8")).toBe("theirs");
@@ -304,10 +304,20 @@ describe("refusals", () => {
     expect(err.reasons).toHaveLength(2);
   });
 
-  it("refuses a source that is not mu 4's schema, older or newer", async () => {
+  it("imports a v14+ (mu5) DB directly, preserving machine_id", async () => {
+    writeSource((r) => r.prepare("UPDATE schema_version SET version = ?").run(15));
+    const result = await importState(source, target, { syncDir: null });
+    expect(result).toMatchObject({ status: "imported" });
+    if (result.status === "imported") {
+      expect(result.machineId).toBe(result.previousMachineId);
+    }
+    expectSourceUntouched();
+  });
+
+  it("refuses a source whose schema is older than v13 or newer than current", async () => {
     for (const [version, type] of [
       [12, SchemaTooOldError],
-      [14, SchemaTooNewError],
+      [99, SchemaTooNewError],
     ] as const) {
       writeSource((r) => r.prepare("UPDATE schema_version SET version = ?").run(version));
       await expect(importState(source, target, { syncDir: null })).rejects.toThrow(type);
@@ -341,14 +351,14 @@ describe("crash safety", () => {
         }),
       ).rejects.toThrow("crash");
       expect(existsSync(target)).toBe(false);
-      const left = readdirSync(join(root, "mu5")).filter((f) => f !== "locks");
+      const left = readdirSync(join(root, "mu")).filter((f) => f !== "locks");
       expect(left).toEqual(["mu.db.importing"]);
       expectSourceUntouched();
 
       expect(await importState(source, target, { syncDir: null })).toMatchObject({
         status: "imported",
       });
-      expect(readdirSync(join(root, "mu5")).sort()).toEqual(["locks", "mu.db"]);
+      expect(readdirSync(join(root, "mu")).sort()).toEqual(["locks", "mu.db"]);
       const db = openDb({ path: target });
       expect(listTasks(db)).toHaveLength(4);
       db.close();
@@ -384,7 +394,7 @@ describe("the import lock", () => {
       importState(source, target, { syncDir: null }),
     ]);
     expect(results.map((r) => r.status).sort()).toEqual(["exists", "imported"]);
-    expect(readdirSync(join(root, "mu5")).sort()).toEqual(["locks", "mu.db"]);
+    expect(readdirSync(join(root, "mu")).sort()).toEqual(["locks", "mu.db"]);
   });
 
   it("waits for a live holder and gives up untouched", async () => {
@@ -404,6 +414,6 @@ describe("the import lock", () => {
     expect(await importState(source, target, { syncDir: null, lockWaitMs: 50 })).toMatchObject({
       status: "imported",
     });
-    expect(readdirSync(join(root, "mu5")).sort()).toEqual(["locks", "mu.db"]);
+    expect(readdirSync(join(root, "mu")).sort()).toEqual(["locks", "mu.db"]);
   });
 });

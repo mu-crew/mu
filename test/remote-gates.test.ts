@@ -79,7 +79,7 @@ function installTmux(): void {
 }
 
 const gateFiles = (): string[] => {
-  const d = join(home, ".local/state/mu-next/remote-gates");
+  const d = join(home, ".local/state/mu/remote-gates");
   return existsSync(d) ? readdirSync(d) : [];
 };
 const channels = (host = "dev") => listHostChannels(db, host);
@@ -287,7 +287,7 @@ describe("no usable record is never success", () => {
   ])("a %s record is dead, never 0", async (_n, body) => {
     const a = await spawnGate({ command: "exit 0" });
     const token = a.gateToken as string;
-    const file = join(home, ".local/state/mu-next/remote-gates", token);
+    const file = join(home, ".local/state/mu/remote-gates", token);
     writeFileSync(
       file,
       body.replace("TOKEN", `MU_GATE ${token}`).replace("MU_GATE MU_GATE", "MU_GATE"),
@@ -300,7 +300,7 @@ describe("no usable record is never success", () => {
   it("a record in the right place but with the wrong token never counts (name reuse)", async () => {
     const a = await spawnGate({ command: "exit 0" });
     const token = a.gateToken as string;
-    const dirp = join(home, ".local/state/mu-next/remote-gates");
+    const dirp = join(home, ".local/state/mu/remote-gates");
     writeFileSync(
       join(dirp, token),
       `MU_GATE ${"2".repeat(8)}-2222-2222-2222-${"2".repeat(12)} 0\n`,
@@ -389,7 +389,7 @@ describe("the result read never depends on a directory", () => {
     expect(existsSync(work)).toBe(false);
     expect(await readGate(db, agentRow())).toEqual({ kind: "exited", code: 23 });
     expect(await cleanGateResult(db, agentRow())).toBe(true);
-    expect(existsSync(join(home, ".local/state/mu-next/remote-gates", token))).toBe(false);
+    expect(existsSync(join(home, ".local/state/mu/remote-gates", token))).toBe(false);
   });
 });
 

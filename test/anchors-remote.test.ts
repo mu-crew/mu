@@ -48,7 +48,7 @@ describe("the remote anchor", () => {
       },
     );
     const pid = /^ran:(\d+)$/m.exec(out)?.[1];
-    const anchors = join(home, ".local", "state", "mu-next", "anchors");
+    const anchors = join(home, ".local", "state", "mu", "anchors");
     expect(readdirSync(anchors)).toEqual([`${pid}.json`]);
     expect(existsSync(join(dir, "remote-xdg"))).toBe(false);
     expect(JSON.parse(readFileSync(join(anchors, `${pid}.json`), "utf8"))).toMatchObject({

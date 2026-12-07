@@ -25,7 +25,7 @@ import {
 import { rmFixtureDir } from "./_fs.js";
 
 const BASE = "b".repeat(40);
-const WT = "/home/u/.local/state/mu-next/remote-worktrees/ws/worker-1";
+const WT = "/home/u/.local/state/mu/remote-worktrees/ws/worker-1";
 
 let dir: string;
 let db: Db;

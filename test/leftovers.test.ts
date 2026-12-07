@@ -47,7 +47,7 @@ vi.mock("../src/exec-file.js", async (orig) => {
 
 const real = await vi.importActual<typeof import("../src/exec-file.js")>("../src/exec-file.js");
 const BASE = "b".repeat(40);
-const WT = "/home/u/.local/state/mu-next/remote-worktrees/auth/worker-1";
+const WT = "/home/u/.local/state/mu/remote-worktrees/auth/worker-1";
 
 let dir: string;
 let dbPath: string;

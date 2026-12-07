@@ -64,7 +64,7 @@ import { freshMockState, type MockState, mockTmux } from "./_verbs-mock.js";
 const deadPid = cachedDeadPid();
 
 const BASE = "b".repeat(40);
-const WT = "/home/u/.local/state/mu-next/remote-worktrees/auth/worker-1";
+const WT = "/home/u/.local/state/mu/remote-worktrees/auth/worker-1";
 const STOP = (script: string) => `/bin/sh ${script} {job}`;
 
 let dir: string;

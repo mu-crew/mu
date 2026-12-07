@@ -6,19 +6,14 @@ import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
 
-/** mu 5's state directory name under the state home. Schema 14 broke
- *  on-disk compatibility with mu 4, which keeps `mu-next` (AGENTS.md
- *  "State directories"; spec D5). */
-const STATE_DIR_NAME = "mu5";
-/** mu 4's state directory name: the state import's source, never written. */
-const MU4_STATE_DIR_NAME = "mu-next";
+/** mu's canonical state directory name under the state home. */
+const STATE_DIR_NAME = "mu";
+/** Previous state directory name (`mu5`): imported once on first run, never written. */
+const LEGACY_STATE_DIR_NAME = "mu5";
 
 /**
  * Resolve the canonical mu state directory:
- *   MU_STATE_DIR > $XDG_STATE_HOME/mu5 (absolute only) > ~/.local/state/mu5
- *
- * Neither `mu-next` (mu 4) nor `mu` (3.x): a shared default DB, socket dir
- * or lock dir would let two builds corrupt each other.
+ *   MU_STATE_DIR > $XDG_STATE_HOME/mu (absolute only) > ~/.local/state/mu
  */
 export function defaultStateDir(): string {
   if (process.env.MU_STATE_DIR) return process.env.MU_STATE_DIR;
@@ -31,15 +26,15 @@ export function stateDirIn(stateHome: string): string {
 }
 
 /**
- * The state import's two files (spec D5): mu 4's `<state home>/mu-next/mu.db`
- * and mu 5's `<state home>/mu5/mu.db`. Null when MU_STATE_DIR or MU_DB_PATH
- * is set: the operator chose the DB, and there is no mu 4 sibling to import.
+ * The state import's two files: legacy `<state home>/mu5/mu.db` and canonical
+ * `<state home>/mu/mu.db`. Null when MU_STATE_DIR or MU_DB_PATH is set: the
+ * operator chose the DB, and there is no legacy sibling to import.
  */
 export function stateImportPaths(): { source: string; target: string } | null {
   if (process.env.MU_STATE_DIR || process.env.MU_DB_PATH) return null;
   const home = xdgStateHome(homedir());
   return {
-    source: join(home, MU4_STATE_DIR_NAME, "mu.db"),
+    source: join(home, LEGACY_STATE_DIR_NAME, "mu.db"),
     target: join(stateDirIn(home), "mu.db"),
   };
 }

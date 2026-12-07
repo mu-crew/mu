@@ -71,7 +71,7 @@ beforeEach(async () => {
   dir = realpathSync(mkdtempSync(join(tmpdir(), "mlp-")));
   local = join(dir, "local");
   remote = join(dir, "remote repo");
-  tree = join(dir, ".local/state/mu-next/remote-worktrees/crew/worker-1");
+  tree = join(dir, ".local/state/mu/remote-worktrees/crew/worker-1");
   mkdirSync(local);
   vi.stubEnv("HOME", dir);
   vi.stubEnv("GIT_CONFIG_GLOBAL", "/dev/null");

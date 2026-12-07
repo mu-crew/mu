@@ -199,7 +199,7 @@ describe.skipIf(!available)("placement spawn through a real Rex shell rc", () =>
       piSessionDir: join(dir, "pi-sessions"),
       command: `exec ${command} pi`,
     });
-    const tree = join(dir, ".local", "state", "mu-next", "remote-worktrees", ws, name);
+    const tree = join(dir, \"\.local\", \"state\", \"mu\", \"remote-worktrees\", ws, name);
     expect(read("pi")).toMatchObject({
       args: ["--mule", `box:${tree}`],
       cwd: local,

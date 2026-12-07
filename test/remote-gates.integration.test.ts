@@ -169,8 +169,8 @@ describeIfTmux("remote command gates (real tmux, private socket)", () => {
     // At cap 1 the next gate admits only once the first transport is proven dead (read above).
     const b = await gate("g5", "sleep 30");
     const files = () =>
-      existsSync(join(home, ".local/state/mu-next/remote-gates"))
-        ? readdirSync(join(home, ".local/state/mu-next/remote-gates"))
+      existsSync(join(home, ".local/state/mu/remote-gates"))
+        ? readdirSync(join(home, ".local/state/mu/remote-gates"))
         : [];
     expect(files()).toContain(a.gateToken);
     await tmux(["kill-pane", "-t", b.paneId]);

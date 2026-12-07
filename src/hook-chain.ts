@@ -290,7 +290,7 @@ export function parseHookAnchor(raw: string, row: ProcessRow): HookAnchor | null
   };
 }
 
-/** Anchors from `dir` (default `~/.local/state/mu-next/anchors`, where the wrapper writes). */
+/** Anchors from `dir` (default `~/.local/state/mu/anchors`, where the wrapper writes). */
 export function anchorReader(dir: string = anchorDir()): AnchorReader {
   return (row) => {
     try {

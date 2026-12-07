@@ -82,7 +82,7 @@ vi.mock("../src/vcs/git.js", async (load) => ({
     return LOCAL_SHA;
   },
 }));
-const WT = "/home/u/.local/state/mu-next/remote-worktrees/auth/worker-1";
+const WT = "/home/u/.local/state/mu/remote-worktrees/auth/worker-1";
 
 let dir: string;
 let db: Db;
@@ -459,7 +459,7 @@ describe("the pane is the transport", () => {
     expect(cmd).toContain(`MU_REMOTE_KEY='${key}'`);
     // The command the remote shell runs: the anchor wrapper, writing under the REMOTE home.
     expect(cmd).toContain("mu-anchor");
-    expect(cmd).toContain('"$HOME"/.local/state/mu-next/anchors');
+    expect(cmd).toContain('"$HOME"/.local/state/mu/anchors');
     expect(cmd).toContain(`"remote_key":"${key}"`);
     // No local path reaches the remote command (the local socket is the template's `-L` side).
     expect(cmd.slice(cmd.indexOf(" -- "))).not.toContain(dir);

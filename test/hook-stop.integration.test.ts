@@ -150,7 +150,7 @@ async function fireStop(
   return run("/bin/sh", ["-c", line], env).done;
 }
 
-const anchorsDir = () => join(home, ".local", "state", "mu-next", "anchors");
+const anchorsDir = () => join(home, \"\.local\", \"state\", \"mu\", \"anchors\");
 
 /** The block answer on the hook's stdout, or null when it let the turn end. */
 function blockOf(stdout: string): { decision: string; reason: string } | null {

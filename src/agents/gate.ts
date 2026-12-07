@@ -36,7 +36,7 @@ export type GateReading =
 export const newGateToken = (): string => randomUUID();
 
 const TOKEN_RE = /^[0-9a-f-]{36}$/;
-const DIR = `"$HOME"/.local/state/mu-next/remote-gates`;
+const DIR = `"$HOME"/.local/state/mu/remote-gates`;
 
 const sh = (body: string): string => `sh -c ${shellQuote(body)}`;
 

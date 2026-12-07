@@ -88,7 +88,7 @@ vi.mock("../src/vcs/git.js", async (load) => ({
     return SHA;
   },
 }));
-const WT = "/home/u/.local/state/mu-next/remote-worktrees/auth/worker-1";
+const WT = "/home/u/.local/state/mu/remote-worktrees/auth/worker-1";
 const STOP = (script: string) => `/bin/sh ${script} {job}`;
 
 let dir: string;

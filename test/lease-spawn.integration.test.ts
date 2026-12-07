@@ -41,7 +41,7 @@ import { killPrivateSession, tmuxIntegrationAvailable } from "./_mux.js";
 const describeIfTmux = tmuxIntegrationAvailable() ? describe : describe.skip;
 
 const SHA = "a".repeat(40);
-const WT = "/home/u/.local/state/mu-next/remote-worktrees/lease/worker-1";
+const WT = "/home/u/.local/state/mu/remote-worktrees/lease/worker-1";
 
 /**
  * The fake carrier: argv <job file> <local sock> <log> <mode dir> -- <env words...> <cmd>.
