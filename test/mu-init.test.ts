@@ -110,7 +110,9 @@ describe("mu init: hook entries", () => {
     });
     write([".grok", "hooks", "hooks.json"], {
       hooks: {
-        PreToolUse: [{ matcher: "Bash", hooks: [{ type: "command", command: "muzzle hook grok" }] }],
+        PreToolUse: [
+          { matcher: "Bash", hooks: [{ type: "command", command: "muzzle hook grok" }] },
+        ],
       },
     });
     const muse = {
@@ -158,9 +160,7 @@ describe("mu init: hook entries", () => {
       "murmur hook codex",
       muHookCommand("codex"),
     ]);
-    expect(grouped(json(".grok", "hooks", "hooks.json"), "Stop")).toEqual([
-      muHookCommand("grok"),
-    ]);
+    expect(grouped(json(".grok", "hooks", "hooks.json"), "Stop")).toEqual([muHookCommand("grok")]);
     expect(grouped(json(".config", "muse", "settings.json"), "Stop")).toEqual([
       "murmur hook muse",
       "mu hook record muse || true",
@@ -584,8 +584,6 @@ describe("mu init: CLI", () => {
       );
     });
   });
-
-
 
   it("refuses an unknown --harness before writing anything", async () => {
     await withEnv("MU_INIT_HOME", home, async () => {

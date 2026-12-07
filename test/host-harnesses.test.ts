@@ -427,9 +427,7 @@ describe("the probe's record", () => {
 
   it("is stored only on the profile it was probed through", () => {
     const caps = parseHarnessProbe(
-      ["claude", "codex", "grok", "muse", "pi"]
-        .map((h) => `MU_HARNESS ${h} - - `)
-        .join("\n"),
+      ["claude", "codex", "grok", "muse", "pi"].map((h) => `MU_HARNESS ${h} - - `).join("\n"),
       "sh",
     );
     if (caps === undefined) throw new Error("no caps");

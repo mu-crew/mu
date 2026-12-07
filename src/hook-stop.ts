@@ -127,11 +127,7 @@ function payloadOf(raw: unknown): StopPayload {
     sessionId: sid,
     resumed,
     status:
-      typeof p.status === "string"
-        ? p.status
-        : typeof p.reason === "string"
-          ? p.reason
-          : null,
+      typeof p.status === "string" ? p.status : typeof p.reason === "string" ? p.reason : null,
     transcriptNull: "transcript_path" in p && p.transcript_path === null,
     lastText: typeof rawText === "string" ? rawText : null,
   };

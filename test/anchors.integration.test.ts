@@ -118,7 +118,7 @@ describe("anchorWrapper", () => {
     const xdg = join(dir, "xdg");
     await withEnv("HOME", home, () =>
       withEnv("XDG_STATE_HOME", xdg, async () => {
-        const anchors = join(home, \"\.local\", \"state\", \"mu\", \"anchors\");
+        const anchors = join(home, ".local", "state", "mu", "anchors");
         expect(anchorDir()).toBe(anchors);
         const pid = runPane(anchorWrapper('echo "$$"', anchor)).trim();
         expect(readdirSync(anchors)).toEqual([`${pid}.json`]);

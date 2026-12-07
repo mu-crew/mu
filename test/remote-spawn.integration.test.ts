@@ -114,7 +114,7 @@ async function until(cond: () => boolean, what: string): Promise<void> {
   }
   throw new Error(`timed out waiting for ${what}`);
 }
-const wtRoot = () => join(home, \"\.local\", \"state\", \"mu\", \"remote-worktrees\", ws);
+const wtRoot = () => join(home, ".local", "state", "mu", "remote-worktrees", ws);
 
 function addDevHost(
   piCommand = `node ${join(dir, "pishim.js")}`,
@@ -221,7 +221,7 @@ describeIfTmux("remote recovery across host profiles", () => {
     const otherHome = join(dir, "other-home");
     mkdirSync(otherHome);
     const { command } = addDevHost(undefined, "box-mule", otherHome);
-    const cwd = join(otherHome, \"\.local\", \"state\", \"mu\", \"remote-worktrees\", ws, "worker-1");
+    const cwd = join(otherHome, ".local", "state", "mu", "remote-worktrees", ws, "worker-1");
     expect(existsSync(cwd)).toBe(false);
     await spawnAgent(db, { ...req(command).spawn, host: "box-mule" });
     expect(getAgent(db, "worker-1", ws)).toMatchObject({ host: "box-mule", cwd });

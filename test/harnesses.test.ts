@@ -148,9 +148,7 @@ describe("withSpawnPresets (spec D6, D17)", () => {
     expect(withSpawnPresets("codex", "codex", { approve: true })).toBe(
       "codex --dangerously-bypass-approvals-and-sandbox",
     );
-    expect(withSpawnPresets("grok", "grok", { approve: true })).toBe(
-      "grok --sandbox enabled",
-    );
+    expect(withSpawnPresets("grok", "grok", { approve: true })).toBe("grok --sandbox enabled");
     expect(withSpawnPresets("muse", "muse", { approve: true })).toBe("muse --approval-mode never");
     expect(withSpawnPresets("pi-meta --no-solo", "pi", { approve: true })).toBe(
       "pi-meta --no-solo",

@@ -68,7 +68,7 @@ afterEach(() => {
   else process.env.HOME = savedHome;
 });
 
-const wt = () => join(home, \"\.local\", \"state\", \"mu\", \"remote-worktrees\", "ws", "worker-1");
+const wt = () => join(home, ".local", "state", "mu", "remote-worktrees", "ws", "worker-1");
 const prepare = async (reclaim = true, ownerDb = db) => {
   const lease = await reserveHostChannel(ownerDb, "dev", `t:${leases.length}`);
   try {

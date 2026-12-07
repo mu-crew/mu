@@ -77,7 +77,9 @@ describe("hook-chain: argv matching and the table", () => {
   it("matches a harness by its executable or an interpreter's script, never by later args", () => {
     expect(harnessFromArgs("/usr/local/bin/claude --model x")).toBe("claude");
     expect(harnessFromArgs("/opt/codex/bin/codex.real -s workspace-write")).toBe("codex");
-    expect(harnessFromArgs("node /home/u/.grok/runtime/host-dist/bin/xai-grok-agent-host.cjs")).toBe("grok");
+    expect(
+      harnessFromArgs("node /home/u/.grok/runtime/host-dist/bin/xai-grok-agent-host.cjs"),
+    ).toBe("grok");
     expect(harnessFromArgs("bun /x/node_modules/pi-coding-agent/dist/cli.js")).toBe("pi");
     expect(harnessFromArgs("/bin/sh -c claude -p hi")).toBeNull();
     expect(harnessFromArgs("node /usr/local/lib/mu/dist/cli.js hook stop claude")).toBeNull();
@@ -1039,7 +1041,11 @@ describe("hook-stop: runStopHook", () => {
   it("grok: stopHookActive false resets the empty block count", async () => {
     const env = { MU_KEEP_DRIVING_MAX: "1" };
     outcomes.push(...Array.from({ length: 3 }, () => ({ kind: "timeout" }) as const));
-    const at = (stopHookActive: boolean) => ({ sessionId: "g1", reason: "end_turn", stopHookActive });
+    const at = (stopHookActive: boolean) => ({
+      sessionId: "g1",
+      reason: "end_turn",
+      stopHookActive,
+    });
     expect((await runStopHook(db, "grok", at(false), {}, grokDeps(env))).decision).toBe("block");
     const capped = await runStopHook(db, "grok", at(true), {}, grokDeps(env));
     expect(capped).toMatchObject({ decision: "allow" });

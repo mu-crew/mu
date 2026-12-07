@@ -13,6 +13,18 @@ Older releases, one file per major: [5](docs/history/CHANGELOG-5.md),
 
 ## [Unreleased]
 
+## [7.1.0] — 2026-12-07
+
+### Changed
+
+- **Grok Build replaces `cursor-agent` as a first-class harness (`grok`).** Uses Grok's grouped hooks (`$GROK_HOME/hooks/hooks.json`), standard `Stop` block protocol (skipping `channel_closed` / `shutdown`), `C-c` interrupt, `/new` fresh command, `--trust`, and `~/.grok/skills/`. Drops all Cursor-only hook/skill workarounds.
+- **Unified state directory (`~/.local/state/mu`).** Moved canonical state from `~/.local/state/mu5` and leftover `mu-next` paths (`anchors`, `remote-gates`, `remote-worktrees`) into `~/.local/state/mu`. First run automatically snapshots `~/.local/state/mu5/mu.db` into `~/.local/state/mu/mu.db` (preserving `machine_id` and leaving `mu5` untouched).
+- **Nix flake & Nix-store support.** Added `flake.nix`, Nix CI, and Nix-store support for `mu init` and plugins.
+
+### Fixed
+
+- **`execGroupCapture` waits for stdout/stderr drain** before settling.
+
 ## [7.0.2] — 2026-12-05
 
 ### Added

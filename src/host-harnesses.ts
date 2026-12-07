@@ -117,8 +117,6 @@ function commandRe(words: string, h: Harness): string {
   return `${words.split(" ").join("[[:space:]]+")}[[:space:]]+${h}([^A-Za-z0-9_.-]|$)`;
 }
 
-
-
 /**
  * `cfg` (home-relative) as a word for the remote shell: under `$HOME`, or
  * under the harness's variable when that shell sets it non-empty, as the
