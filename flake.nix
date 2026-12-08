@@ -50,7 +50,7 @@
 
           postInstall = ''
             mkdir -p $out/share/pi
-            ln -s ../lib/node_modules/@mu-crew/mu $out/share/pi/mu
+            ln -s ../../lib/node_modules/@mu-crew/mu $out/share/pi/mu
           '';
 
           meta = {
