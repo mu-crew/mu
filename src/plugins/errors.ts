@@ -26,7 +26,7 @@ export class PluginExistsError extends Error {
   override readonly name = "PluginExistsError";
   constructor(public readonly plugin: string) {
     super(
-      `plugin ${plugin} is registered with another argv: mu plugin rm ${plugin} first (the same argv re-checks it)`,
+      `plugin ${plugin} is registered with another argv: mu plugin add --replace ${plugin} -- <argv…> swaps it (the same argv re-checks it)`,
     );
   }
 }

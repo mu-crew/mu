@@ -13,6 +13,11 @@ Older releases, one file per major: [5](docs/history/CHANGELOG-5.md),
 
 ## [Unreleased]
 
+### Added
+
+- `mu plugin add --replace`: swap a registered plugin's argv in place (trust rules, handshake and channel check still run; allowed while hosts, jobs or effects name it). `--json` carries `replaced`.
+- The Nix package links `share/pi/mu` to the installed package, so `pi install <profile>/share/pi/mu` needs no npm.
+
 ## [7.1.0] — 2026-12-07
 
 ### Changed

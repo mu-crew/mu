@@ -129,16 +129,20 @@ export interface PluginAdded {
   plugin: PluginRow;
   /** The name was registered with this argv already: the row was re-checked. */
   refreshed: boolean;
+  /** `replace` swapped a different argv in for the registered one. */
+  replaced: boolean;
 }
 
 /**
  * Register `argv` as plugin `name`: the trust rules, one handshake under the load rules, the
- * row. The same argv again re-checks and refreshes the row; another argv refuses.
+ * row. The same argv again re-checks and refreshes the row; another argv refuses unless
+ * `replace` (the trust rules, handshake and channel check still run).
  */
 export async function addPlugin(
   db: Db,
   name: string,
   argv: readonly string[],
+  { replace = false }: { replace?: boolean } = {},
 ): Promise<PluginAdded> {
   if (!isValidPluginName(name)) {
     throw new PluginRefusedError(name, [
@@ -152,7 +156,9 @@ export async function addPlugin(
     ]);
   const existing = readPlugin(db, name);
   const argvJson = JSON.stringify(argv);
-  if (existing !== undefined && existing.argv_json !== argvJson) throw new PluginExistsError(name);
+  if (!replace && existing !== undefined && existing.argv_json !== argvJson) {
+    throw new PluginExistsError(name);
+  }
   const trust = trustProblems(name, path);
   if (trust.length > 0) throw new PluginRefusedError(name, trust);
   const s = await startPlugin(name, argv);
@@ -164,7 +170,7 @@ export async function addPlugin(
   const plugin = db
     .transaction(() => {
       const current = readPlugin(db, name);
-      if (current !== undefined && current.argv_json !== argvJson)
+      if (!replace && current !== undefined && current.argv_json !== argvJson)
         throw new PluginExistsError(name);
       if (!sameRegistration(existing, current)) throw new PluginRegistrationChangedError(name);
       const taken =
@@ -182,7 +188,7 @@ export async function addPlugin(
       db.prepare(
         `INSERT INTO plugins (name, argv_json, protocol, version, instance, seams_json, caps_json, schema_digest, added_at, checked_at)
      VALUES (@name, @argv_json, @protocol, @version, @instance, @seams_json, @caps_json, @schema_digest, @now, @now)
-     ON CONFLICT (name) DO UPDATE SET protocol = excluded.protocol, version = excluded.version,
+     ON CONFLICT (name) DO UPDATE SET argv_json = excluded.argv_json, protocol = excluded.protocol, version = excluded.version,
        instance = excluded.instance, seams_json = excluded.seams_json, caps_json = excluded.caps_json,
        schema_digest = excluded.schema_digest, checked_at = excluded.checked_at`,
       ).run({
@@ -199,7 +205,11 @@ export async function addPlugin(
       return getPlugin(db, name);
     })
     .immediate();
-  return { plugin, refreshed: existing !== undefined };
+  return {
+    plugin,
+    refreshed: existing !== undefined,
+    replaced: existing !== undefined && existing.argv_json !== argvJson,
+  };
 }
 
 /** Remove the registration; false when there was none. Refuses while anything names it. */

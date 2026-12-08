@@ -31,15 +31,20 @@ function pluginJson(p: PluginRow): Record<string, unknown> {
   };
 }
 
-export async function cmdPluginAdd(db: Db, name: string, argv: string[]): Promise<void> {
-  const { plugin, refreshed } = await addPlugin(db, name, argv);
+export async function cmdPluginAdd(
+  db: Db,
+  name: string,
+  argv: string[],
+  opts: { replace?: boolean } = {},
+): Promise<void> {
+  const { plugin, refreshed, replaced } = await addPlugin(db, name, argv, opts);
   if (isJsonMode()) {
-    emitJson({ plugin: pluginJson(plugin), refreshed });
+    emitJson({ plugin: pluginJson(plugin), refreshed, replaced });
     return;
   }
   const seams = (JSON.parse(plugin.seams_json) as string[]).join(", ");
   console.log(
-    `${refreshed ? "re-checked" : "added"} plugin ${pc.bold(plugin.name)} ${plugin.version} (protocol ${plugin.protocol}, instance ${plugin.instance}): ${seams}`,
+    `${replaced ? "replaced" : refreshed ? "re-checked" : "added"} plugin ${pc.bold(plugin.name)} ${plugin.version} (protocol ${plugin.protocol}, instance ${plugin.instance}): ${seams}`,
   );
 }
 
@@ -87,9 +92,13 @@ export function wirePluginCommands(program: Command): void {
     .description(
       "Register `-- <absolute path> [args…]` as plugin <name>: the file must be named mu-plugin-<name>, owned by you and writable by no one else. Runs its handshake once and records what it declares; the same argv again re-checks it.",
     )
+    .option("--replace", "swap in a different argv for a registered name (same checks)")
     .option(...JSON_OPT)
-    .action(function (name: string, argv: string[]) {
-      return handle((db) => cmdPluginAdd(db, name, argv), this as Command)();
+    .action(function (name: string, argv: string[], opts: { replace?: boolean }) {
+      return handle(
+        (db) => cmdPluginAdd(db, name, argv, { replace: opts.replace === true }),
+        this as Command,
+      )();
     });
   plugin
     .command("list")

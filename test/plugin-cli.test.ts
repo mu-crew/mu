@@ -73,6 +73,50 @@ describe("mu plugin (CLI)", () => {
     expect(JSON.stringify(b.doc)).toMatch(/registered with another argv/);
   });
 
+  it("add --replace swaps the argv, keeps added_at, works while a host names it", async () => {
+    const a = await runCliJson(["plugin", "add", "fake", "--json", "--", ...f.argv], dbPath);
+    expect(a.data.replaced).toBe(false);
+    await runCliJson(
+      ["host", "add", "box", "--plugin", "fake", "--fetch", "true", "--json"],
+      dbPath,
+    );
+    const next = [f.path, join(dir, "other.json")];
+    const b = await runCliJson(
+      ["plugin", "add", "fake", "--replace", "--json", "--", ...next],
+      dbPath,
+    );
+    expect(b.exitCode).toBeNull();
+    expect(b.data).toMatchObject({ refreshed: true, replaced: true, plugin: { argv: next } });
+    expect(b.data.plugin.addedAt).toBe(a.data.plugin.addedAt);
+    expect(b.data.plugin.checkedAt > a.data.plugin.checkedAt).toBe(true);
+    const same = await runCliJson(
+      ["plugin", "add", "fake", "--replace", "--json", "--", ...next],
+      dbPath,
+    );
+    expect(same.data).toMatchObject({ refreshed: true, replaced: false });
+    const human = await runCli(["plugin", "add", "fake", "--replace", "--", ...f.argv], dbPath);
+    expect(human.stdout).toMatch(/^replaced plugin/);
+  });
+
+  it("add --replace of a new name is a plain add; it still refuses an untrusted executable", async () => {
+    const a = await runCliJson(
+      ["plugin", "add", "fake", "--replace", "--json", "--", ...f.argv],
+      dbPath,
+    );
+    expect(a.data).toMatchObject({ refreshed: false, replaced: false });
+    const bad = await runCliJson(
+      ["plugin", "add", "fake", "--replace", "--json", "--", "rel"],
+      dbPath,
+    );
+    expect(bad.exitCode).toBe(4);
+  });
+
+  it("add without --replace names it in the refusal hint", async () => {
+    await runCliJson(["plugin", "add", "fake", "--json", "--", ...f.argv], dbPath);
+    const b = await runCliJson(["plugin", "add", "fake", "--json", "--", f.path, "x"], dbPath);
+    expect(JSON.stringify(b.doc)).toMatch(/--replace/);
+  });
+
   it("add refuses a relative path (exit 4) and a load-rule failure (exit 4)", async () => {
     expect(
       (await runCliJson(["plugin", "add", "fake", "--json", "--", "mu-plugin-fake"], dbPath))

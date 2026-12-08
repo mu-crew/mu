@@ -48,6 +48,11 @@
 
           nativeBuildInputs = [ python3 ];
 
+          postInstall = ''
+            mkdir -p $out/share/pi
+            ln -s ../lib/node_modules/@mu-crew/mu $out/share/pi/mu
+          '';
+
           meta = {
             description = "A persistent, observable crew of coding agents in tmux or Rex panes";
             homepage = "https://github.com/mu-crew/mu";
