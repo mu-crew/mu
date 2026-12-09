@@ -423,6 +423,8 @@ export type SpawnedAgent = AgentRow & {
   trustDialog?: true;
   /** The pane's crew tags (`@mu_*`) could not be set: the warning line (`mu agent retag` fixes it). */
   tagWarning?: string;
+  /** The actual command launched in the pane (with `--model`, harness presets, and `--mule` applied). */
+  launchCommand?: string;
   /** An at-start plugin kind's first prompt, delivered by its job.start (plugins spec D8). */
   firstSend?: SendResult;
 };
@@ -862,6 +864,7 @@ async function spawnPreparedAgent(
     // no close of the name can land in between, so a pane command never runs
     // under a name another owner reserved after the check. Released with the
     // spawn lock: the slow readiness wait runs with the row already written.
+    let launchedCmd = launch;
     const created = await withAgentLock(db, opts.workstream, opts.name, () =>
       withSpawnLock(session, async () => {
         // Re-check under the lock: a parallel spawn of the same name may
@@ -912,6 +915,7 @@ async function spawnPreparedAgent(
           if (staged === undefined) throw new Error("mule workspace was not staged");
           localLaunch += ` --mule ${shellQuote(`${muleProfile.name}:${staged.path}`)}`;
         }
+        launchedCmd = localLaunch;
         // Built before the launch intent: a template error launches nothing.
         const paneCommand = profile
           ? remoteShellCommand(profile, {
@@ -1179,6 +1183,7 @@ async function spawnPreparedAgent(
       ...(ctlPane !== undefined ? { ctlPane } : {}),
       ...(trustDialog ? { trustDialog: true as const } : {}),
       ...(tagWarning !== undefined ? { tagWarning } : {}),
+      launchCommand: launchedCmd,
     };
   } catch (err) {
     // Record first: a throwing cleanup must neither skip the record nor

@@ -425,6 +425,8 @@ async function spawnOnce(db: Db, rawName: string, opts: SpawnOpts): Promise<void
       }),
       resolvedCommand,
       commandOverridden,
+      ...(opts.model !== undefined ? { model: opts.model } : {}),
+      ...(agent.launchCommand !== undefined ? { launchCommand: agent.launchCommand } : {}),
       // env-var attribution for machine consumers: present iff the
       // resolution came from $MU_<UPPER_CLI>_COMMAND. Mirrors the
       // human `(via $MU_PI_META_COMMAND)` suffix below.

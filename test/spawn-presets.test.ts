@@ -77,9 +77,17 @@ const launched = (name: string): string => {
 
 describe("spawn presets", () => {
   it("a worker gets its row's model and auto-approve flags; the row keeps the command as given", async () => {
-    await spawnAgent(db, { name: "worker-1", workstream: "auth", cli: "codex", model: "gpt-5" });
+    const w1 = await spawnAgent(db, {
+      name: "worker-1",
+      workstream: "auth",
+      cli: "codex",
+      model: "gpt-5",
+    });
     await spawnAgent(db, { name: "worker-2", workstream: "auth", cli: "muse" });
     expect(launched("worker-1")).toBe(
+      "codex --dangerously-bypass-approvals-and-sandbox --no-daemon --model gpt-5",
+    );
+    expect(w1.launchCommand).toBe(
       "codex --dangerously-bypass-approvals-and-sandbox --no-daemon --model gpt-5",
     );
     expect(launched("worker-2")).toBe("muse --approval-mode never");
