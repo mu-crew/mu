@@ -13,6 +13,23 @@ Older releases, one file per major: [5](docs/history/CHANGELOG-5.md),
 
 ## [Unreleased]
 
+## [7.2.1] — 2026-12-09
+
+### Added
+
+- `mu agent spawn --from-remote <ref>` (and `mu_delegate { mule, cwd }` passing `--from-remote HEAD`): resolve the base commit inside the remote repo instead of local `git rev-parse`, so remote-only repos work without a matching local clone.
+- `mu doctor --prune-locks` (human and `--json`): prune stale dead-PID advisory lock directories via the exclusive `.reclaim` protocol.
+- `mu agent spawn --json`: include `launchCommand` (with `--model`, harness presets, and `--mule` applied) and `model` alongside `agent.command`.
+
+### Fixed
+
+- `scratch` workstream backend binding: reap a foreign tmux/Rex row when its recorded server positively reports the pane `"absent"` and no carrier job outlives the view.
+- `mu_delegate_cancel` on own `refused` (never-started) calls: suppress wake-up notifications via `--suppress-notify` without suppressing cross-session cancels or active wave siblings.
+
+### Changed
+
+- `skills/mu/recipes/models.md`: added a hard rule requiring the latest version number of any model from `pi --list-models`.
+
 ## [7.2.0] — 2026-12-08
 
 ### Added
