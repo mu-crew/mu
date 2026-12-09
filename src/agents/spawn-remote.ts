@@ -282,7 +282,11 @@ async function prestageRemote(
         workstream: opts.workstream,
         name: opts.name,
         worktree: true,
-        ...(opts.from !== undefined ? { from: opts.from } : {}),
+        ...(opts.fromRemote !== undefined
+          ? { from: opts.fromRemote }
+          : opts.from !== undefined
+            ? { from: opts.from }
+            : {}),
         ...remoteRoot(opts, profile),
         // Profiles can share a machine. A recovery on another profile forbids
         // reclaim, not creation: prepare still claims a free path on a different machine.
@@ -339,7 +343,11 @@ export async function admitRemoteSpawn(
   site: RemoteSite | undefined;
 }> {
   // A worktree's base, resolved here before any remote call (§3.3): the host gets the sha.
-  const rev = opts.worktree ? await resolveStaticBase(profile.name, opts.from) : undefined;
+  // With `fromRemote`, the ref is resolved inside the remote repo on the host instead (remote-only repos).
+  const rev =
+    opts.worktree && opts.fromRemote === undefined
+      ? await resolveStaticBase(profile.name, opts.from)
+      : undefined;
   const view = resolveHost(db, profile.name);
   // A profile swapped during base resolution must not turn a remote workspace prepare
   // into a template exec or take a counted channel.

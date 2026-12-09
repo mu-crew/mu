@@ -301,6 +301,7 @@ export function checkStaleLocks(now: number = Date.now()): FleetHazard {
       "Not a deadlock: withFileLock steals a lock older than 30s. But it only",
       "steals under contention, so these will sit here forever. They are evidence",
       "of a spawn or segment flush that died mid-critical-section.",
+      "  mu doctor --prune-locks",
       `  rm -rf ${root}/<name>`,
     ],
   };

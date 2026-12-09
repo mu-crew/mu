@@ -163,7 +163,14 @@ export function callsApi(run: MuRunner) {
     /** The recorder: verdict note, report and close, in one op group. Idempotent. */
     async finish(
       callId: string,
-      o: { outcome: string; text?: string; elapsedMs?: number; author: string; record?: boolean },
+      o: {
+        outcome: string;
+        text?: string;
+        elapsedMs?: number;
+        author: string;
+        record?: boolean;
+        suppressNotify?: boolean;
+      },
     ): Promise<FinishResult> {
       const data = await call(
         run,
@@ -176,6 +183,7 @@ export function callsApi(run: MuRunner) {
           o.author,
           ...(o.elapsedMs !== undefined ? ["--elapsed-ms", String(Math.round(o.elapsedMs))] : []),
           ...(o.record === false ? ["--no-record"] : []),
+          ...(o.suppressNotify === true ? ["--suppress-notify"] : []),
           ...(o.text?.trim() ? ["--text", "-"] : []),
         ],
         o.text?.trim() ? o.text : undefined,

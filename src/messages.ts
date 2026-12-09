@@ -288,6 +288,10 @@ export const MESSAGES = {
   // ── agent verbs (src/cli/agents.ts, agent-collect.ts, src/agents/*) ──
   "agent.spawn_cwd_worktree": () => "--cwd conflicts with --worktree (the worktree is the cwd)",
   "agent.spawn_needs_worktree": (flag: string) => `--${flag} requires --worktree`,
+  "agent.spawn_from_remote_needs_remote_worktree": () =>
+    "--from-remote requires --mule or --host with --worktree",
+  "agent.spawn_from_conflict": () =>
+    "--from and --from-remote pick the base commit two ways; pass one of them",
   "agent.spawn_gate_flag": (flag: string) =>
     `--${flag} cannot be used with a remote command gate (--host with a non-pi --command): it runs one command and reports its exit; wait on it`,
   "agent.spawn_gate_worktree": () =>

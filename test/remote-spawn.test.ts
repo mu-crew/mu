@@ -1376,6 +1376,31 @@ describe("a session template over a shared ssh master", () => {
   });
 });
 
+describe("--from-remote", () => {
+  it("resolves the base ref inside the remote repo without needing a local git checkout", async () => {
+    const prevCwd = process.cwd();
+    const nonGit = mkdtempSync(join(tmpdir(), "mu-non-git-"));
+    try {
+      process.chdir(nonGit);
+      const a = await spawnAgent(db, {
+        name: "worker-1",
+        workstream: "auth",
+        host: "dev",
+        worktree: true,
+        fromRemote: "main",
+        ctl: false,
+      });
+      expect(a.base).toBe(SHA);
+      const [prep] = execCalls();
+      expect(prep).toContain('git -C "$root" rev-parse --verify');
+      expect(prep).toContain("main^{commit}");
+    } finally {
+      process.chdir(prevCwd);
+      rmFixtureDir(nonGit);
+    }
+  });
+});
+
 describe("the socket paths", () => {
   it("remote path is /tmp/mu-<uid>/<ws>/<agent>.sock, hashed past the 103-byte limit", () => {
     expect(remoteCtlSocketPath("big", "worker-1", 501)).toBe("/tmp/mu-501/big/worker-1.sock");

@@ -265,6 +265,7 @@ export async function cmdDelegatesFinish(
     author?: string;
     elapsedMs?: number;
     record?: boolean;
+    suppressNotify?: boolean;
   },
 ): Promise<void> {
   if (opts.outcome === undefined)
@@ -277,6 +278,7 @@ export async function cmdDelegatesFinish(
     ...(opts.elapsedMs !== undefined ? { elapsedMs: opts.elapsedMs } : {}),
     author: opts.author,
     ...(opts.record === false ? { record: false } : {}),
+    ...(opts.suppressNotify === true ? { suppressNotify: true } : {}),
   });
   if (opts.json) return emitJson(result);
   console.log(
@@ -524,6 +526,10 @@ export function wireDelegatesCommands(program: Command): void {
     .option("--author <name>", "who answered (the delegate's name)")
     .option("--elapsed-ms <n>", "how long it ran", parseNonNegativeInt)
     .option("--no-record", "leave the judged task alone (the call never ran)")
+    .option(
+      "--suppress-notify",
+      "with --outcome cancelled on a refused call: consume wait cursors and drop the owned ref so the caller is not woken",
+    )
     .option(...JSON_OPT)
     .action(function (callId: string) {
       const opts = (this as Command).optsWithGlobals() as WsOpt & {
@@ -532,6 +538,7 @@ export function wireDelegatesCommands(program: Command): void {
         author?: string;
         elapsedMs?: number;
         record?: boolean;
+        suppressNotify?: boolean;
       };
       return handle((db) => cmdDelegatesFinish(db, callId, opts), this as Command)();
     });

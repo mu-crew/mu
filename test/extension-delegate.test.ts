@@ -356,6 +356,7 @@ describe("mu_delegate", () => {
       "--mule",
       "linuxpc",
     ]);
+    expect(spawn).not.toContain("--from-remote");
     expect(spawn).not.toContain("--worktree");
     expect(spawn).not.toContain("--cwd");
     expect(spawn).not.toContain("--root");
@@ -372,11 +373,13 @@ describe("mu_delegate", () => {
       cwd: "/nonexistent-local-remote-repo",
     });
     const spawn = mu.calls.find((c) => c[1] === "spawn") ?? [];
-    expect(spawn.slice(spawn.indexOf("--mule"), spawn.indexOf("--mule") + 4)).toEqual([
+    expect(spawn.slice(spawn.indexOf("--mule"), spawn.indexOf("--mule") + 6)).toEqual([
       "--mule",
       "linuxpc",
       "--root",
       "/nonexistent-local-remote-repo",
+      "--from-remote",
+      "HEAD",
     ]);
     expect(spawn).not.toContain("--cwd");
   });

@@ -52,3 +52,19 @@ export function assertOwnPane(paneId: string, active: MuxBackendName): void {
   const b = foreignBackend(paneId, active);
   if (b !== undefined && b !== "herdr") throw new ForeignPaneError(paneId, b, active);
 }
+
+/** True only when `backendName` positively reports the pane absent on its recorded server instance. Fails closed. */
+export async function foreignPaneProvenGone(
+  backendName: MuxBackendName,
+  paneId: string,
+  paneIdentity: string | null | undefined,
+): Promise<boolean> {
+  if (paneIdentity == null) return false;
+  try {
+    const backend = muxByName(backendName);
+    if (backend.paneOnServer === undefined) return false;
+    return (await backend.paneOnServer(paneId, paneIdentity)) === "absent";
+  } catch {
+    return false;
+  }
+}

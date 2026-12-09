@@ -54,6 +54,7 @@ interface SpawnOpts {
   workstream?: string;
   worktree?: boolean;
   from?: string;
+  fromRemote?: string;
   root?: string;
   /** commander's `--no-ctl` negation: false skips the ctl handshake. */
   ctl?: boolean;
@@ -78,9 +79,14 @@ interface SpawnOpts {
   onBehalfOf?: string;
   actionOrigin?: string;
 }
-// --from / --root only mean something with --worktree; refuse a stray one
+// --from / --from-remote / --root only mean something with --worktree; refuse a stray one
 // before any side effect rather than silently ignoring it.
 function assertWorktreeFlags(opts: SpawnOpts): void {
+  if (opts.fromRemote !== undefined) {
+    if (opts.from !== undefined) throw new UsageError(say("agent.spawn_from_conflict"));
+    const remoteWorktree = opts.mule !== undefined || (opts.host !== undefined && opts.worktree);
+    if (!remoteWorktree) throw new UsageError(say("agent.spawn_from_remote_needs_remote_worktree"));
+  }
   if (opts.worktree || opts.mule !== undefined) {
     if (opts.cwd !== undefined) {
       throw new UsageError(say("agent.spawn_cwd_worktree"));
@@ -200,6 +206,7 @@ function spawnOptions(name: string, workstream: string, opts: SpawnOpts) {
     ...(opts.cwd !== undefined ? { cwd: opts.cwd } : {}),
     ...(opts.worktree === true ? { worktree: true } : {}),
     ...(opts.from !== undefined ? { from: opts.from } : {}),
+    ...(opts.fromRemote !== undefined ? { fromRemote: opts.fromRemote } : {}),
     ...(opts.root !== undefined ? { root: opts.root } : {}),
     ...(opts.ctl === false ? { ctl: false } : {}),
     ...(opts.nextFree === true ? { nextFree: true } : {}),
@@ -760,6 +767,10 @@ export function wireSpawnCommand(agent: Command): void {
       "run in its own git worktree (git worktree add --detach under the state dir); its path is the cwd",
     )
     .option("--from <ref>", "with --worktree: start at this commit or branch (default: HEAD)")
+    .option(
+      "--from-remote <ref>",
+      "with --mule or --host --worktree: resolve this commit or branch inside the REMOTE repo (for repos with no local clone; conflicts with --from)",
+    )
     .option(
       "--root <repo>",
       "with --worktree: the repo to add it to (default: the git root of your cwd). With --host: a REMOTE repo (default the profile's --repo), also without --worktree, as the start directory",

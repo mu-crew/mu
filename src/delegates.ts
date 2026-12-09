@@ -42,6 +42,8 @@ import { addNote, addTask } from "./tasks/edit.js";
 import { TaskNotFoundError } from "./tasks/errors.js";
 import { closeTask, setTaskStatus } from "./tasks/lifecycle.js";
 import { getTask } from "./tasks/queries.js";
+import { cursorKey, DELEGATE_TOKEN, recordCursors, settleKey } from "./wait-cursor.js";
+import { dropOwnedRefs } from "./wait-registration.js";
 
 /**
  * Where a pane delegate's pi session lives, beside the DB at `dbPath`: one
@@ -533,6 +535,9 @@ export interface FinishDelegateOptions {
   author: string;
   /** False: leave the judged task alone (a spawn that never ran has no verdict to give). */
   record?: boolean;
+  /** True when the owning caller itself cancels a refused (never-started) call: consume its
+   *  wait cursors and drop its owned wait ref so `mu wait --ready` does not wake the caller. */
+  suppressNotify?: boolean;
 }
 
 export interface FinishDelegateResult {
@@ -659,6 +664,17 @@ export function finishDelegate(
             db.prepare(
               "UPDATE delegate_calls SET state = ?, verdict = ?, error = ?, updated_at = ? WHERE call_id = ?",
             ).run(state, ok ? verdict : null, error ?? null, now(), callId);
+            if (state === "cancelled" && before.state === "refused" && opts.suppressNotify) {
+              // When the owning caller cancels its own refused (never-started) call, consume both
+              // wait cursors and drop the owned ref so `mu wait --ready` does not wake the caller.
+              recordCursors(db, cur.caller, [
+                { key: cursorKey("delegate", cur.workstream, callId), token: DELEGATE_TOKEN },
+                { key: settleKey(cur.workstream, callId), token: DELEGATE_TOKEN },
+              ]);
+              dropOwnedRefs(db, cur.caller, [
+                { kind: "delegate", workstream: cur.workstream, id: callId },
+              ]);
+            }
             return {
               changed: true,
               state,

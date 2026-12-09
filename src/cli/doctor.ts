@@ -11,7 +11,7 @@
 // Read-only (the reconcile pass uses mode: "report-only" so polling doesn't
 // race in-flight spawns; see PENDING_PANE_PREFIX).
 
-import { dirname } from "node:path";
+import { dirname, join } from "node:path";
 import { type CrewTagsReport, crewTagsDoctorCheck } from "../agents/crew-tags.js";
 import { listAgents, listLiveAgents } from "../agents.js";
 import { captureDoctorCheck } from "../capture.js";
@@ -19,7 +19,12 @@ import { emitJson, injectedWorkstream } from "../cli.js";
 import { planCompact } from "../compact.js";
 import { CURRENT_SCHEMA_VERSION, type Db, defaultDbPath, EXPECTED_TABLES } from "../db.js";
 import { checkOldDelegates } from "../delegate-prune.js";
-import { checkDiskRecon, formatBytes, measureWorktreeUsage } from "../disk-recon.js";
+import {
+  checkDiskRecon,
+  formatBytes,
+  measureWorktreeUsage,
+  STALE_LOCK_REPORT_MS,
+} from "../disk-recon.js";
 import {
   ctlExtensionDoctorCheck,
   ctlSocketsDoctorCheck,
@@ -44,6 +49,7 @@ import {
   driftRemediation,
   formatDriftRecord,
 } from "../drift.js";
+import { locksDir, pruneStaleLocks } from "../file-lock.js";
 import {
   checkCloseGuards,
   checkFleetHazards,
@@ -171,14 +177,31 @@ function printHazards(hazards: readonly FleetHazard[]): boolean {
   return sawProblem;
 }
 
+/** Prune dead-PID stale lock dirs in the state dir AND beside the opened DB (when distinct). */
+async function pruneDoctorLocks(db: Db): Promise<string[]> {
+  const dirs = new Set<string>([locksDir()]);
+  if (!db.memory && db.name !== "") dirs.add(join(dirname(db.name), "locks"));
+  const pruned = new Set<string>();
+  for (const dir of dirs) {
+    for (const name of await pruneStaleLocks(STALE_LOCK_REPORT_MS, dir)) pruned.add(name);
+  }
+  return [...pruned].sort();
+}
+
 export async function cmdDoctor(
   db: Db,
-  opts: { json?: boolean; deep?: boolean; disk?: boolean } = {},
+  opts: { json?: boolean; deep?: boolean; disk?: boolean; pruneLocks?: boolean } = {},
 ): Promise<void> {
+  const prunedLocks = opts.pruneLocks === true ? await pruneDoctorLocks(db) : undefined;
   if (opts.json) {
-    return cmdDoctorJson(db, opts);
+    return cmdDoctorJson(db, opts, prunedLocks);
   }
   console.log(pc.bold("mu doctor"));
+  if (prunedLocks !== undefined && prunedLocks.length > 0) {
+    console.log(
+      pc.dim(`  pruned ${prunedLocks.length} stale lock dir(s): ${prunedLocks.join(", ")}`),
+    );
+  }
 
   // ─ Environment
   //
@@ -574,8 +597,10 @@ function opsSizeHint(db: Db): { line: string; commands: string[] } | undefined {
  */
 export async function cmdDoctorJson(
   db: Db,
-  opts: { deep?: boolean; disk?: boolean } = {},
+  opts: { deep?: boolean; disk?: boolean; pruneLocks?: boolean } = {},
+  prunedLocks?: readonly string[],
 ): Promise<void> {
+  const pruned = prunedLocks ?? (opts.pruneLocks === true ? await pruneDoctorLocks(db) : undefined);
   // environment
   const health = await muxHealth();
   const ctlSockets = await ctlSocketsDoctorCheck(listAgents(db), { stateDir: dirname(db.name) });
@@ -776,6 +801,7 @@ export async function cmdDoctorJson(
     hooks,
     disk,
     worktreeUsage,
+    ...(pruned !== undefined ? { prunedLocks: pruned } : {}),
     drift,
     size: opsSizeHint(db) ?? null,
     remediation: drift.ok === true ? [] : driftRemediation(),
@@ -865,8 +891,17 @@ export function wireDoctorCommand(program: Command): void {
       "--disk",
       "also measure per-worktree disk usage (walks every worktree; the disk↔DB reconciliation itself always runs)",
     )
+    .option(
+      "--prune-locks",
+      "remove stale advisory lock dirs older than 1h whose holder PID is proven dead",
+    )
     .action(function () {
-      const opts = (this as Command).opts() as { json?: boolean; deep?: boolean; disk?: boolean };
+      const opts = (this as Command).opts() as {
+        json?: boolean;
+        deep?: boolean;
+        disk?: boolean;
+        pruneLocks?: boolean;
+      };
       return handle((db) => cmdDoctor(db, opts), this as Command)();
     });
 }

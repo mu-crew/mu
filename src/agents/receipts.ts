@@ -106,12 +106,14 @@ export function requestSha(req: {
   mule?: string | undefined;
   root?: string | undefined;
   from?: string | undefined;
+  fromRemote?: string | undefined;
 }): string {
   // A local request hashes exactly as before these fields existed (saved receipts stay valid).
   const parts: unknown[] = [req.name, req.nextFree, req.text];
   if (req.host !== undefined) parts.push(req.host);
   if (req.host !== undefined && req.root !== undefined) parts.push({ root: req.root });
   if (req.mule !== undefined) parts.push({ mule: req.mule, root: req.root, from: req.from });
+  if (req.fromRemote !== undefined) parts.push({ fromRemote: req.fromRemote });
   return createHash("sha256").update(JSON.stringify(parts)).digest("hex");
 }
 

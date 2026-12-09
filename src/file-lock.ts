@@ -37,7 +37,8 @@
 //   - RELEASE is by token: a holder removes the lock only if it is still its.
 
 import { randomBytes } from "node:crypto";
-import { mkdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
+import type { Dirent } from "node:fs";
+import { mkdir, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { defaultStateDir } from "./db.js";
 
@@ -146,6 +147,28 @@ async function reclaimStale(lockPath: string, staleMs: number): Promise<boolean>
   } finally {
     await rm(claim, { force: true }).catch(() => {});
   }
+}
+
+/** Remove stale strict-mode advisory lock dirs under `root` (default `locksDir()`) older than
+ *  `maxAgeMs` whose holder PID is proven dead, using the exclusive `.reclaim` protocol.
+ *  Safe for all built-in strict locks; never removes a live holder's lock or an unreadable lock
+ *  without a dead PID. Do not run concurrently with non-strict `withFileLock` callers on `root`. */
+export async function pruneStaleLocks(
+  maxAgeMs: number = 60 * 60 * 1000,
+  root: string = locksDir(),
+): Promise<string[]> {
+  let entries: Dirent[];
+  try {
+    entries = await readdir(root, { withFileTypes: true });
+  } catch {
+    return [];
+  }
+  const pruned: string[] = [];
+  for (const entry of entries) {
+    if (!entry.isDirectory()) continue;
+    if (await reclaimStale(join(root, entry.name), maxAgeMs)) pruned.push(entry.name);
+  }
+  return pruned.sort();
 }
 
 /** Strict acquire: the token when taken, undefined when unavailable. */

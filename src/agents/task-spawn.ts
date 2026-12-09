@@ -455,6 +455,7 @@ async function run(
     mule: req.spawn.mule,
     root: req.spawn.root,
     from: req.spawn.from,
+    fromRemote: req.spawn.fromRemote,
   });
   const saved = getReceipt(db, taskId, key);
   const auto = guard !== undefined;

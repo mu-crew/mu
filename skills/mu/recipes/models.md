@@ -2,7 +2,7 @@
 
 Pick model and effort per role when you spawn, delegate or check.
 
-From the harness's list (`pi --list-models`) take the highest version and default-context id per tier (larger window only if needed); no `-preview`/`-exp` unless alone, no `-latest` aliases. A missing tier steps to the family's next tier (family = lab), never an older version.
+**Hard rule: latest version only.** Always pick the highest version number of any model from the harness's list (`pi --list-models`), default-context id per tier (larger window only if needed); never pick an older version — for a missing tier, step to the family's next tier instead (family = lab). No `-preview`/`-exp` unless alone, no `-latest` aliases.
 
 Tiers (frontier/strong/mid/cheap) as of 2026-11-23: **anthropic** fable/opus/sonnet/haiku; **openai** astra/sol/terra/luna; **google** carbon/neon/hydrogen/flash; **meta** none/wonder/spark/ember (prefer wonder full); **local** qwen. **One family each**, mid: grok, composer, kimi, deepseek, glm, mistral large, qwen max; cheap: glm flash, mistral small, qwen flash.
 

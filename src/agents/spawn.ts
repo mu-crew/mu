@@ -301,6 +301,9 @@ export interface SpawnAgentOptions {
   worktree?: boolean;
   /** Commit / branch the worktree starts at (only with `worktree: true`). */
   from?: string;
+  /** Commit / branch resolved inside the REMOTE repo on the host instead of the local checkout
+   *  (only with `--mule` or `--host` + `--worktree`; conflicts with `from`). */
+  fromRemote?: string;
   /** Repo the worktree is added to (only with `worktree: true`). Defaults
    *  to the git toplevel of the caller's cwd. */
   root?: string;
@@ -497,6 +500,12 @@ export function creationFence(): {
 /** Check before any effects, including a task spawn's receipt. The prepared spawn
  *  keeps that one advisory decision through name retries and plugin dispatch. */
 export async function prepareAgentSpawn(db: Db, opts: SpawnAgentOptions) {
+  if (opts.fromRemote !== undefined) {
+    if (opts.from !== undefined) throw new HostProfileError(say("agent.spawn_from_conflict"));
+    const remoteWorktree = opts.mule !== undefined || (opts.host !== undefined && opts.worktree);
+    if (!remoteWorktree)
+      throw new HostProfileError(say("agent.spawn_from_remote_needs_remote_worktree"));
+  }
   await assertBackendBinding(db, opts.workstream);
   const muleProfile =
     opts.mule === undefined

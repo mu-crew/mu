@@ -534,7 +534,13 @@ export function registerDelegate(
       "--json",
     ];
     // With mule or workspace, cwd names the repo the worktree is made from (--root).
-    if (req.mule) args.push("--mule", req.mule, ...(req.cwd ? ["--root", req.cwd] : []));
+    // When cwd is given with mule, it names a remote repo that may have no local clone: resolve HEAD remotely.
+    if (req.mule)
+      args.push(
+        "--mule",
+        req.mule,
+        ...(req.cwd ? ["--root", req.cwd, "--from-remote", "HEAD"] : []),
+      );
     else if (req.workspace === true)
       args.push("--worktree", ...(req.cwd ? ["--root", req.cwd] : []));
     else if (cwd) args.push("--cwd", cwd);
@@ -1435,15 +1441,22 @@ export function registerDelegate(
       required: ["name"],
       additionalProperties: false,
     },
-    async execute(_id, params) {
+    async execute(_id, params, _signal, _onUpdate, ctx) {
       const name = typeof params.name === "string" ? params.name : "";
       if (!name) throw new Error("mu_delegate_cancel needs a name");
-      const cancelCall = async (call: CallInfo, author: string, text?: string) => {
+      const ownCaller = `pi:${piSessionId(ctx) || `local-${token}`}`;
+      const cancelCall = async (
+        call: CallInfo,
+        author: string,
+        text?: string,
+        suppressNotify?: boolean,
+      ) => {
         try {
           const f = await calls.finish(call.callId, {
             outcome: "cancelled",
             ...(text ? { text } : {}),
             author,
+            ...(suppressNotify === true ? { suppressNotify: true } : {}),
           });
           if (f.recorded && call.record)
             return ` Recorded on ${call.record.workstream}/${call.record.task} as a note (no verdict: cancelled).`;
@@ -1477,7 +1490,8 @@ export function registerDelegate(
         const shown = await calls.show(name).catch((e: unknown) => {
           throw new Error(`mu_delegate_cancel: ${errText(e)}`);
         });
-        const recorded = await cancelCall(shown.call, name);
+        const suppress = shown.state === "refused" && shown.call.caller === ownCaller;
+        const recorded = await cancelCall(shown.call, name, undefined, suppress);
         return {
           content: [{ type: "text", text: `Cancelled ${name} (${shown.state}).${recorded}` }],
           details: { name, workstream: shown.call.workstream },

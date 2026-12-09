@@ -5,7 +5,15 @@
 // between disk and DB — which cannot be produced through the normal
 // verbs, since those keep the two in step.
 
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  symlinkSync,
+  utimesSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -22,7 +30,9 @@ import {
   measureWorktreeUsage,
   STALE_LOCK_REPORT_MS,
 } from "../src/disk-recon.js";
+import { pruneStaleLocks } from "../src/file-lock.js";
 import { ensureWorkstream } from "../src/workstream.js";
+import { runCliJson } from "./_runCli.js";
 
 let stateDir: string;
 let db: Db;
@@ -167,6 +177,52 @@ describe("stale locks", () => {
   it("leaves a fresh lock alone (mid-spawn is routine)", () => {
     mkdirSync(join(stateDir, "locks", "spawn-alpha"), { recursive: true });
     expect(checkStaleLocks().severity).toBe("ok");
+  });
+
+  it("pruneStaleLocks removes aged dead-PID locks and leaves live or fresh locks alone", async () => {
+    const locksRoot = join(stateDir, "locks");
+    const deadLock = join(locksRoot, "agent-dead.lock");
+    const liveLock = join(locksRoot, "agent-live.lock");
+    const freshLock = join(locksRoot, "agent-fresh.lock");
+    for (const d of [deadLock, liveLock, freshLock]) mkdirSync(d, { recursive: true });
+    writeFileSync(
+      join(deadLock, "meta.json"),
+      JSON.stringify({ pid: 999_999_999, label: "dead", token: "tok-dead" }),
+    );
+    writeFileSync(
+      join(liveLock, "meta.json"),
+      JSON.stringify({ pid: process.pid, label: "live", token: "tok-live" }),
+    );
+    writeFileSync(
+      join(freshLock, "meta.json"),
+      JSON.stringify({ pid: 999_999_999, label: "fresh", token: "tok-fresh" }),
+    );
+    const old = (Date.now() - STALE_LOCK_REPORT_MS - 60_000) / 1000;
+    utimesSync(deadLock, old, old);
+    utimesSync(liveLock, old, old);
+
+    const pruned = await pruneStaleLocks(STALE_LOCK_REPORT_MS, locksRoot);
+    expect(pruned).toEqual(["agent-dead.lock"]);
+    expect(existsSync(deadLock)).toBe(false);
+    expect(existsSync(liveLock)).toBe(true);
+    expect(existsSync(freshLock)).toBe(true);
+  });
+
+  it("mu doctor --prune-locks --json prunes DB-relative and state-dir dead locks and reports prunedLocks", async () => {
+    const dbLocks = join(stateDir, "locks");
+    const deadLock = join(dbLocks, "agent-cli-dead.lock");
+    mkdirSync(deadLock, { recursive: true });
+    writeFileSync(
+      join(deadLock, "meta.json"),
+      JSON.stringify({ pid: 999_999_999, label: "dead", token: "tok-cli" }),
+    );
+    const old = (Date.now() - STALE_LOCK_REPORT_MS - 60_000) / 1000;
+    utimesSync(deadLock, old, old);
+
+    const r = await runCliJson(["doctor", "--prune-locks", "--json"], join(stateDir, "mu.db"));
+    expect(r.exitCode).toBeNull();
+    expect(r.data.prunedLocks).toEqual(["agent-cli-dead.lock"]);
+    expect(existsSync(deadLock)).toBe(false);
   });
 });
 

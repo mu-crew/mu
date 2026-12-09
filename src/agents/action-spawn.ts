@@ -126,6 +126,7 @@ function requestOf(req: TaggedSpawnRequest): unknown {
     tmuxSession: opt(s.tmuxSession),
     worktree: opt(s.worktree),
     from: opt(s.from),
+    ...(s.fromRemote !== undefined ? { fromRemote: s.fromRemote } : {}),
     root: opt(s.root),
     host: opt(s.host),
     mule: opt(s.mule),

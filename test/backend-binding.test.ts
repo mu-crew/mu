@@ -28,9 +28,11 @@ import type { MuxBackendName } from "../src/mux/types.js";
 import { ForeignPaneError, RetiredPaneError } from "../src/mux/types.js";
 import { reconcile } from "../src/reconcile.js";
 import { addTask, claimTask, getTask } from "../src/tasks.js";
+import { setTmuxExecutor } from "../src/tmux.js";
 import { teardownWorkstream, workstreamRevision } from "../src/workstream.js";
 import { installMux, type MuxHarness } from "./_mux.js";
 import { runCliJson } from "./_runCli.js";
+import { FAKE_SERVER_IDENTITY, withServerIdentity } from "./_verbs-mock.js";
 
 const REX = "block:12345678-1234-1234-1234-123456789abc";
 const HERDR = "w1:p2";
@@ -102,6 +104,92 @@ describe("spawn refusal across backends", () => {
       expect(getAgent(db, "new", "auth")).toBeUndefined();
     },
   );
+
+  it("reaps a foreign tmux row in scratch when its recorded server positively reports the pane absent", async () => {
+    insertAgent(db, {
+      name: "old-del",
+      workstream: "scratch",
+      paneId: "%99",
+      paneIdentity: FAKE_SERVER_IDENTITY,
+    });
+    mux = installMux("rex", none);
+    // Same tmux server answers and reports `%99` absent.
+    const prev = setTmuxExecutor(
+      withServerIdentity(
+        async () => ({ stdout: "", stderr: "can't find pane: %99", exitCode: 1 }),
+        FAKE_SERVER_IDENTITY,
+      ),
+    );
+    try {
+      const err = await spawnAgent(db, { name: "new-del", workstream: "scratch" }).catch((e) => e);
+      expect(err).not.toBeInstanceOf(MuxBackendMismatchError);
+      expect(getAgent(db, "old-del", "scratch")).toBeUndefined();
+    } finally {
+      setTmuxExecutor(prev);
+    }
+  });
+
+  it("refuses in scratch when the foreign tmux server is unreachable or different (foreign)", async () => {
+    insertAgent(db, {
+      name: "other-sock",
+      workstream: "scratch",
+      paneId: "%99",
+      paneIdentity: FAKE_SERVER_IDENTITY,
+    });
+    mux = installMux("rex", none);
+    const prev = setTmuxExecutor(async () => ({
+      stdout: "",
+      stderr: "no server running on /tmp/tmux",
+      exitCode: 1,
+    }));
+    try {
+      const err = await spawnAgent(db, { name: "new-del", workstream: "scratch" }).catch((e) => e);
+      expect(err).toBeInstanceOf(MuxBackendMismatchError);
+      expect(getAgent(db, "other-sock", "scratch")).toBeDefined();
+    } finally {
+      setTmuxExecutor(prev);
+    }
+  });
+
+  it("refuses in scratch when a foreign tmux row has no recorded server identity", async () => {
+    insertAgent(db, { name: "legacy-del", workstream: "scratch", paneId: "%99" });
+    mux = installMux("rex", none);
+    const prev = setTmuxExecutor(async () => ({
+      stdout: "",
+      stderr: "no server running on /tmp/tmux",
+      exitCode: 1,
+    }));
+    try {
+      const err = await spawnAgent(db, { name: "new-del", workstream: "scratch" }).catch((e) => e);
+      expect(err).toBeInstanceOf(MuxBackendMismatchError);
+      expect(getAgent(db, "legacy-del", "scratch")).toBeDefined();
+    } finally {
+      setTmuxExecutor(prev);
+    }
+  });
+
+  it("still refuses in scratch when a foreign tmux row is alive on its server", async () => {
+    insertAgent(db, {
+      name: "live-del",
+      workstream: "scratch",
+      paneId: "%99",
+      paneIdentity: FAKE_SERVER_IDENTITY,
+    });
+    mux = installMux("rex", none);
+    const prev = setTmuxExecutor(
+      withServerIdentity(
+        async () => ({ stdout: "%99\n", stderr: "", exitCode: 0 }),
+        FAKE_SERVER_IDENTITY,
+      ),
+    );
+    try {
+      const err = await spawnAgent(db, { name: "new-del", workstream: "scratch" }).catch((e) => e);
+      expect(err).toBeInstanceOf(MuxBackendMismatchError);
+      expect(getAgent(db, "live-del", "scratch")).toBeDefined();
+    } finally {
+      setTmuxExecutor(prev);
+    }
+  });
 
   it("refuses before reclaiming a dead local staging and its tree", async () => {
     const cwd = join(tempDir, "stage");

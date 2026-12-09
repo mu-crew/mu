@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { type Db, openDb } from "../src/db.js";
-import { getDelegateCall } from "../src/delegates.js";
+import { finishDelegate, getDelegateCall, registerDelegateCall } from "../src/delegates.js";
 import { setWaitSleepForTests, type WaitResult, waitForEvents } from "../src/wait.js";
 import {
   cursorKey,
@@ -243,5 +243,38 @@ describe("adopting the lane on an existing DB (v14, capture 8, never opened by t
       { key: cursorKey("delegate", "scratch", c), token: DELEGATE_TOKEN },
     ]);
     expect(owedTo(c)).toEqual([c]);
+  });
+
+  it("cancelling own refused delegate with suppressNotify consumes cursors and drops owned wait refs", async () => {
+    const c = `${CALLER}:refused-cancel`;
+    registerDelegateCall(db, {
+      callId: c,
+      caller: CALLER,
+      workstream: "scratch",
+      state: "refused",
+      request: { text: "audit" },
+    });
+    registerOwnedWait(db, CALLER, [delegateRef(c)]);
+    finishDelegate(db, c, { outcome: "cancelled", author: c, suppressNotify: true });
+    expect(getDelegateCall(db, c)?.state).toBe("cancelled");
+    expect(owedTo(c)).toEqual([]);
+    expect(await delegates(settle)).toEqual([]);
+    expect(await delegates(shell)).toEqual([]);
+  });
+
+  it("cancelling a refused delegate without suppressNotify (e.g. cross-session) still notifies the caller", async () => {
+    const c = `${CALLER}:other-cancel`;
+    registerDelegateCall(db, {
+      callId: c,
+      caller: CALLER,
+      workstream: "scratch",
+      state: "refused",
+      request: { text: "audit" },
+    });
+    registerOwnedWait(db, CALLER, [delegateRef(c)]);
+    finishDelegate(db, c, { outcome: "cancelled", author: "other-session" });
+    expect(getDelegateCall(db, c)?.state).toBe("cancelled");
+    expect(owedTo(c)).toEqual([c]);
+    expect(await delegates(settle)).toEqual([c]);
   });
 });

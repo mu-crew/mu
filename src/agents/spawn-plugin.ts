@@ -196,6 +196,11 @@ export async function spawnPluginAgent(
   // A remote hook harness's key on its node (spec D11): in its anchor and its env.
   const remoteKey = builtIn?.hooks === true ? newRemoteKey(ws, name) : undefined;
   const provider = host.record !== undefined;
+  if (provider && opts.fromRemote !== undefined) {
+    throw new HostProfileError(
+      `--from-remote is not supported on provider host ${host.name}: use --from with a local checkout`,
+    );
+  }
   const atStart = kind.caps.firstTurn === "at-start";
   // A --worktree on a provider host starts from the caller's commit (D7 G3).
   const localRepo = provider && opts.worktree ? await gitToplevel(process.cwd()) : undefined;
