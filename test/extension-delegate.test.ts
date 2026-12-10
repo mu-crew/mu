@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import {
   DELEGATE_CANCEL_TOOL,
   DELEGATE_REISSUE_TOOL,
+  DELEGATE_STATUS_KEY,
   DELEGATE_TOOL,
   delegateEnabled,
   delegateMax,
@@ -57,6 +58,58 @@ describe("OSC 7501 waiting record", () => {
       setTtyWriterForTests(() => {});
       resetDelegatesStatusForTests();
     }
+  });
+});
+
+describe("Pi UI setStatus integration", () => {
+  it("reports running delegates via ctx.ui.setStatus in rpc mode and clears on settle/shutdown", async () => {
+    const mu = fakeMu();
+    const p = fakePi();
+    registerDelegate(p.pi, mu.run);
+    const updates: Array<[string, string | undefined]> = [];
+    const ctx = {
+      mode: "rpc",
+      hasUI: true,
+      ui: {
+        notify: vi.fn(),
+        setStatus: (key: string, text: string | undefined) => updates.push([key, text]),
+      },
+    };
+
+    await tool(p).execute("t1", { task: "x", label: "review" }, undefined, undefined, ctx);
+    await tool(p).execute("t2", { task: "y", label: "audit" }, undefined, undefined, ctx);
+    expect(updates).toEqual([
+      [DELEGATE_STATUS_KEY, "mu: 1 delegate starting"],
+      [DELEGATE_STATUS_KEY, "mu: 1 delegate (delegate-review)"],
+      [DELEGATE_STATUS_KEY, "mu: 2 delegates (delegate-review)"],
+      [DELEGATE_STATUS_KEY, "mu: 2 delegates (delegate-review, delegate-audit)"],
+    ]);
+
+    mu.waits.get("delegate-review")?.resolve(ok({ agents: [{ outcome: "done", lastText: "ok" }] }));
+    await flush();
+    await flush();
+    expect(updates.at(-1)).toEqual([DELEGATE_STATUS_KEY, "mu: 1 delegate (delegate-audit)"]);
+
+    await p.fire("session_shutdown", {});
+    expect(updates.at(-1)).toEqual([DELEGATE_STATUS_KEY, undefined]);
+  });
+
+  it("does not touch ctx.ui.setStatus in tui mode", async () => {
+    const mu = fakeMu();
+    const p = fakePi();
+    registerDelegate(p.pi, mu.run);
+    const setStatus = vi.fn();
+    const ctx = {
+      mode: "tui",
+      hasUI: true,
+      ui: { notify: vi.fn(), setStatus },
+    };
+
+    await tool(p).execute("t1", { task: "x", label: "review" }, undefined, undefined, ctx);
+    mu.waits.get("delegate-review")?.resolve(ok({ agents: [{ outcome: "done", lastText: "ok" }] }));
+    await flush();
+    await flush();
+    expect(setStatus).not.toHaveBeenCalled();
   });
 });
 

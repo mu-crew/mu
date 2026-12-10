@@ -97,6 +97,7 @@ export interface MuDelegateApi {
 
 /** The slice of pi's ExtensionContext the delegate side uses. */
 export interface DelegateCtx {
+  mode?: string;
   sessionManager?: { getSessionId?(): string };
   hasUI?: boolean;
   cwd?: string;
@@ -106,6 +107,8 @@ export interface DelegateCtx {
     notify(message: string, type?: "info" | "warning" | "error"): void;
     /** Raw terminal input, non-consuming here (the settle wait's Esc). */
     onTerminalInput?(handler: (data: string) => undefined): () => void;
+    /** Status slot (used in RPC mode for hosts like t3code's activity banner). */
+    setStatus?(key: string, text: string | undefined): void;
   };
 }
 
@@ -130,6 +133,7 @@ export const DELEGATE_TOOL = "mu_delegate";
 export const DELEGATE_CANCEL_TOOL = "mu_delegate_cancel";
 export const DELEGATE_REISSUE_TOOL = "mu_delegate_reissue";
 export const DELEGATE_MESSAGE_TYPE = "mu-delegate";
+export const DELEGATE_STATUS_KEY = "mu-delegates";
 /**
  * murmur's channel for outstanding background work, as
  * `{ source, count }`. murmur shows the count on this agent's card,
@@ -311,6 +315,32 @@ export function registerDelegate(
   let closed = false;
   let lastPending = 0;
   let lastOwedCount = 0;
+  let lastStatusText: string | undefined;
+  let uiSetStatus: ((key: string, text: string | undefined) => void) | undefined;
+  const bindStatus = (ctx: DelegateCtx | undefined) => {
+    if (ctx?.mode === "rpc" && typeof ctx.ui?.setStatus === "function") {
+      uiSetStatus = ctx.ui.setStatus.bind(ctx.ui);
+    }
+  };
+  const formatStatusText = (): string | undefined => {
+    const active = inflight.size + starting;
+    const queued = queue.length;
+    if (active === 0 && queued === 0) return undefined;
+    const parts: string[] = [];
+    if (active > 0) {
+      const names = [...inflight.keys()].map((k) => k.slice(k.indexOf("/") + 1));
+      const shown = names.slice(0, 4);
+      const extra = names.length > shown.length ? `, +${names.length - shown.length}` : "";
+      const noun = active === 1 ? "delegate" : "delegates";
+      parts.push(
+        shown.length > 0
+          ? `${active} ${noun} (${shown.join(", ")}${extra})`
+          : `${active} ${noun} starting`,
+      );
+    }
+    if (queued > 0) parts.push(`${queued} queued`);
+    return `mu: ${parts.join(" + ")}`;
+  };
   /** Calls between their run's end and `owed` (being recorded): still owed here. */
   const recording = new Set<string>();
   /** Running, starting and queued: every delegate whose answer is still
@@ -323,6 +353,15 @@ export function registerDelegate(
     if (owedCount !== lastOwedCount) {
       lastOwedCount = owedCount;
       if (!closed) void reportPendingPaneOption(owedCount);
+    }
+    const statusText = closed ? undefined : formatStatusText();
+    if (statusText !== lastStatusText) {
+      lastStatusText = statusText;
+      try {
+        uiSetStatus?.(DELEGATE_STATUS_KEY, statusText);
+      } catch {
+        // a UI fault must not cost a delegate its answer
+      }
     }
     if (count === lastPending) return;
     lastPending = count;
@@ -1254,6 +1293,7 @@ export function registerDelegate(
       additionalProperties: false,
     },
     async execute(_id, params, signal, _onUpdate, ctx) {
+      bindStatus(ctx);
       const task = typeof params.task === "string" ? params.task.trim() : "";
       if (!task) throw new Error("mu_delegate needs a non-empty task");
       const t = params.timeout;
@@ -1393,6 +1433,7 @@ export function registerDelegate(
       additionalProperties: false,
     },
     async execute(_id, params, signal, _onUpdate, ctx) {
+      bindStatus(ctx);
       const callId = typeof params.call_id === "string" ? params.call_id : "";
       if (!callId) throw new Error(`${DELEGATE_REISSUE_TOOL} needs a call_id`);
       const shown = await calls.show(callId).catch((e: unknown) => {
@@ -1442,6 +1483,7 @@ export function registerDelegate(
       additionalProperties: false,
     },
     async execute(_id, params, _signal, _onUpdate, ctx) {
+      bindStatus(ctx);
       const name = typeof params.name === "string" ? params.name : "";
       if (!name) throw new Error("mu_delegate_cancel needs a name");
       const ownCaller = `pi:${piSessionId(ctx) || `local-${token}`}`;
@@ -1681,6 +1723,7 @@ export function registerDelegate(
   // `running` pane calls, so no wait owes an answer nobody watches. A call whose
   // agent is gone ends as failed through the same recorder.
   pi.on("session_start", async (_e, ctx) => {
+    bindStatus(ctx);
     const session = piSessionId(ctx); // never the inherited parent's PI_SESSION_ID
     if (!session || closed) return;
     const r = await mu(["delegates", "list", "--caller", `pi:${session}`, "--json"]).catch(
@@ -1752,6 +1795,14 @@ export function registerDelegate(
     // Wakes die with this runtime; the recorded answers stay owed to the next wait.
     arriving.clear();
     owed.clear();
+    if (lastStatusText !== undefined) {
+      lastStatusText = undefined;
+      try {
+        uiSetStatus?.(DELEGATE_STATUS_KEY, undefined);
+      } catch {
+        // best effort on shutdown
+      }
+    }
     if (inflight.size === 0 && queue.length === 0) return unsetPending;
     const shown = (key: string) => (key.startsWith(`${W}/`) ? key.slice(W.length + 1) : key);
     const names = [...inflight].flatMap(([k, e]) => (e.process ? [] : [shown(k)]));
