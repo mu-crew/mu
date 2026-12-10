@@ -107,7 +107,7 @@ export interface DelegateCtx {
     notify(message: string, type?: "info" | "warning" | "error"): void;
     /** Raw terminal input, non-consuming here (the settle wait's Esc). */
     onTerminalInput?(handler: (data: string) => undefined): () => void;
-    /** Status slot (used in RPC mode for hosts like t3code's activity banner). */
+    /** Status slot (Pi TUI status bar and RPC hosts like t3code's activity banner). */
     setStatus?(key: string, text: string | undefined): void;
   };
 }
@@ -318,7 +318,7 @@ export function registerDelegate(
   let lastStatusText: string | undefined;
   let uiSetStatus: ((key: string, text: string | undefined) => void) | undefined;
   const bindStatus = (ctx: DelegateCtx | undefined) => {
-    if (ctx?.mode === "rpc" && typeof ctx.ui?.setStatus === "function") {
+    if (typeof ctx?.ui?.setStatus === "function") {
       uiSetStatus = ctx.ui.setStatus.bind(ctx.ui);
     }
   };

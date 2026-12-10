@@ -62,7 +62,7 @@ describe("OSC 7501 waiting record", () => {
 });
 
 describe("Pi UI setStatus integration", () => {
-  it("reports running delegates via ctx.ui.setStatus in rpc mode and clears on settle/shutdown", async () => {
+  it("reports running delegates via ctx.ui.setStatus and clears on settle/shutdown", async () => {
     const mu = fakeMu();
     const p = fakePi();
     registerDelegate(p.pi, mu.run);
@@ -94,22 +94,29 @@ describe("Pi UI setStatus integration", () => {
     expect(updates.at(-1)).toEqual([DELEGATE_STATUS_KEY, undefined]);
   });
 
-  it("does not touch ctx.ui.setStatus in tui mode", async () => {
+  it("also reports status in tui mode", async () => {
     const mu = fakeMu();
     const p = fakePi();
     registerDelegate(p.pi, mu.run);
-    const setStatus = vi.fn();
+    const updates: Array<[string, string | undefined]> = [];
     const ctx = {
       mode: "tui",
       hasUI: true,
-      ui: { notify: vi.fn(), setStatus },
+      ui: {
+        notify: vi.fn(),
+        setStatus: (key: string, text: string | undefined) => updates.push([key, text]),
+      },
     };
 
     await tool(p).execute("t1", { task: "x", label: "review" }, undefined, undefined, ctx);
     mu.waits.get("delegate-review")?.resolve(ok({ agents: [{ outcome: "done", lastText: "ok" }] }));
     await flush();
     await flush();
-    expect(setStatus).not.toHaveBeenCalled();
+    expect(updates).toEqual([
+      [DELEGATE_STATUS_KEY, "mu: 1 delegate starting"],
+      [DELEGATE_STATUS_KEY, "mu: 1 delegate (delegate-review)"],
+      [DELEGATE_STATUS_KEY, undefined],
+    ]);
   });
 });
 
