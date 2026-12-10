@@ -13,6 +13,12 @@ Older releases, one file per major: [5](docs/history/CHANGELOG-5.md),
 
 ## [Unreleased]
 
+## [7.2.2] — 2026-12-10
+
+### Added
+
+- `mu_delegate` (Pi extension): publish live delegate status (`mu: N delegates (...)`) via `ctx.ui.setStatus("mu-delegates", ...)` in both Pi's TUI status bar and RPC hosts like t3code's activity banner, clearing automatically when delegates settle or on `session_shutdown`.
+
 ## [7.2.1] — 2026-12-09
 
 ### Added
