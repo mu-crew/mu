@@ -13,6 +13,13 @@ Older releases, one file per major: [5](docs/history/CHANGELOG-5.md),
 
 ## [Unreleased]
 
+## [7.3.0] — 2026-12-12
+
+### Added
+
+- Pi extension (`t3-subagents` widget): in Pi RPC mode (e.g. T3 Code `v0.1.15-pi.1+`), publish live `mu_delegate` subagents and active workstream workers via `ctx.ui.setWidget("t3-subagents", ...)` with child `.jsonl` `sessionFile` paths, per-turn unique run IDs, `/reload` continuity, and async keep-alive settlement.
+- Pi extension (`t3-todo` widget): in Pi RPC mode, project the session's active non-`scratch` `mu` workstream tasks (`$MU_WORKSTREAM` or touched via `bash`/`mu_delegate`) to T3 Code's native `todo_list` card via `ctx.ui.setWidget("t3-todo", ...)`. Zero emission or overhead in TUI, tmux, Rex, or managed worker/delegate child sessions.
+
 ## [7.2.2] — 2026-12-10
 
 ### Added
