@@ -44,7 +44,7 @@
           };
 
           npmDepsFetcherVersion = 2;
-          npmDepsHash = "sha256-drDiPC6sVvHCLOOuy8vUR8dQy+JemEutHlK3N1NCHvs=";
+          npmDepsHash = "sha256-WvPcIWHgcwGvqOGQCXlzmkwJhr6E3vLKNWFqNhz9xes=";
 
           nativeBuildInputs = [ python3 ];
 
