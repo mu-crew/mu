@@ -13,6 +13,10 @@ Older releases, one file per major: [5](docs/history/CHANGELOG-5.md),
 
 ## [Unreleased]
 
+### Removed
+
+- Pi extension: the T3 Code `t3-subagents` and `t3-todo` RPC-mode widgets (added in 7.3.0) are removed. `mu` is terminal-only (tmux/Rex/Pi TUI) again; T3 Code integration now lives in `mu3`. The Pi TUI `ctx.ui.setStatus` delegate status bar from 7.2.2 is unchanged.
+
 ## [7.3.0] — 2026-12-12
 
 ### Added

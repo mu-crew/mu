@@ -57,16 +57,6 @@ import {
   parseEnvelope,
   parseOkEnvelope,
 } from "./mu-run.js";
-import {
-  createT3SubagentsHub,
-  deriveT3RunState,
-  mapDelegateOutcomeToT3State,
-  sanitizeT3Child,
-  type T3SubagentChild,
-  type T3SubagentRun,
-  type T3SubagentState,
-  type T3SubagentsHub,
-} from "./t3-widgets.js";
 
 export { recordNote } from "../src/delegate-verdict.js";
 export { labelStem, modelCommand, normalizeModel } from "./delegate-args.js";
@@ -119,8 +109,6 @@ export interface DelegateCtx {
     onTerminalInput?(handler: (data: string) => undefined): () => void;
     /** Status slot (Pi TUI status bar and RPC hosts like t3code's activity banner). */
     setStatus?(key: string, text: string | undefined): void;
-    /** Widget slot (used in RPC mode for hosts like t3code's subagent & todo cards). */
-    setWidget?(key: string, lines: string[] | undefined): void;
   };
 }
 
@@ -226,14 +214,6 @@ type Queued = {
   registered: Promise<unknown>;
 };
 
-/** Process-global callId → T3 runId map so /reload re-adopts running delegates under the same T3 run ID. */
-const T3_RUN_IDS = Symbol.for("mu.pi.t3RunIds");
-function t3RunIds(): Map<string, string> {
-  const g = globalThis as { [T3_RUN_IDS]?: Map<string, string> };
-  g[T3_RUN_IDS] ??= new Map();
-  return g[T3_RUN_IDS];
-}
-
 /** The pi session id of a ctx whose sessionManager exposes it (a stale ctx throws). */
 function piSessionId(ctx: DelegateCtx | undefined): string | undefined {
   try {
@@ -259,7 +239,6 @@ export interface DelegateHandle {
 export function registerDelegate(
   pi: MuDelegateApi,
   run: MuRunner = defaultRunner(),
-  subagentsHub: T3SubagentsHub = createT3SubagentsHub(),
 ): DelegateHandle {
   if (!delegateEnabled()) return { answerPending: () => false, delivered: () => {} };
   if (delegateTraceOn())
@@ -338,102 +317,10 @@ export function registerDelegate(
   let lastOwedCount = 0;
   let lastStatusText: string | undefined;
   let uiSetStatus: ((key: string, text: string | undefined) => void) | undefined;
-  const t3Nonce = randomBytes(3).toString("hex");
-  let t3TurnSeq = 0;
-  let t3RunSeq = 0;
-  const t3Children = new Map<
-    string,
-    { runId: string; group: string; turnSeq: number; child: T3SubagentChild; terminal: boolean }
-  >();
-  const emitT3Subagents = () => {
-    if (closed || t3Children.size === 0) {
-      subagentsHub.setSourceRuns("delegates", []);
-      return;
-    }
-    const grouped = new Map<string, T3SubagentChild[]>();
-    for (const entry of t3Children.values()) {
-      const list = grouped.get(entry.runId);
-      if (list) list.push(entry.child);
-      else grouped.set(entry.runId, [entry.child]);
-    }
-    const runs: T3SubagentRun[] = [...grouped.entries()].map(([id, children]) => ({
-      id,
-      state: deriveT3RunState(children),
-      children,
-    }));
-    subagentsHub.setSourceRuns("delegates", runs);
-  };
-  const pruneSettledT3Runs = (keepRunId: string) => {
-    const activeRuns = new Set<string>([keepRunId]);
-    for (const entry of t3Children.values()) {
-      if (!entry.terminal) activeRuns.add(entry.runId);
-    }
-    for (const [id, entry] of t3Children) {
-      if (!activeRuns.has(entry.runId)) t3Children.delete(id);
-    }
-  };
-  const resolveT3RunId = (call: CallInfo, group: string): string => {
-    const existing = t3Children.get(call.callId);
-    if (existing) return existing.runId;
-    const saved = t3RunIds().get(call.callId);
-    if (saved) return saved;
-    // Join an active (non-settled) run for the same wave/group in the same turn.
-    for (const entry of t3Children.values()) {
-      if (!entry.terminal && entry.group === group && entry.turnSeq === t3TurnSeq) {
-        return entry.runId;
-      }
-    }
-    return `${group}:${t3Nonce}-t${t3TurnSeq}-r${++t3RunSeq}`;
-  };
-  const rememberT3RunId = (callId: string, runId: string) => {
-    const ids = t3RunIds();
-    ids.set(callId, runId);
-    while (ids.size > 256) {
-      const oldest = ids.keys().next().value;
-      if (oldest === undefined) break;
-      ids.delete(oldest);
-    }
-  };
-  const reportT3 = (
-    call: CallInfo,
-    agent: string,
-    state: T3SubagentState,
-    extra: { sessionFile?: string; result?: string; terminal?: boolean } = {},
-  ) => {
-    const existing = t3Children.get(call.callId);
-    const group = call.wave ?? "mu-batch";
-    const runId = resolveT3RunId(call, group);
-    rememberT3RunId(call.callId, runId);
-    const terminal = extra.terminal === true;
-    if (!terminal) pruneSettledT3Runs(runId);
-    const sessionFile = extra.sessionFile ?? existing?.child.sessionFile;
-    const child = sanitizeT3Child({
-      id: call.callId,
-      agent,
-      state,
-      ...(call.request.model ? { model: call.request.model } : {}),
-      prompt: call.request.text,
-      ...(sessionFile ? { sessionFile } : {}),
-      ...(extra.result ? { result: extra.result } : {}),
-    });
-    t3Children.set(call.callId, {
-      runId,
-      group,
-      turnSeq: existing?.turnSeq ?? t3TurnSeq,
-      child,
-      terminal,
-    });
-    emitT3Subagents();
-  };
-  const removeT3Child = (callId: string) => {
-    if (!t3Children.delete(callId)) return;
-    emitT3Subagents();
-  };
   const bindStatus = (ctx: DelegateCtx | undefined) => {
     if (typeof ctx?.ui?.setStatus === "function") {
       uiSetStatus = ctx.ui.setStatus.bind(ctx.ui);
     }
-    subagentsHub.bind(ctx);
   };
   const formatStatusText = (): string | undefined => {
     const active = inflight.size + starting;
@@ -583,10 +470,6 @@ export function registerDelegate(
           () => {},
           (e: unknown) => {
             if (closed) return; // nobody to tell: the start recorded the call refused
-            reportT3(q.call, q.call.request.label || q.handle, "failed", {
-              result: errText(e),
-              terminal: true,
-            });
             startFailed(q.handle, e);
             drain();
           },
@@ -931,15 +814,6 @@ export function registerDelegate(
     else if (fin === undefined || (fin.state !== "done" && outcome === "done"))
       pane = { closed: false, why: "its result is not recorded" };
     else if (!keep) pane = await closeDelegate(name, identity, ws);
-    const t3Result =
-      outcome === "done"
-        ? agent?.lastText?.trim() || fin?.verdict || undefined
-        : partial?.trim() || agent?.lastError || fin?.error || outcome || "failed";
-    reportT3(call, name, mapDelegateOutcomeToT3State(outcome), {
-      ...(sessionFile ? { sessionFile } : {}),
-      ...(t3Result ? { result: t3Result } : {}),
-      terminal: true,
-    });
     if (fin === undefined) {
       // Nothing durable for the settle to show: the whole answer, once, here.
       await send(
@@ -1010,7 +884,6 @@ export function registerDelegate(
       ...(o.identity ? { identity: o.identity } : {}),
     };
     inflight.set(key, entry);
-    reportT3(call, name, "running", { ...(o.sessionFile ? { sessionFile: o.sessionFile } : {}) });
     // The slot is released only now that the call is counted in `inflight`.
     if (o.tracked === undefined) reportPending();
     await o.tracked?.();
@@ -1056,11 +929,6 @@ export function registerDelegate(
           entry.identity,
         );
       } catch (e) {
-        reportT3(call, name, "failed", {
-          ...(entry.sessionFile ? { sessionFile: entry.sessionFile } : {}),
-          result: errText(e),
-          terminal: true,
-        });
         // A throw here would be an unhandled rejection and a lost answer.
         const content = `Delegate ${ws}/${name} settled, but delivering its answer failed: ${e instanceof Error ? e.message : String(e)}. Read it with: mu agent read ${name} --text -n 50 -w ${ws}`;
         await Promise.resolve(
@@ -1238,18 +1106,12 @@ export function registerDelegate(
     const key = inflightKey(ws, name);
     const entry: Inflight = { abort: new AbortController(), call, cancelling: false };
     inflight.set(key, entry);
-    reportT3(call, name, "running");
     reportPending();
     const settle = async (r: MuResult) => {
       const o = (json(r) ?? {}) as ProcessRun;
       forget(key);
       if (o.outcome === undefined || o.state === "refused") {
         const text = processFailedText(call, o, why(r), r.code, DELEGATE_REISSUE_TOOL);
-        reportT3(call, name, "failed", {
-          ...(o.sessionFile ? { sessionFile: o.sessionFile } : {}),
-          result: text,
-          terminal: true,
-        });
         if (o.state !== "refused") await finishOrphan(call, "error", text);
         startFailed(name, new Error(text), "Delegate");
         return;
@@ -1262,12 +1124,6 @@ export function registerDelegate(
         .then((x) => x.verdict ?? undefined)
         .catch(() => undefined)
         .finally(() => recording.delete(call.callId));
-      const procResult = o.answer?.trim() || verdict || undefined;
-      reportT3(call, name, mapDelegateOutcomeToT3State(o.outcome), {
-        ...(o.sessionFile ? { sessionFile: o.sessionFile } : {}),
-        ...(procResult ? { result: procResult } : {}),
-        terminal: true,
-      });
       if (settledAlready(call.callId, finishedAt)) {
         reportPending();
         return;
@@ -1553,14 +1409,12 @@ export function registerDelegate(
         entry.call = reg.call;
       });
       queue.push(entry);
-      reportT3(entry.call, entry.call.request.label || handle, "queued");
       reportPending();
       try {
         await entry.registered;
       } catch (e) {
         const at = queue.indexOf(entry);
         if (at >= 0) queue.splice(at, 1);
-        removeT3Child(entry.call.callId);
         reportPending();
         throw new Error(`mu_delegate: could not register the call: ${errText(e)}. Nothing queued.`);
       }
@@ -1607,7 +1461,6 @@ export function registerDelegate(
       if (decision === "starting") return start(shown.call, signal, ctx);
       const handle = `queued-${++queueSeq}`;
       queue.push({ handle, call: shown.call, ctx, registered: Promise.resolve() });
-      reportT3(shown.call, shown.call.request.label || handle, "queued");
       reportPending();
       return queuedResult(shown.call, "queued", handle, queue.length);
     },
@@ -1657,12 +1510,6 @@ export function registerDelegate(
       const qi = queue.findIndex((q) => q.handle === name || q.call.callId === name);
       if (qi >= 0) {
         const [q] = queue.splice(qi, 1);
-        if (q) {
-          reportT3(q.call, q.call.request.label || q.handle, "stopped", {
-            result: "Cancelled before starting",
-            terminal: true,
-          });
-        }
         reportPending();
         let recorded = "";
         if (q) {
@@ -1700,7 +1547,6 @@ export function registerDelegate(
         // SIGTERM the run: it aborts the child's turn, finishes the call
         // cancelled and stops the child; its log and session file stay.
         entry.abort.abort();
-        reportT3(entry.call, agentName, "stopped", { result: "Cancelled", terminal: true });
         forget(key);
         await entry.process;
         await finishOrphan(entry.call, "cancelled", "cancelled");
@@ -1732,11 +1578,6 @@ export function registerDelegate(
       }
       if (entry && key) {
         entry.abort.abort();
-        reportT3(entry.call, agentName, "stopped", {
-          ...(entry.sessionFile ? { sessionFile: entry.sessionFile } : {}),
-          result: "Aborted",
-          terminal: true,
-        });
         forget(key);
       }
       let text = `Aborted ${ws}/${agentName}.`;
@@ -1857,11 +1698,8 @@ export function registerDelegate(
       arriving.delete(next);
     });
   };
-  pi.on("agent_start", (_e, ctx) => {
+  pi.on("agent_start", () => {
     busy = true;
-    t3TurnSeq++;
-    bindStatus(ctx);
-    subagentsHub.flush();
   });
   pi.on("agent_settled", (e, ctx) => {
     busy = false;
@@ -1964,13 +1802,6 @@ export function registerDelegate(
       } catch {
         // best effort on shutdown
       }
-    }
-    const shutdownReason = (e as { reason?: unknown } | undefined)?.reason;
-    const keepT3ForReload =
-      shutdownReason === "reload" && [...inflight.values()].some((f) => !f.process);
-    if (!keepT3ForReload) {
-      t3Children.clear();
-      emitT3Subagents();
     }
     if (inflight.size === 0 && queue.length === 0) return unsetPending;
     const shown = (key: string) => (key.startsWith(`${W}/`) ? key.slice(W.length + 1) : key);
