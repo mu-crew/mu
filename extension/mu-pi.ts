@@ -57,6 +57,7 @@ import {
   registerNudge,
   withQueuedInput,
 } from "./nudge.js";
+import { createT3SubagentsHub, isRpcArgv, registerT3Todo } from "./t3-widgets.js";
 
 /** The mu package version, baked in by tsup's `define`; absent when run from source. */
 declare const __MU_VERSION__: string | undefined;
@@ -519,7 +520,9 @@ export default function muPi(pi: MuPiApi, base: MuRunner = defaultRunner()): voi
     session = c?.sessionManager;
   });
   const run = withActor(base, () => session);
-  const delegates = registerDelegate(pi, run);
+  const subagentsHub = createT3SubagentsHub();
+  const delegates = registerDelegate(pi, run, subagentsHub);
+  if (isRpcArgv()) registerT3Todo(pi, run, process.env, process.argv, subagentsHub);
   // Identity follows the bind: a pi that finds MU_CTL_SOCK served by
   // another pi is nested and gets none of the agent's nudges.
   const nested = serveCtl(pi);
